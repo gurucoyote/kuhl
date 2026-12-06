@@ -311,6 +311,33 @@ einem Node-Ersatz.
 Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
 Politik): querystring, util/types, zlib, readline, `stream/promises`.
 
+## Plattformen und CI
+
+![ci](https://github.com/gurucoyote/kuhl/actions/workflows/ci.yml/badge.svg)
+
+Jeder Push auf `master` und jeder Pull Request baut und testet auf
+`ubuntu-latest`, `macos-latest` und `windows-latest`; ein vierter Job prüft
+gofmt, `go vet`, `go mod tidy`, staticcheck und govulncheck. Der Stand vom
+6. Dezember 2026: alle vier grün.
+
+Was plattformabhängig ist und deshalb eine eigene Datei hat:
+
+- `path`: auf Windows die win32-Fassung (Backslash, Laufwerke, `;` als
+  Trennzeichen), sonst POSIX. `path/posix` und `path.posix` bleiben überall
+  POSIX. `path.win32` gibt es nur auf Windows - dort ist es dasselbe Modul.
+- `os.EOL` ist `\r\n` auf Windows, `os.devNull` kommt von der Plattform
+  (`\.\nul` bzw. `/dev/null`), `totalmem`/`freemem` nutzen
+  `/proc/meminfo`, `sysctl` oder `GlobalMemoryStatusEx`.
+- Fehlernummern: Windows meldet Socket-Fehler als WSA-Codes; `ECONNREFUSED`
+  und Verwandte werden deshalb aus den Windows-Nummern übersetzt.
+
+Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
+
+- der Chromium-Test, wenn das Chromium des Runners nicht startet (Ubuntu
+  liefert ein Snap, das kein Profil außerhalb seiner Sandbox schreiben darf)
+- `fs_error.js` auf Windows: das Skript nennt einen POSIX-Pfad und prüft die
+  Zahl -2, Windows antwortet mit Laufwerksbuchstaben und -4058
+
 ## Gemessene Abweichungen (2026-12-06)
 
 - `stream` liefert die Ereignisse auf `process.nextTick`, die Daten entstehen
