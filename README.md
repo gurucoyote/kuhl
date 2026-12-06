@@ -343,6 +343,23 @@ dort und nicht auf seinem eigenen Standardausgang.
 `TestRunUsesTheGivenStreams`, `TestRunReturnsExitCode`,
 `TestRunTwiceInOneProcess` und `TestCommandReadsStdin` halten das fest.
 
+## Als node ansprechen
+
+Das Kommando heißt kuhl, und der Name steht auch in der Hilfe und im
+Fehlerpräfix. Für ein Harness, das `node` sucht, ist der Alias eine Zeile auf
+dessen Seite - der Name in `argv[0]` ändert nichts am Verhalten:
+
+    # im Image, für Programme, die node über PATH suchen
+    printf '#!/bin/sh\nexec kuhl "$@"\n' > /usr/local/bin/node
+    chmod +x /usr/local/bin/node
+
+    # oder interaktiv
+    alias node=kuhl
+
+`process.version` meldet weiter v22.11.0, `require`, `process.exit` und die
+Exit-Codes sind identisch. Ein eigener Tabelleneintrag `node` wäre in einem
+Multicall-Binary kein Alias, sondern ein zweiter Befehl mit eigener Hilfe.
+
 ## Umzug nach akmesh
 
 - Modul als Abhängigkeit: `require github.com/gurucoyote/kuhl` plus
