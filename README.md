@@ -278,10 +278,10 @@ Politik): querystring, util/types, zlib, readline, `stream/promises`.
 
 ## Zahlen
 
-- Binary: 15,5 MB (16.274.449 Bytes) ungestrippt, 11,2 MB (11.731.106 Bytes)
+- Binary: 21,9 MB (21.882.524 Bytes) ungestrippt, 15,7 MB (15.692.041 Bytes)
   mit `-s -w`, statisch gelinkt, CGO aus.
-- Start: 5,9 ms je Lauf gegen 42,3 ms bei node (je 20 Läufe, `node -e ''`,
-  Python-Zeitmessung, gleiche Maschine zur gleichen Zeit).
+- Start: 4,7 ms je Lauf gegen 36,8 ms bei node (je 20 Läufe, `node -e ''`,
+  Median, Python-Zeitmessung, gleiche Maschine zur gleichen Zeit).
 - Tests: 27 Testfunktionen, 16 Skripte davon zusätzlich gegen echtes node,
   dazu ein Lauf gegen ein echtes Chromium und einer gegen jsonwebtoken und
   fast-glob aus dem npm-Cache.
