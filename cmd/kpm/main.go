@@ -7,7 +7,7 @@ package main
 import (
 	"os"
 
-	"github.com/gurucoyote/kuhl/internal/kpm"
+	"github.com/gurucoyote/kuhl/kpm"
 )
 
 func main() {

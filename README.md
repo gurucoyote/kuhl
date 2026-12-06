@@ -377,7 +377,7 @@ Politik): querystring, util/types, zlib, readline, `stream/promises`.
 - `internal/nodejs/process.go`, `console.go`, `js/console.js`, `js/bootstrap.js`:
   Globals und die Reparaturen an fehlenden Buffer-Methoden
 - `internal/nodejs/node_test.go` + `testdata/`: die Prüfungen
-- `internal/kpm/`: Lock, Auflösung, Registry, Store, Tarball, Build;
+- `kpm/`: Lock, Auflösung, Registry, Store, Tarball, Build;
   `cmd/kpm/main.go` ist die Kommandozeile dazu
 
 ## Warum kein goja_nodejs-require

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gurucoyote/kuhl/internal/kpm"
 	"github.com/gurucoyote/kuhl/internal/nodejs"
 )
 
@@ -187,11 +186,4 @@ The script runs as a CommonJS module: require(), module, exports, __filename
 and __dirname are available. Without a script, %s reads the program from
 stdin.
 `, name, name)
-}
-
-// KPMCommand runs kpm, the package manager, with the same streams. It lives
-// here because internal/kpm is not importable from another module: this is the
-// public handle for an embedder that wants to offer kpm next to kuhl.
-func KPMCommand(args []string, stdout, stderr *os.File) int {
-	return kpm.Main(args, stdout, stderr)
 }
