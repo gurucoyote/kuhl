@@ -1,0 +1,256 @@
+package kpm
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha512"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// makeTarball builds an npm-shaped archive ("package/" prefix) in memory.
+func makeTarball(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, name := range sortedKeys(files) {
+		body := files[name]
+		hdr := &tar.Header{Name: "package/" + name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// integrityOf is the registry's "sha512-<base64>" form.
+func integrityOf(data []byte) string {
+	sum := sha512.Sum512(data)
+	return "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// fixture serves one tiny package called "foo" and its tarball.
+func fixture(t *testing.T, files map[string]string) (*httptest.Server, []byte) {
+	t.Helper()
+	tarball := makeTarball(t, files)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".tgz"):
+			w.Write(tarball)
+		case strings.HasSuffix(r.URL.Path, "/foo"):
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"name":"foo","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"foo","version":"1.0.0","dist":{"tarball":"` +
+				srv.URL + `/foo/-/foo-1.0.0.tgz","integrity":"` + integrityOf(tarball) + `"}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, tarball
+}
+
+// streams opens a write-only file for Main and returns it with a reader that
+// shows what was written.
+func streams(t *testing.T) (out, errw *os.File) {
+	t.Helper()
+	dir := t.TempDir()
+	o, err := os.Create(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := os.Create(filepath.Join(dir, "err"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		o.Close()
+		e.Close()
+	})
+	return o, e
+}
+
+func contents(t *testing.T, f *os.File) string {
+	t.Helper()
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func writeLock(t *testing.T, dir, resolved, integrity string) {
+	t.Helper()
+	lock := NewLock()
+	lock.Packages["foo"] = LockedPackage{Version: "1.0.0", Resolved: resolved, Integrity: integrity}
+	if err := lock.WriteLock(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestInstallFromLock is the contract of install: the lock file is enough, the
+// files appear in node_modules, and a second run works without the registry.
+func TestInstallFromLock(t *testing.T) {
+	srv, tarball := fixture(t, map[string]string{
+		"package.json": `{"name":"foo","version":"1.0.0","main":"index.js"}`,
+		"index.js":     "module.exports = 'foo';\n",
+	})
+	dir := t.TempDir()
+	writeLock(t, dir, srv.URL+"/foo/-/foo-1.0.0.tgz", integrityOf(tarball))
+
+	out, errw := streams(t)
+	args := []string{"install", "--dir", dir, "--registry", srv.URL, "--store", filepath.Join(dir, "store")}
+	if code := Main(args, out, errw); code != 0 {
+		t.Fatalf("install exit %d: %s", code, contents(t, errw))
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "node_modules", "foo", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "module.exports = 'foo';\n" {
+		t.Fatalf("index.js = %q", got)
+	}
+
+	// A second install must work offline: the store has the tarball.
+	srv.Close()
+	out2, errw2 := streams(t)
+	if code := Main(args, out2, errw2); code != 0 {
+		t.Fatalf("offline install exit %d: %s", code, contents(t, errw2))
+	}
+}
+
+// TestIntegrityMismatchStops: a tarball that does not match the published
+// checksum must never reach node_modules.
+func TestIntegrityMismatchStops(t *testing.T) {
+	srv, tarball := fixture(t, map[string]string{
+		"package.json": `{"name":"foo","version":"1.0.0"}`,
+		"index.js":     "module.exports = 'foo';\n",
+	})
+	dir := t.TempDir()
+	writeLock(t, dir, srv.URL+"/foo/-/foo-1.0.0.tgz", integrityOf(append(tarball, 'x')))
+
+	out, errw := streams(t)
+	code := Main([]string{"ci", "--dir", dir, "--registry", srv.URL, "--store", filepath.Join(dir, "store")}, out, errw)
+	if code == 0 {
+		t.Fatalf("install succeeded despite a checksum mismatch: %s", contents(t, out))
+	}
+	if !strings.Contains(contents(t, errw), "checksum mismatch") {
+		t.Fatalf("stderr %q, want a checksum mismatch", contents(t, errw))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "node_modules", "foo")); !os.IsNotExist(err) {
+		t.Fatalf("package landed on disk anyway")
+	}
+}
+
+// TestExtractRefusesEscapes: "..", absolute paths and links are refused before
+// anything is written.
+func TestExtractRefusesEscapes(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("x")
+	_ = tw.WriteHeader(&tar.Header{Name: "package/../evil.js", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(body)
+	tw.Close()
+	gz.Close()
+
+	err := Extract(buf.Bytes(), t.TempDir())
+	if err == nil {
+		t.Fatal("extract accepted a path that escapes the package")
+	}
+	if !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("error %q, want it to mention the escape", err)
+	}
+}
+
+// TestSymlinkRefused: a tarball entry that is a symlink is refused.
+func TestSymlinkRefused(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = tw.WriteHeader(&tar.Header{Name: "package/link", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink})
+	tw.Close()
+	gz.Close()
+	if err := Extract(buf.Bytes(), t.TempDir()); err == nil {
+		t.Fatal("extract accepted a symlink entry")
+	}
+}
+
+// TestStoreIsShared: two projects with the same version share one copy, which
+// is the whole point of the store.
+func TestStoreIsShared(t *testing.T) {
+	srv, tarball := fixture(t, map[string]string{
+		"package.json": `{"name":"foo","version":"1.0.0"}`,
+		"index.js":     "module.exports = 1;\n",
+	})
+	store := filepath.Join(t.TempDir(), "store")
+	var dirs []string
+	for i := 0; i < 2; i++ {
+		dir := t.TempDir()
+		dirs = append(dirs, dir)
+		writeLock(t, dir, srv.URL+"/foo/-/foo-1.0.0.tgz", integrityOf(tarball))
+		out, errw := streams(t)
+		if code := Main([]string{"install", "--dir", dir, "--registry", srv.URL, "--store", store}, out, errw); code != 0 {
+			t.Fatalf("install %d: %s", i, contents(t, errw))
+		}
+	}
+	fa, err := os.Stat(filepath.Join(dirs[0], "node_modules", "foo", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := os.Stat(filepath.Join(dirs[1], "node_modules", "foo", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fa, fb) {
+		t.Fatalf("the two projects do not share the stored file (hard link expected)")
+	}
+}
+
+// TestSemverMatch is the range table: what resolution may and may not accept.
+func TestSemverMatch(t *testing.T) {
+	cases := []struct {
+		version, spec string
+		want          bool
+	}{
+		{"1.2.3", "^1.0.0", true},
+		{"2.0.0", "^1.0.0", false},
+		{"0.2.9", "^0.2.3", true},
+		{"0.3.0", "^0.2.3", false},
+		{"0.0.3", "^0.0.3", true},
+		{"0.0.4", "^0.0.3", false},
+		{"1.2.9", "~1.2.3", true},
+		{"1.3.0", "~1.2.3", false},
+		{"1.9.0", "1.x", true},
+		{"2.0.0", "1.x", false},
+		{"1.2.3", ">=1.0.0 <2.0.0", true},
+		{"2.1.0", ">=1.0.0 <2.0.0", false},
+		{"1.2.3", "1.2.3", true},
+		{"1.2.4", "1.2.3", false},
+		{"3.0.0", "^1.0.0 || ^3.0.0", true},
+		{"2.0.0", "^1.0.0 || ^3.0.0", false},
+		{"1.2.3", "*", true},
+		{"1.2.3", "latest", true},
+	}
+	for _, c := range cases {
+		if got := MatchSpec(c.version, c.spec); got != c.want {
+			t.Errorf("MatchSpec(%q, %q) = %v, want %v", c.version, c.spec, got, c.want)
+		}
+	}
+}

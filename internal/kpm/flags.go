@@ -1,0 +1,97 @@
+package kpm
+
+// A tiny option parser: stdlib flag would print its own help before kpm can
+// group the text, and the options here are few.
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+type flags struct {
+	cmd  string
+	errw *os.File
+}
+
+func newFlags(cmd string, errw *os.File) *flags { return &flags{cmd: cmd, errw: errw} }
+
+// parse reads the shared options and returns the positional arguments.
+func (f *flags) parse(o *Options, args []string) []string {
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--dir" || a == "-C":
+			if i+1 < len(args) {
+				o.Dir = args[i+1]
+				i++
+			}
+		case a == "--registry" || a == "-r":
+			if i+1 < len(args) {
+				o.Registry = args[i+1]
+				i++
+			}
+		case a == "--store":
+			if i+1 < len(args) {
+				o.Store = args[i+1]
+				i++
+			}
+		case a == "--help" || a == "-h":
+			usage(os.Stdout)
+			os.Exit(0)
+		case strings.HasPrefix(a, "--dir="):
+			o.Dir = strings.TrimPrefix(a, "--dir=")
+		case strings.HasPrefix(a, "--registry="):
+			o.Registry = strings.TrimPrefix(a, "--registry=")
+		case strings.HasPrefix(a, "--store="):
+			o.Store = strings.TrimPrefix(a, "--store=")
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(f.errw, "kpm: unknown option %q for %s\n", a, f.cmd)
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return rest
+}
+
+// parseAdd is parse plus the one positional form add accepts.
+func (f *flags) parseAdd(o *Options, args []string) []string {
+	return f.parse(o, args)
+}
+
+// buildFlags is what kpm build needs on top of the shared options.
+type buildFlags struct {
+	Src       string
+	Out       string
+	Sourcemap bool
+	ESMCompat bool
+}
+
+func (f *flags) parseBuild(o *Options, args []string) buildFlags {
+	b := buildFlags{Src: "."}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--src":
+			if i+1 < len(args) {
+				b.Src = args[i+1]
+				i++
+			}
+		case a == "--out":
+			if i+1 < len(args) {
+				b.Out = args[i+1]
+				i++
+			}
+		case a == "--sourcemap":
+			b.Sourcemap = true
+		case a == "--esm-compat":
+			b.ESMCompat = true
+		case strings.HasPrefix(a, "--src="):
+			b.Src = strings.TrimPrefix(a, "--src=")
+		case strings.HasPrefix(a, "--out="):
+			b.Out = strings.TrimPrefix(a, "--out=")
+		default:
+			f.parse(o, []string{a})
+		}
+	}
+	return b
+}

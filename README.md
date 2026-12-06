@@ -217,6 +217,56 @@ Feldtypen; chens gemessene Notizen dazu stehen in
 Nullbyte). Für kuhl heißt das: ein Endpunkt, ein Protokoll, und die
 Engine-Unterschiede gehören vor den Aufruf, nicht in dieses Paket.
 
+## kpm: Pakete aus der Registry in node_modules (2026-12-06)
+
+`kpm` ist das Installations- und Bauwerkzeug zu kuhl - ein eigenes Binary,
+damit die Runtime schlank bleibt. Es startet keinen Prozess, führt keine
+Lifecycle-Skripte aus (`preinstall`, `postinstall`) und ruft kein npm.
+
+    kpm install            # node_modules aus kuhl.lock; ohne Lock: aus package.json
+    kpm ci                 # wie install, aber das Lock muss existieren
+    kpm add ms@2.1.3       # auflösen, ins Lock schreiben, installieren
+    kpm verify             # Baum gegen Lock prüfen, ohne Netz
+    kpm list               # name@version aus dem Lock
+    kpm build --src src    # TypeScript und ES-Module nach CommonJS
+    kpm build --esm-compat # ESM-only-Pakete in node_modules requirebar machen
+
+Optionen: `--dir` (Projekt), `--registry` (Standard
+`https://registry.npmjs.org`), `--store` (Standard `~/.cache/kuhl/kpm-store`,
+über `KPM_STORE` überschreibbar).
+
+Das Lock `kuhl.lock` (`lockfileVersion 1`) hält je Paket Version, Tarball-URL,
+sha512-Integrität und die Abhängigkeiten. `install` braucht nur dieses Lock:
+liegt das Tarball im Store, läuft die Installation ohne Netz.
+
+Der Store hält jede Version genau einmal, benannt nach ihrem sha512, und
+`node_modules` bekommt harte Links dorthin. Zwei Projekte mit derselben Version
+teilen also die Bytes; die Store-Dateien sind schreibgeschützt, damit ein
+Projekt die Kopie der anderen nicht verändert. Was umgebaut werden muss
+(`--esm-compat`), wird vorher kopiert, nie im Store geschrieben.
+
+Was geprüft wird, bevor etwas auf die Platte kommt:
+
+- sha512 gegen den Wert aus der Registry; ein abweichendes Tarball endet mit
+  "checksum mismatch" und hinterlässt nichts
+- nur die erlaubte Host (die Registry, sonst nichts): ein Lock kann den
+  Download nicht auf einen fremden Server umlenken
+- kein Pfad mit `..`, kein absoluter Pfad, keine Links im Tarball, Grenzen für
+  Dateizahl und Größe
+
+Grenzen von `build`: Typen werden gelöscht, nicht geprüft; keine `.d.ts`;
+`--esm-compat` bündelt das Paket mit esbuild zu einer CommonJS-Datei und hängt
+dem `package.json` in `node_modules` eine `require`-Bedingung an. Ein Paket mit
+Top-Level-`await` oder einem dynamischen `require` bleibt unkonvertiert und
+wird namentlich gemeldet, nicht still kaputt gemacht.
+
+Gemessen (2026-12-06): `ms@2.1.3` und `debug@4.3.7` installieren, `require`
+lädt beide; zwei Projekte teilen dieselbe Inode; `chalk@5.4.1` (ESM-only) läuft
+nach `--esm-compat` unter kuhl und node mit gleicher Ausgabe; eine
+TypeScript-Datei mit `enum` und `interface` läuft nach `build` unter beiden
+gleich. Größen: kpm 11,1 MB (11.120.905 Bytes) gestrippt, kuhl 15,7 MB
+(15.712.521 Bytes) gestrippt.
+
 ## Warum kein child_process
 
 Ein Skript kann hier nichts starten, und das ist Absicht, nicht Mangel:
@@ -253,7 +303,7 @@ Wege herum, in der Reihenfolge, in der sie tragen:
 - Netz: kein `net`, `dgram`, kein eigener Server; `http`/`https` gibt es nur
   als Client
 - `worker_threads`, `cluster`, `vm`, Inspector/Debugger
-- ESM (`import`), native addons, npm-CLI
+- ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - `openSync`/`readSync`/`writeSync` (Streams lesen über `readFileSync`)
 
 Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
@@ -327,6 +377,8 @@ Politik): querystring, util/types, zlib, readline, `stream/promises`.
 - `internal/nodejs/process.go`, `console.go`, `js/console.js`, `js/bootstrap.js`:
   Globals und die Reparaturen an fehlenden Buffer-Methoden
 - `internal/nodejs/node_test.go` + `testdata/`: die Prüfungen
+- `internal/kpm/`: Lock, Auflösung, Registry, Store, Tarball, Build;
+  `cmd/kpm/main.go` ist die Kommandozeile dazu
 
 ## Warum kein goja_nodejs-require
 

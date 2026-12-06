@@ -1,0 +1,160 @@
+package kpm
+
+// Talking to a registry: the abbreviated packument (Accept:
+// application/vnd.npm.install-v1+json) has everything resolution needs -
+// versions, dependencies, dist.tarball and dist.integrity.
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Client is one registry connection.
+type Client struct {
+	Base string
+	HTTP *http.Client
+}
+
+// NewClient returns a client for a base URL.
+func NewClient(base string) *Client {
+	return &Client{Base: strings.TrimRight(base, "/"), HTTP: &http.Client{Timeout: 60 * time.Second}}
+}
+
+// Manifest is one published version, reduced to what kpm needs.
+type Manifest struct {
+	Name    string            `json:"name"`
+	Version string            `json:"version"`
+	Deps    map[string]string `json:"dependencies"`
+	Dist    struct {
+		Tarball   string `json:"tarball"`
+		Integrity string `json:"integrity"`
+		Shasum    string `json:"shasum"`
+	} `json:"dist"`
+}
+
+// Packument is the answer to /<name>: the versions we may choose from.
+type Packument struct {
+	Name     string              `json:"name"`
+	DistTags map[string]string   `json:"dist-tags"`
+	Versions map[string]Manifest `json:"versions"`
+}
+
+// packumentURL builds /<name>, escaping the scope slash.
+func (c *Client) packumentURL(name string) string {
+	return c.Base + "/" + strings.ReplaceAll(name, "/", "%2f")
+}
+
+// Packument fetches the version list of one package.
+func (c *Client) Packument(name string) (*Packument, error) {
+	req, err := http.NewRequest(http.MethodGet, c.packumentURL(name), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("package %q does not exist in %s", name, c.Base)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: registry answered %s", name, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	var p Packument
+	if err := json.Unmarshal(body, &p); err != nil {
+		return nil, fmt.Errorf("%s: reading packument: %w", name, err)
+	}
+	if len(p.Versions) == 0 {
+		return nil, fmt.Errorf("package %q has no published version", name)
+	}
+	return &p, nil
+}
+
+// PickVersion resolves a range to the highest matching published version.
+// Prereleases are only considered when the range names one.
+func (p *Packument) PickVersion(spec string) (Manifest, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "latest" || spec == "" {
+		if v, ok := p.DistTags["latest"]; ok {
+			spec = v
+		}
+	}
+	if v, ok := p.DistTags[spec]; ok && !strings.ContainsAny(spec, "^~<>=*x ") {
+		// A dist tag such as "next" names a version directly.
+		if m, ok := p.Versions[v]; ok {
+			return m, nil
+		}
+	}
+	wantPre := strings.Contains(spec, "-")
+	var best Manifest
+	var bestV Version
+	var bestName string
+	for version, m := range p.Versions {
+		v, err := ParseVersion(version)
+		if err != nil {
+			continue
+		}
+		if v.Pre != "" && !wantPre {
+			continue
+		}
+		if !MatchSpec(version, spec) {
+			continue
+		}
+		if bestName == "" || v.Compare(bestV) > 0 {
+			best = Manifest{Name: m.Name, Version: version, Deps: m.Deps, Dist: m.Dist}
+			bestV = v
+			bestName = version
+		}
+	}
+	if bestName == "" {
+		return Manifest{}, fmt.Errorf("no version of %q satisfies %q", p.Name, spec)
+	}
+	return best, nil
+}
+
+// FetchTarball downloads a tarball, refusing a host other than the registry's.
+func (c *Client) FetchTarball(rawURL, allowHost string) ([]byte, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if allowHost != "" && u.Host != allowHost {
+		return nil, fmt.Errorf("refusing to download from %q: only %q is allowed", u.Host, allowHost)
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rawURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: registry answered %s", rawURL, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func hostOf(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
