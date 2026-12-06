@@ -11,9 +11,9 @@ import (
 // `main` in most modern packages and also carries subpaths, so a loader that
 // only reads `main` cannot find `csv-parse/sync` or `uuid` 11.
 type packageJSON struct {
-	Main    string      `json:"main"`
-	Exports interface{} `json:"exports"`
-	Type    string      `json:"type"`
+	Main    string `json:"main"`
+	Exports any    `json:"exports"`
+	Type    string `json:"type"`
 }
 
 func readPackageJSON(p string) (packageJSON, bool) {
@@ -48,16 +48,16 @@ func splitSpecifier(id string) (pkg, sub string) {
 // resolveExports applies the "exports" field to a subpath ("." for the package
 // itself). Conditions are evaluated for CommonJS: "require" wins over "node",
 // "import" is never taken, because nothing here can execute an ES module.
-func resolveExports(exp interface{}, sub string) (string, bool) {
+func resolveExports(exp any, sub string) (string, bool) {
 	switch v := exp.(type) {
 	case string:
 		if sub != "." {
 			return "", false
 		}
 		return v, true
-	case []interface{}:
+	case []any:
 		return firstTarget(v)
-	case map[string]interface{}:
+	case map[string]any:
 		subpaths, conditions := splitExportMap(v)
 		if subpaths != nil {
 			target, ok := matchSubpath(subpaths, sub)
@@ -73,19 +73,19 @@ func resolveExports(exp interface{}, sub string) (string, bool) {
 
 // resolveTarget resolves one value found in the exports field, after the
 // subpath has already been matched.
-func resolveTarget(v interface{}) (string, bool) {
+func resolveTarget(v any) (string, bool) {
 	switch t := v.(type) {
 	case string:
 		return t, true
-	case []interface{}:
+	case []any:
 		return firstTarget(t)
-	case map[string]interface{}:
+	case map[string]any:
 		return pickCondition(t)
 	}
 	return "", false
 }
 
-func firstTarget(list []interface{}) (string, bool) {
+func firstTarget(list []any) (string, bool) {
 	for _, item := range list {
 		if target, ok := resolveTarget(item); ok {
 			return target, true
@@ -94,7 +94,7 @@ func firstTarget(list []interface{}) (string, bool) {
 	return "", false
 }
 
-func splitExportMap(m map[string]interface{}) (subpaths map[string]interface{}, conditions map[string]interface{}) {
+func splitExportMap(m map[string]any) (subpaths map[string]any, conditions map[string]any) {
 	for k := range m {
 		if strings.HasPrefix(k, ".") {
 			return m, nil
@@ -103,7 +103,7 @@ func splitExportMap(m map[string]interface{}) (subpaths map[string]interface{}, 
 	return nil, m
 }
 
-func matchSubpath(m map[string]interface{}, sub string) (interface{}, bool) {
+func matchSubpath(m map[string]any, sub string) (any, bool) {
 	if v, ok := m[sub]; ok {
 		return v, true
 	}
@@ -111,11 +111,11 @@ func matchSubpath(m map[string]interface{}, sub string) (interface{}, bool) {
 	// which is Node's rule as far as the common cases reach.
 	best := ""
 	for k := range m {
-		i := strings.Index(k, "*")
-		if i < 0 {
+		before, after, ok := strings.Cut(k, "*")
+		if !ok {
 			continue
 		}
-		prefix, suffix := k[:i], k[i+1:]
+		prefix, suffix := before, after
 		if strings.HasPrefix(sub, prefix) && strings.HasSuffix(sub, suffix) &&
 			len(sub) >= len(prefix)+len(suffix) && len(prefix) > len(best) {
 			best = k
@@ -124,24 +124,24 @@ func matchSubpath(m map[string]interface{}, sub string) (interface{}, bool) {
 	if best == "" {
 		return nil, false
 	}
-	i := strings.Index(best, "*")
-	prefix, suffix := best[:i], best[i+1:]
+	before, after, _ := strings.Cut(best, "*")
+	prefix, suffix := before, after
 	star := sub[len(prefix) : len(sub)-len(suffix)]
 	return withStar(m[best], star), true
 }
 
-func withStar(target interface{}, star string) interface{} {
+func withStar(target any, star string) any {
 	switch v := target.(type) {
 	case string:
 		return strings.ReplaceAll(v, "*", star)
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(v))
+	case map[string]any:
+		out := make(map[string]any, len(v))
 		for k, item := range v {
 			out[k] = withStar(item, star)
 		}
 		return out
-	case []interface{}:
-		out := make([]interface{}, len(v))
+	case []any:
+		out := make([]any, len(v))
 		for i, item := range v {
 			out[i] = withStar(item, star)
 		}
@@ -154,7 +154,7 @@ func withStar(target interface{}, star string) interface{} {
 // chosen ES module would not load here.
 var conditionOrder = []string{"require", "node", "default"}
 
-func pickCondition(m map[string]interface{}) (string, bool) {
+func pickCondition(m map[string]any) (string, bool) {
 	for _, name := range conditionOrder {
 		v, ok := m[name]
 		if !ok {

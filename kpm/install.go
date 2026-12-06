@@ -5,6 +5,7 @@ package kpm
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,9 +93,7 @@ func runAdd(o *Options, specs []string, stdout, stderr *os.File) int {
 	// scratch, and the result stays deterministic.
 	deps := map[string]string{}
 	if existing, err := readPackageJSONDeps(o.Dir); err == nil {
-		for k, v := range existing {
-			deps[k] = v
-		}
+		maps.Copy(deps, existing)
 	}
 	for _, spec := range specs {
 		name, rng := splitSpec(spec)
@@ -191,8 +190,8 @@ func splitSpec(spec string) (string, string) {
 		}
 		return spec, "latest"
 	}
-	if i := strings.Index(spec, "@"); i >= 0 {
-		return spec[:i], spec[i+1:]
+	if before, after, ok := strings.Cut(spec, "@"); ok {
+		return before, after
 	}
 	return spec, "latest"
 }

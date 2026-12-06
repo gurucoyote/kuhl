@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -49,7 +50,7 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 		cache:    make(map[string]*goja.Object),
 		coreSeen: make(map[string]goja.Value),
 	}
-	for _, p := range strings.Split(os.Getenv("NODE_PATH"), ":") {
+	for p := range strings.SplitSeq(os.Getenv("NODE_PATH"), ":") {
 		if p != "" {
 			ms.global = append(ms.global, p)
 		}
@@ -142,9 +143,9 @@ func isESMOnly(pkgDir string) bool {
 
 // hasRequireCondition walks an exports value for a "require" key, which is the
 // only condition that makes a package reachable from require().
-func hasRequireCondition(exp interface{}) bool {
+func hasRequireCondition(exp any) bool {
 	switch v := exp.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		for key, val := range v {
 			if key == "require" {
 				return true
@@ -153,11 +154,9 @@ func hasRequireCondition(exp interface{}) bool {
 				return true
 			}
 		}
-	case []interface{}:
-		for _, val := range v {
-			if hasRequireCondition(val) {
-				return true
-			}
+	case []any:
+		if slices.ContainsFunc(v, hasRequireCondition) {
+			return true
 		}
 	}
 	return false
@@ -264,7 +263,7 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Va
 }
 
 func parseJSON(rt *goja.Runtime, src string) (goja.Value, error) {
-	var probe interface{}
+	var probe any
 	if err := json.Unmarshal([]byte(src), &probe); err != nil {
 		return nil, err
 	}
@@ -347,7 +346,7 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 			return ex.Value().ToObject(rt)
 		}
 		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
-			return newJSError(rt, cause.Error(), map[string]interface{}{"code": "ERR_MODULE_SYNTAX"})
+			return newJSError(rt, cause.Error(), map[string]any{"code": "ERR_MODULE_SYNTAX"})
 		}
 	}
 	if e, ok := cause.(*esmOnlyError); ok {
@@ -358,13 +357,13 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		text := "Cannot require '" + id + "': package '" + e.pkg + "' only offers ES modules " +
 			"(no \"require\" in exports). Node refuses this too; compile it with kpm build " +
 			"or use a CommonJS version."
-		return newJSError(rt, text, map[string]interface{}{
+		return newJSError(rt, text, map[string]any{
 			"code":         "ERR_PACKAGE_PATH_NOT_EXPORTED",
 			"requireStack": []string{},
 		})
 	}
 	text := "Cannot find module '" + id + "'"
-	return newJSError(rt, text, map[string]interface{}{
+	return newJSError(rt, text, map[string]any{
 		"code":         "MODULE_NOT_FOUND",
 		"requireStack": []string{},
 	})

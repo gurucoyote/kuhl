@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -103,9 +104,6 @@ func newClientRequest(rt *goja.Runtime, scheme string, call goja.FunctionCall) *
 	}
 	if o := argObject(rt, optsValue); o != nil {
 		cr.applyOptions(o)
-		if _, isString := optsValue.Export().(string); !isString {
-			// the callback sits in the same position when options came first
-		}
 	}
 	// The callback is either the last argument or the second after a URL.
 	if cb := lastCallable(rt, args); cb != nil {
@@ -115,8 +113,8 @@ func newClientRequest(rt *goja.Runtime, scheme string, call goja.FunctionCall) *
 }
 
 func lastCallable(rt *goja.Runtime, args []goja.Value) goja.Callable {
-	for i := len(args) - 1; i >= 0; i-- {
-		if fn, ok := goja.AssertFunction(args[i]); ok {
+	for _, arg := range slices.Backward(args) {
+		if fn, ok := goja.AssertFunction(arg); ok {
 			return fn
 		}
 	}
@@ -358,8 +356,8 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 }
 
 func splitAuth(auth string) (string, string) {
-	if i := strings.Index(auth, ":"); i >= 0 {
-		return auth[:i], auth[i+1:]
+	if before, after, ok := strings.Cut(auth, ":"); ok {
+		return before, after
 	}
 	return auth, ""
 }

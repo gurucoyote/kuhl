@@ -201,7 +201,7 @@ func TestStoreIsShared(t *testing.T) {
 	})
 	store := filepath.Join(t.TempDir(), "store")
 	var dirs []string
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		dir := t.TempDir()
 		dirs = append(dirs, dir)
 		writeLock(t, dir, srv.URL+"/foo/-/foo-1.0.0.tgz", integrityOf(tarball))

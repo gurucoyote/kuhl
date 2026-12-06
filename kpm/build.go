@@ -285,7 +285,7 @@ func addRequireCondition(path, rel string) error {
 	if err != nil {
 		return err
 	}
-	var raw map[string]interface{}
+	var raw map[string]any
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
 	}
@@ -294,12 +294,12 @@ func addRequireCondition(path, rel string) error {
 	case nil:
 		raw["main"] = posix
 	case string:
-		raw["exports"] = map[string]interface{}{"require": posix, "import": exp}
-	case map[string]interface{}:
+		raw["exports"] = map[string]any{"require": posix, "import": exp}
+	case map[string]any:
 		if _, ok := exp["."]; ok {
-			sub, _ := exp["."].(map[string]interface{})
+			sub, _ := exp["."].(map[string]any)
 			if sub == nil {
-				sub = map[string]interface{}{}
+				sub = map[string]any{}
 				exp["."] = sub
 			}
 			sub["require"] = posix
@@ -340,9 +340,9 @@ func unshare(dir string) error {
 }
 
 // importTarget finds the "import" target inside an exports value.
-func importTarget(exp interface{}) (string, bool) {
+func importTarget(exp any) (string, bool) {
 	switch v := exp.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		if t, ok := v["import"].(string); ok {
 			return t, true
 		}

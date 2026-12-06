@@ -2,6 +2,7 @@ package nodejs
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -140,8 +141,8 @@ func RequirePath(rt *goja.Runtime, module *goja.Object) {
 // until an absolute one stops the walk, then clean and prefix the cwd.
 func resolvePath(parts []string) string {
 	resolved := ""
-	for i := len(parts) - 1; i >= 0; i-- {
-		p := parts[i]
+	for _, p := range slices.Backward(parts) {
+
 		if p == "" {
 			continue
 		}

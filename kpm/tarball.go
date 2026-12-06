@@ -83,7 +83,7 @@ func Extract(data []byte, dir string) error {
 		if hdr.Typeflag == tar.TypeDir {
 			continue
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("tarball entry %q is not a regular file: links are refused", hdr.Name)
 		}
 		if filepath.IsAbs(name) || strings.Contains(name, "..") {

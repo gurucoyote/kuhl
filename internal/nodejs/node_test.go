@@ -594,7 +594,7 @@ func TestBrowserAgainstRealChromium(t *testing.T) {
 
 	portFile := filepath.Join(profile, "DevToolsActivePort")
 	var port string
-	for i := 0; i < 80; i++ {
+	for range 80 {
 		if b, err := os.ReadFile(portFile); err == nil && len(b) > 0 {
 			port = strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0])
 			break
@@ -733,7 +733,7 @@ func TestStreamPackages(t *testing.T) {
 func sameLines(a, b string) bool {
 	split := func(s string) []string {
 		var out []string
-		for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(s), "\n") {
 			if line != "" {
 				out = append(out, line)
 			}

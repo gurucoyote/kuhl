@@ -2,8 +2,6 @@ package nodejs
 
 import (
 	"embed"
-
-	"github.com/dop251/goja"
 )
 
 // Modules that are cheaper and more faithful in JavaScript than in Go live as
@@ -19,12 +17,4 @@ func embeddedModule(name string) (string, bool) {
 		return "", false
 	}
 	return string(b), true
-}
-
-func (m *moduleSystem) loadEmbedded(name string) (goja.Value, error) {
-	src, ok := embeddedModule(name)
-	if !ok {
-		return goja.Undefined(), errModuleNotFound
-	}
-	return m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src))
 }

@@ -137,7 +137,7 @@ func nodeErr(rt *goja.Runtime, err error, syscallName string, path string) *goja
 		text += ", " + syscallName + " '" + path + "'"
 	}
 
-	return newJSError(rt, text, map[string]interface{}{
+	return newJSError(rt, text, map[string]any{
 		"code":    code,
 		"errno":   errno,
 		"syscall": syscallName,
@@ -165,7 +165,7 @@ func errnoName(e syscall.Errno) string {
 
 // newJSError creates a real Error object (so instanceof Error holds and the
 // stack is filled) and then adds the extra fields.
-func newJSError(rt *goja.Runtime, text string, fields map[string]interface{}) *goja.Object {
+func newJSError(rt *goja.Runtime, text string, fields map[string]any) *goja.Object {
 	ctor, ok := goja.AssertFunction(rt.Get("Error"))
 	if !ok {
 		obj := rt.NewObject()

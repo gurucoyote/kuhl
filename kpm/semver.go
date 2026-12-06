@@ -84,7 +84,7 @@ func MatchSpec(version, spec string) bool {
 	if err != nil {
 		return false
 	}
-	for _, alt := range strings.Split(spec, "||") {
+	for alt := range strings.SplitSeq(spec, "||") {
 		if matchAlternative(v, strings.TrimSpace(alt)) {
 			return true
 		}
@@ -237,7 +237,7 @@ func wildcardBounds(f string) (Version, Version, bool, bool) {
 	}
 	nums := [3]int{}
 	wild := false
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if i >= len(parts) {
 			wild = true
 			continue

@@ -23,12 +23,11 @@ type exitSignal struct{ code int }
 // require("process") answer must be the same object, otherwise
 // process.exitCode set in one place is invisible in the other.
 type processState struct {
-	rt       *goja.Runtime
-	obj      *goja.Object
-	exitCode int
-	stdin    *os.File
-	stdout   *os.File
-	stderr   *os.File
+	rt     *goja.Runtime
+	obj    *goja.Object
+	stdin  *os.File
+	stdout *os.File
+	stderr *os.File
 }
 
 var activeProcess *processState

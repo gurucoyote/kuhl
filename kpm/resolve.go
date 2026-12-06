@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // pkgJSON is the part of package.json kpm reads.
@@ -18,7 +19,7 @@ type pkgJSON struct {
 	Version      string            `json:"version"`
 	Type         string            `json:"type"`
 	Main         string            `json:"main"`
-	Exports      interface{}       `json:"exports"`
+	Exports      any               `json:"exports"`
 	Dependencies map[string]string `json:"dependencies"`
 }
 
@@ -54,19 +55,17 @@ type request struct {
 
 // hasRequireCondition walks an exports value for a "require" key: the only
 // condition that makes a package reachable from require().
-func hasRequireCondition(exp interface{}) bool {
+func hasRequireCondition(exp any) bool {
 	switch v := exp.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		for key, val := range v {
 			if key == "require" || hasRequireCondition(val) {
 				return true
 			}
 		}
-	case []interface{}:
-		for _, val := range v {
-			if hasRequireCondition(val) {
-				return true
-			}
+	case []any:
+		if slices.ContainsFunc(v, hasRequireCondition) {
+			return true
 		}
 	}
 	return false

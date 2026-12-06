@@ -63,8 +63,8 @@ func RequireOS(rt *goja.Runtime, module *goja.Object) {
 
 	exports.Set("cpus", func(call goja.FunctionCall) goja.Value {
 		n := runtime.NumCPU()
-		out := make([]interface{}, 0, n)
-		for i := 0; i < n; i++ {
+		out := make([]any, 0, n)
+		for range n {
 			o := rt.NewObject()
 			_ = o.Set("model", cpuModel())
 			_ = o.Set("speed", 0)
@@ -139,10 +139,10 @@ func cpuModel() string {
 	defer f.Close()
 	buf := make([]byte, 4096)
 	n, _ := f.Read(buf)
-	for _, line := range strings.Split(string(buf[:n]), "\n") {
+	for line := range strings.SplitSeq(string(buf[:n]), "\n") {
 		if strings.HasPrefix(line, "model name") {
-			if i := strings.Index(line, ":"); i >= 0 {
-				return strings.TrimSpace(line[i+1:])
+			if _, after, ok := strings.Cut(line, ":"); ok {
+				return strings.TrimSpace(after)
 			}
 		}
 	}
@@ -154,7 +154,7 @@ func meminfo(key string) int64 {
 	if err != nil {
 		return 0
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if !strings.HasPrefix(line, key+":") {
 			continue
 		}

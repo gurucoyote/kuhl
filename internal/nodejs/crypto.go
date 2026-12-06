@@ -28,20 +28,20 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		alg := arg(call, 0).String()
 		h := newHash(alg)
 		if h == nil {
-			panic(newJSError(rt, "Digest method not supported: "+alg, map[string]interface{}{"code": "ERR_OSSL_EVP_UNSUPPORTED"}))
+			panic(newJSError(rt, "Digest method not supported: "+alg, map[string]any{"code": "ERR_OSSL_EVP_UNSUPPORTED"}))
 		}
 		state := &hashState{}
 		o := rt.NewObject()
 		_ = o.Set("update", func(call goja.FunctionCall) goja.Value {
 			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]interface{}{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
 			}
 			h.Write(argBytes(rt, arg(call, 0)))
 			return o
 		})
 		_ = o.Set("digest", func(call goja.FunctionCall) goja.Value {
 			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]interface{}{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
 			}
 			state.done = true
 			sum := h.Sum(nil)
@@ -75,7 +75,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		case "md5":
 			h = hmac.New(md5.New, key)
 		default:
-			panic(newJSError(rt, "Digest method not supported: "+alg, map[string]interface{}{"code": "ERR_OSSL_EVP_UNSUPPORTED"}))
+			panic(newJSError(rt, "Digest method not supported: "+alg, map[string]any{"code": "ERR_OSSL_EVP_UNSUPPORTED"}))
 		}
 		state := &hashState{}
 		o := rt.NewObject()
@@ -85,7 +85,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		})
 		_ = o.Set("digest", func(call goja.FunctionCall) goja.Value {
 			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]interface{}{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
 			}
 			state.done = true
 			sum := h.Sum(nil)
@@ -108,7 +108,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	exports.Set("randomBytes", func(call goja.FunctionCall) goja.Value {
 		n := int(arg(call, 0).ToInteger())
 		if n < 0 {
-			panic(newJSError(rt, "The value of \"size\" is out of range.", map[string]interface{}{"code": "ERR_OUT_OF_RANGE"}))
+			panic(newJSError(rt, "The value of \"size\" is out of range.", map[string]any{"code": "ERR_OUT_OF_RANGE"}))
 		}
 		b := make([]byte, n)
 		if _, err := rand.Read(b); err != nil {
@@ -125,7 +125,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		a := argBytes(rt, arg(call, 0))
 		b := argBytes(rt, arg(call, 1))
 		if len(a) != len(b) {
-			panic(newJSError(rt, "Input buffers must have the same byte length", map[string]interface{}{"code": "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH"}))
+			panic(newJSError(rt, "Input buffers must have the same byte length", map[string]any{"code": "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH"}))
 		}
 		return rt.ToValue(hmac.Equal(a, b))
 	})

@@ -147,7 +147,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 
 // report prints an abort reason the way Node does: the stack for an Error,
 // "Uncaught " plus the value for everything else.
-func report(w io.Writer, vm *goja.Runtime, r interface{}) {
+func report(w io.Writer, vm *goja.Runtime, r any) {
 	switch e := r.(type) {
 	case *goja.Exception:
 		reportValue(w, e.Value())

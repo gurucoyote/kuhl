@@ -3,6 +3,7 @@ package nodejs
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/dop251/goja"
@@ -151,7 +152,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		if err != nil {
 			throw(rt, err, "readdir", p)
 		}
-		out := make([]interface{}, 0, len(entries))
+		out := make([]any, 0, len(entries))
 		for _, e := range entries {
 			if !withTypes {
 				out = append(out, e.Name())
@@ -239,7 +240,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			callbackLater(rt, cb, nodeErrObj(rt, err, "scandir", p), goja.Undefined())
 			return goja.Undefined()
 		}
-		out := make([]interface{}, 0, len(entries))
+		out := make([]any, 0, len(entries))
 		for _, e := range entries {
 			if !withTypes {
 				out = append(out, e.Name())
@@ -356,9 +357,9 @@ __p.promises.constants = __p.constants;
 
 // lastFuncArg returns the trailing callback of a call, or undefined.
 func lastFuncArg(call goja.FunctionCall) goja.Value {
-	for i := len(call.Arguments) - 1; i >= 0; i-- {
-		if _, ok := goja.AssertFunction(call.Arguments[i]); ok {
-			return call.Arguments[i]
+	for _, v := range slices.Backward(call.Arguments) {
+		if _, ok := goja.AssertFunction(v); ok {
+			return v
 		}
 	}
 	return goja.Undefined()
