@@ -138,7 +138,10 @@ func makeReadOnly(root string) error {
 			return err
 		}
 		if fi.IsDir() {
-			return os.Chmod(p, 0o555)
+			// Writable on purpose: removing a read-only file needs write
+			// permission on its directory, and a store nobody can clean up is
+			// not safer, only permanent.
+			return os.Chmod(p, 0o755)
 		}
 		mode := os.FileMode(0o444)
 		if fi.Mode()&0o111 != 0 {

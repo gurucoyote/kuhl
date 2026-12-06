@@ -1,3 +1,10 @@
+# Line endings: the tests hash the transport copies byte for byte, so a
+# checkout on Windows must produce the same bytes as on Linux.
+* text=auto eol=lf
 
-# Use bd merge for beads JSONL files
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+
 .beads/issues.jsonl merge=beads

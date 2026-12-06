@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -37,6 +38,12 @@ func TestMain(m *testing.M) {
 	defer os.RemoveAll(tmp)
 
 	nodeBin = filepath.Join(tmp, "kuhl")
+	if runtime.GOOS == "windows" {
+		// exec.Command looks for an executable file, and on Windows that is
+		// the name with the extension; without it every run fails with
+		// "executable file not found in %PATH%".
+		nodeBin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", nodeBin, "github.com/gurucoyote/kuhl/cmd/kuhl")
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
@@ -577,6 +584,12 @@ func TestBrowserAgainstRealChromium(t *testing.T) {
 			t.Skip("no chromium on this host")
 		}
 	}
+	if real, err := filepath.EvalSymlinks(chrome); err == nil && strings.Contains(real, "/snap/") {
+		// Ubuntu's chromium is a snap wrapper: it starts, then never reaches
+		// the profile directory it was given. That is the environment, not the
+		// transport, so this test has nothing to say there.
+		t.Skipf("chromium is a snap wrapper (%s); it cannot use a profile outside its sandbox", real)
+	}
 	profile, err := os.MkdirTemp("", "kuhl-chrome")
 	if err != nil {
 		t.Fatal(err)
@@ -602,7 +615,10 @@ func TestBrowserAgainstRealChromium(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if port == "" {
-		t.Fatal("chromium never wrote DevToolsActivePort")
+		if err := cmd.Process.Signal(os.Interrupt); err == nil {
+			_ = err
+		}
+		t.Fatalf("chromium never wrote DevToolsActivePort in %s (binary %s)", profile, chrome)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

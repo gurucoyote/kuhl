@@ -254,3 +254,44 @@ func TestSemverMatch(t *testing.T) {
 		}
 	}
 }
+
+// TestStorePermissions keeps the two halves of the promise apart: a stored file
+// is read-only, so no project can change the bytes another project links to,
+// but its directory stays writable, so the version can still be removed or
+// replaced. A 0555 directory would make the store permanent.
+func TestStorePermissions(t *testing.T) {
+	srv, tarball := fixture(t, map[string]string{
+		"package.json": `{"name":"foo","version":"1.0.0"}`,
+		"index.js":     "module.exports = 1;\n",
+	})
+	dir := t.TempDir()
+	writeLock(t, dir, srv.URL+"/foo/-/foo-1.0.0.tgz", integrityOf(tarball))
+	out, errw := streams(t)
+	store := filepath.Join(dir, "store")
+	if code := Main([]string{"install", "--dir", dir, "--registry", srv.URL, "--store", store}, out, errw); code != 0 {
+		t.Fatalf("install: %s", contents(t, errw))
+	}
+	hexSum, _, err := IntegrityHex(integrityOf(tarball))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(store, "files", hexSum)
+	fi, err := os.Stat(filepath.Join(filesDir, "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o444 {
+		t.Fatalf("stored file mode = %v, want 0444", fi.Mode().Perm())
+	}
+	di, err := os.Stat(filesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode().Perm()&0o200 == 0 {
+		t.Fatalf("stored directory is not writable (%v): the version could never be removed", di.Mode().Perm())
+	}
+	// The real proof: the tree can be deleted again.
+	if err := os.RemoveAll(filesDir); err != nil {
+		t.Fatalf("removing the stored version: %v", err)
+	}
+}
