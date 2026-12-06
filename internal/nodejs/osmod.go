@@ -21,8 +21,12 @@ func init() {
 func RequireOS(rt *goja.Runtime, module *goja.Object) {
 	exports := module.Get("exports").(*goja.Object)
 
-	_ = exports.Set("EOL", "\n")
-	_ = exports.Set("devNull", "/dev/null")
+	eol := "\n"
+	if runtime.GOOS == "windows" {
+		eol = "\r\n"
+	}
+	_ = exports.Set("EOL", eol)
+	_ = exports.Set("devNull", os.DevNull)
 
 	// Node exposes these as functions, not as constants; code that compares
 	// os.platform() === "win32" breaks on a string.
@@ -54,6 +58,10 @@ func RequireOS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("release", func(call goja.FunctionCall) goja.Value {
+		if runtime.GOOS != "linux" {
+			// No /proc elsewhere; an empty answer is honest, a Linux one is not.
+			return rt.ToValue("")
+		}
 		b, err := os.ReadFile("/proc/sys/kernel/osrelease")
 		if err != nil {
 			return rt.ToValue("")
@@ -74,14 +82,17 @@ func RequireOS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("totalmem", func(call goja.FunctionCall) goja.Value {
-		return rt.ToValue(meminfo("MemTotal") * 1024)
+		return rt.ToValue(memTotalBytes())
 	})
 
 	exports.Set("freemem", func(call goja.FunctionCall) goja.Value {
-		return rt.ToValue(meminfo("MemAvailable") * 1024)
+		return rt.ToValue(memFreeBytes())
 	})
 
 	exports.Set("uptime", func(call goja.FunctionCall) goja.Value {
+		if runtime.GOOS != "linux" {
+			return rt.ToValue(0)
+		}
 		b, err := os.ReadFile("/proc/uptime")
 		if err != nil {
 			return rt.ToValue(0)
@@ -96,9 +107,17 @@ func RequireOS(rt *goja.Runtime, module *goja.Object) {
 
 	exports.Set("userInfo", func(call goja.FunctionCall) goja.Value {
 		o := rt.NewObject()
-		_ = o.Set("username", os.Getenv("USER"))
+		user := os.Getenv("USER")
+		if user == "" {
+			user = os.Getenv("USERNAME") // Windows names it differently
+		}
+		_ = o.Set("username", user)
 		_ = o.Set("homedir", homeDir())
-		_ = o.Set("shell", os.Getenv("SHELL"))
+		shell := os.Getenv("SHELL")
+		if shell == "" && runtime.GOOS == "windows" {
+			shell = os.Getenv("COMSPEC")
+		}
+		_ = o.Set("shell", shell)
 		return o
 	})
 }

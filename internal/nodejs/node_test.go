@@ -157,6 +157,10 @@ func TestFSRoundTrip(t *testing.T) {
 }
 
 func TestFSErrorShape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Same reason as in TestSameAsRealNode: the script is POSIX-shaped.
+		t.Skip("the script checks a POSIX path and errno -2")
+	}
 	r := run(t, testdata, "fs_error.js")
 	if r.code != 0 {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
@@ -411,6 +415,12 @@ func TestSameAsRealNode(t *testing.T) {
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
+			if runtime.GOOS == "windows" && sc.file == "fs_error.js" {
+				// The script names a POSIX path and compares the numeric errno;
+				// Windows resolves the path to a drive letter and answers -4058.
+				// Node's own output differs there, so there is nothing to compare.
+				t.Skip("POSIX path and errno in the script")
+			}
 			args := []string{sc.file, "a", "b c"}
 			ours := run(t, sc.dir, args...)
 			cmd := exec.Command(real, args...)

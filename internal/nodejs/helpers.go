@@ -126,6 +126,19 @@ func nodeErr(rt *goja.Runtime, err error, syscallName string, path string) *goja
 		code, errno, msg = "EACCES", -int(syscall.EACCES), "permission denied"
 	case errors.Is(err, fs.ErrExist):
 		code, errno, msg = "EEXIST", -int(syscall.EEXIST), "file already exists"
+	// Network errors first, by identity: on Windows the number is
+	// WSAECONNREFUSED, which is not in the syscall name table, and a refused
+	// connection must still read ECONNREFUSED there.
+	case errors.Is(err, syscall.ECONNREFUSED):
+		code, errno, msg = "ECONNREFUSED", -int(syscall.ECONNREFUSED), "connect ECONNREFUSED"
+	case errors.Is(err, syscall.ECONNRESET):
+		code, errno, msg = "ECONNRESET", -int(syscall.ECONNRESET), "read ECONNRESET"
+	case errors.Is(err, syscall.ETIMEDOUT):
+		code, errno, msg = "ETIMEDOUT", -int(syscall.ETIMEDOUT), "connect ETIMEDOUT"
+	case errors.Is(err, syscall.EHOSTUNREACH):
+		code, errno, msg = "EHOSTUNREACH", -int(syscall.EHOSTUNREACH), "connect EHOSTUNREACH"
+	case errors.Is(err, syscall.ENETUNREACH):
+		code, errno, msg = "ENETUNREACH", -int(syscall.ENETUNREACH), "connect ENETUNREACH"
 	case errors.As(err, &errnoErr):
 		code = errnoName(errnoErr)
 		errno = -int(errnoErr)

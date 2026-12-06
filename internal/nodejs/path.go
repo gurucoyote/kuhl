@@ -6,19 +6,12 @@ import (
 	"strings"
 
 	"github.com/dop251/goja"
-	"github.com/dop251/goja_nodejs/require"
 )
 
-func init() {
-	require.RegisterCoreModule("path", RequirePath)
-	require.RegisterCoreModule("path/posix", RequirePath)
-}
-
-// RequirePath installs the POSIX flavour of Node's path module. On Windows the
-// posix flavour is still what package code usually tests against; path.win32 is
-// deliberately absent.
-func RequirePath(rt *goja.Runtime, module *goja.Object) {
-	exports := module.Get("exports").(*goja.Object)
+// fillPosix installs the POSIX flavour of Node's path module into exports. The
+// platform file decides which flavour `require("path")` gets; `path/posix` is
+// always this one, also on Windows, because package code branches on it.
+func fillPosix(rt *goja.Runtime, exports *goja.Object) {
 
 	exports.Set("join", func(call goja.FunctionCall) goja.Value {
 		parts := make([]string, 0, len(call.Arguments))
@@ -134,7 +127,6 @@ func RequirePath(rt *goja.Runtime, module *goja.Object) {
 
 	_ = exports.Set("sep", "/")
 	_ = exports.Set("delimiter", ":")
-	_ = exports.Set("posix", exports)
 }
 
 // resolvePath implements path.resolve: walk the arguments from right to left
