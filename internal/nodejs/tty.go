@@ -22,17 +22,17 @@ func init() {
 
 		_ = exports.Set("isatty", func(call goja.FunctionCall) goja.Value {
 			fd := int(call.Argument(0).ToInteger())
-			return rt.ToValue(isTerminal(fd))
+			return rt.ToValue(isTerminal(rt, fd))
 		})
 
 		newStream := func(call goja.FunctionCall) goja.Value {
 			fd := int(call.Argument(0).ToInteger())
 			obj := rt.NewObject()
 			_ = obj.Set("fd", fd)
-			_ = obj.Set("isTTY", isTerminal(fd))
+			_ = obj.Set("isTTY", isTerminal(rt, fd))
 			_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
 				data := argBytes(rt, call.Argument(0))
-				if f := stdFile(fd); f != nil {
+				if f := stdFile(rt, fd); f != nil {
 					_, _ = f.Write(data)
 				}
 				return rt.ToValue(true)
@@ -46,8 +46,19 @@ func init() {
 
 // stdFile returns the process file for a standard descriptor and nil for
 // anything else: wrapping an arbitrary descriptor would put its lifetime into
-// the hands of the garbage collector.
-func stdFile(fd int) *os.File {
+// the hands of the garbage collector. The files come from the run's Options
+// when the caller supplied them, so an embedding host keeps its own streams.
+func stdFile(rt *goja.Runtime, fd int) *os.File {
+	if activeProcess != nil && activeProcess.rt == rt {
+		switch fd {
+		case 0:
+			return activeProcess.stdin
+		case 1:
+			return activeProcess.stdout
+		case 2:
+			return activeProcess.stderr
+		}
+	}
 	switch fd {
 	case 0:
 		return os.Stdin
@@ -59,8 +70,8 @@ func stdFile(fd int) *os.File {
 	return nil
 }
 
-func isTerminal(fd int) bool {
-	f := stdFile(fd)
+func isTerminal(rt *goja.Runtime, fd int) bool {
+	f := stdFile(rt, fd)
 	if f == nil {
 		return false
 	}

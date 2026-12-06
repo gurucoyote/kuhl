@@ -26,12 +26,15 @@ type processState struct {
 	rt       *goja.Runtime
 	obj      *goja.Object
 	exitCode int
+	stdin    *os.File
+	stdout   *os.File
+	stderr   *os.File
 }
 
 var activeProcess *processState
 
-func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion string) *processState {
-	p := &processState{rt: rt}
+func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion string, stdin, stdout, stderr *os.File) *processState {
+	p := &processState{rt: rt, stdin: stdin, stdout: stdout, stderr: stderr}
 	obj := rt.NewObject()
 
 	execPath, err := os.Executable()
@@ -128,11 +131,11 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 		return goja.Undefined()
 	})
 
-	_ = obj.Set("stdout", stream(rt, os.Stdout))
-	_ = obj.Set("stderr", stream(rt, os.Stderr))
+	_ = obj.Set("stdout", stream(rt, stdout))
+	_ = obj.Set("stderr", stream(rt, stderr))
 	_ = obj.Set("stdin", func() *goja.Object {
 		s := rt.NewObject()
-		_ = s.Set("isTTY", isTTY(os.Stdin))
+		_ = s.Set("isTTY", isTTY(stdin))
 		return s
 	}())
 

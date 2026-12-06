@@ -2,6 +2,7 @@ package nodejs
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,6 +33,11 @@ type Options struct {
 	Argv        []string // process.argv, complete
 	NodeVersion string
 	ToolVersion string
+	// Stdin/Stdout/Stderr are the process streams a script sees. A multicall
+	// host passes its own files here; nil means this process's os.Std*.
+	Stdin  *os.File
+	Stdout *os.File
+	Stderr *os.File
 }
 
 // Run executes one script and returns the exit code the process should have.
@@ -45,13 +51,22 @@ func Run(opts Options) (code int) {
 	if opts.Filename == "" {
 		opts.Filename = "[stdin]"
 	}
+	if opts.Stdin == nil {
+		opts.Stdin = os.Stdin
+	}
+	if opts.Stdout == nil {
+		opts.Stdout = os.Stdout
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = os.Stderr
+	}
 
 	registry := require.NewRegistry()
 	loop := eventloop.NewEventLoop(eventloop.WithRegistry(registry))
 
 	defer func() {
 		if r := recover(); r != nil {
-			report(nil, r)
+			report(opts.Stderr, nil, r)
 			code = 1
 		}
 	}()
@@ -76,7 +91,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	buffer.Enable(vm)
 	url.Enable(vm)
 
-	proc := installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion)
+	proc := installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 	installGlobals(vm)
 
 	// Our own registry handle is only used to reach the core modules; the
@@ -97,7 +112,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 
 	prog, err := goja.Compile(filename, opts.Source, false)
 	if err != nil {
-		report(vm, err)
+		report(opts.Stderr, vm, err)
 		return 1
 	}
 
@@ -109,14 +124,14 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 					loop.StopNoWait()
 					return
 				}
-				report(vm, r)
+				report(opts.Stderr, vm, r)
 				code = 1
 				loop.StopNoWait()
 			}
 		}()
 		_, runErr := vm.RunProgram(prog)
 		if runErr != nil {
-			report(vm, runErr)
+			report(opts.Stderr, vm, runErr)
 			code = 1
 			loop.StopNoWait()
 		}
@@ -132,43 +147,43 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 
 // report prints an abort reason the way Node does: the stack for an Error,
 // "Uncaught " plus the value for everything else.
-func report(vm *goja.Runtime, r interface{}) {
+func report(w io.Writer, vm *goja.Runtime, r interface{}) {
 	switch e := r.(type) {
 	case *goja.Exception:
-		reportValue(e.Value())
+		reportValue(w, e.Value())
 	case *goja.InterruptedError:
-		fmt.Fprintln(os.Stderr, "Terminated:", e.Error())
+		fmt.Fprintln(w, "Terminated:", e.Error())
 	case *goja.CompilerSyntaxError:
-		fmt.Fprintln(os.Stderr, e.Error())
+		fmt.Fprintln(w, e.Error())
 	case *goja.CompilerReferenceError:
-		fmt.Fprintln(os.Stderr, e.Error())
+		fmt.Fprintln(w, e.Error())
 	case exitSignal:
 		// handled by the caller; nothing to print
 	case error:
-		fmt.Fprintln(os.Stderr, e.Error())
+		fmt.Fprintln(w, e.Error())
 	default:
 		if vm != nil {
-			reportValue(vm.ToValue(r))
+			reportValue(w, vm.ToValue(r))
 			return
 		}
-		fmt.Fprintln(os.Stderr, r)
+		fmt.Fprintln(w, r)
 	}
 }
 
-func reportValue(v goja.Value) {
+func reportValue(w io.Writer, v goja.Value) {
 	if v == nil {
-		fmt.Fprintln(os.Stderr, "Uncaught undefined")
+		fmt.Fprintln(w, "Uncaught undefined")
 		return
 	}
 	if obj, ok := v.(*goja.Object); ok {
 		if stack := obj.Get("stack"); stack != nil && !goja.IsUndefined(stack) {
 			if s := strings.TrimSpace(stack.String()); s != "" {
-				fmt.Fprintln(os.Stderr, cleanStack(s))
+				fmt.Fprintln(w, cleanStack(s))
 				return
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "Uncaught "+v.String())
+	fmt.Fprintln(w, "Uncaught "+v.String())
 }
 
 // goja writes a position as line:col(offset). The offset is noise for anyone

@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	defer os.RemoveAll(tmp)
 
 	nodeBin = filepath.Join(tmp, "kuhl")
-	build := exec.Command("go", "build", "-o", nodeBin, "kuhl/cmd/kuhl")
+	build := exec.Command("go", "build", "-o", nodeBin, "github.com/gurucoyote/kuhl/cmd/kuhl")
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		panic("build failed: " + err.Error())

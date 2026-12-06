@@ -1,4 +1,4 @@
-module kuhl
+module github.com/gurucoyote/kuhl
 
 go 1.26.0
 

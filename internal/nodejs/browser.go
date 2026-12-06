@@ -8,7 +8,7 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/require"
 
-	"kuhl/internal/browser/cdp"
+	"github.com/gurucoyote/kuhl/internal/browser/cdp"
 )
 
 // browser gives a script a page without giving it a process. The browser has to

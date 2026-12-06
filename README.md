@@ -311,10 +311,47 @@ verschiebt ihn, und relatives `require` löst dann gegen das Arbeitsverzeichnis
 auf. `modules.go` hält den Basispfad stattdessen im Lader. Der Test
 `TestRequireIsRelativeToTheModule` hält den Fehler fest.
 
+## Als Paket einbinden
+
+Das Modul heißt `github.com/gurucoyote/kuhl` (kein Remote: lokal per `replace`
+oder `vendor`). Ein Host bindet es über zwei Funktionen ein, ohne je
+`os.Exit`:
+
+    import "github.com/gurucoyote/kuhl"
+
+    // ganze Kommandozeile, wie das Binary sie kennt
+    code := kuhl.Command(args, stdin, stdout, stderr, "kuhl")
+
+    // oder direkt ein Skript ausführen
+    code := kuhl.Run(kuhl.Options{
+        Source:      src,
+        Filename:    "[eval]",
+        Argv:        []string{"kuhl", "script.js", "arg"},
+        NodeVersion: kuhl.DefaultNodeVersion,
+        ToolVersion: kuhl.ToolVersion,
+        Stdin:       stdin,  // nil = os.Stdin
+        Stdout:      stdout, // nil = os.Stdout
+        Stderr:      stderr, // nil = os.Stderr
+    })
+
+`process.exit()` beendet den Lauf, nicht den Prozess; der Code kommt als
+Rückgabe. Die Ströme aus `Options` sind die, die das Skript als
+`process.stdout`, `process.stderr`, `process.stdin` und über `require("tty")`
+sieht - ein Host, der seine eigenen Dateien durchreicht, bekommt die Ausgabe
+dort und nicht auf seinem eigenen Standardausgang.
+
+`TestRunUsesTheGivenStreams`, `TestRunReturnsExitCode`,
+`TestRunTwiceInOneProcess` und `TestCommandReadsStdin` halten das fest.
+
 ## Umzug nach akmesh
 
-- Kommando heißt `kuhl`, Eintrag in `internal/tools`-Tabelle, `cmd/kuhl`,
-  `scripts/cmds.txt`, Hilfe-Text.
+- Modul als Abhängigkeit: `require github.com/gurucoyote/kuhl` plus
+  `replace github.com/gurucoyote/kuhl => /root/kuhl`, oder `go mod vendor`.
+  Der Build von akmesh läuft über makebb mit eigenem `go.work`; dort muss kuhl
+  als drittes Modul stehen, sonst findet der generierte Baum die Pakete nicht.
+- Kommando heißt `kuhl`, Eintrag in der Kommandotabelle, `cmd/kuhl` (drei
+  Zeilen: `os.Exit(kuhl.Command(...))`), `scripts/cmds.txt`, Hilfe-Text,
+  Gruppe in `cmdlist`.
 - Policy: `AKMESH_POLICY` setzt Landlock vor den Prozess; die fs-Aufrufe hier
   prüfen nichts selbst, sie laufen dann durch die Kernel-Regel.
 - Ohne `child_process` gibt es keinen Weg von Skript zu Shell - die Grenze
