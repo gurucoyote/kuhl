@@ -752,3 +752,19 @@ func sameLines(a, b string) bool {
 	}
 	return true
 }
+
+// TestESMOnlyPackageMessage holds the message a package without any CommonJS
+// entry produces. "Cannot find module" would send the reader looking for the
+// package; it is there, it just cannot be require()d, and Node answers the same
+// case with ERR_PACKAGE_PATH_NOT_EXPORTED. A package that ships both entries
+// must keep loading.
+func TestESMOnlyPackageMessage(t *testing.T) {
+	r := run(t, filepath.Join(testdata, "esmonly"), "app.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	want := "ERR_PACKAGE_PATH_NOT_EXPORTED\ntrue\ntrue\ncjs\n"
+	if r.stdout != want {
+		t.Fatalf("stdout %q, want %q", r.stdout, want)
+	}
+}

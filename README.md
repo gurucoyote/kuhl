@@ -68,6 +68,31 @@ Fehlerform:
 - fs-Fehler sind echte Error-Objekte mit `code`, `errno` (negativ), `syscall`
   und `path`, Meldung `ENOENT: no such file or directory, open '/x'`
 - fehlendes Modul: `Cannot find module 'x'` mit `code: "MODULE_NOT_FOUND"`
+- Paket ohne CommonJS-Einstieg: `Cannot require 'x': package 'x' only offers ES
+  modules (no "require" in exports)` mit `code:
+  "ERR_PACKAGE_PATH_NOT_EXPORTED"`. Der Code ist der von Node; die Meldung sagt,
+  was zu tun ist, weil "Cannot find module" hier in die falsche Richtung zeigt.
+  `TestESMOnlyPackageMessage` haelt beides fest, ein Paket mit `require`- und
+  `import`-Eintrag laedt weiter normal.
+
+## Wie oft fehlt eigentlich CommonJS? (2026-12-06 gemessen)
+
+Zwei Zahlen, beide vom selben Tag, damit niemand raten muss:
+
+- Stichprobe von 75 viel benutzten Paketen, jeweils die neueste Version:
+  35 liefern CommonJS, 23 liefern beides (`require` und `import`), 17 nur ES
+  Module (22,7 Prozent). Die 17 sind fast alle Werkzeuge und CLI-Pakete -
+  chalk 6, ora 10, boxen 9, inquirer 14, execa 10, got 16, commander 15,
+  @babel/core 8, mocha 12, chai 6, minimatch 11, nanoid 6, cookie 2,
+  glob-parent 7, listr2 11, prompts 2.4.2, zod 4.
+- Abhaengigkeiten eines echten Projekts (jsonwebtoken 9.0.3 plus fast-glob
+  3.3.3, 30 Pakete mit allem, was sie ziehen): 0 nur-ESM, alle 30 CommonJS.
+
+Der Unterschied ist der Punkt: was ein Projekt als Abhaengigkeit bekommt, ist
+in der Regel aelter und CommonJS; ESM-only trifft man, wenn man die neueste
+Hauptversion eines CLI- oder Werkzeugpakets direkt nimmt. Und diese neuesten
+Versionen fordern fast alle Node ab 22, viele ab 22.12 oder hoeher - kuhl
+meldet 22.11.0, sie waeren also auch aus diesem Grund nicht die erste Wahl.
 
 ## Erprobt mit echten npm-Paketen (2026-12-06)
 

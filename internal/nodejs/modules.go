@@ -100,11 +100,67 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 	pkgName, sub := splitSpecifier(id)
 	dirs = append(dirs, m.global...)
 	for _, dir := range dirs {
-		if resolved, ok := resolvePackageDir(filepath.Join(dir, pkgName), sub); ok {
+		pkgDir := filepath.Join(dir, pkgName)
+		if resolved, ok := resolvePackageDir(pkgDir, sub); ok {
 			return m.loadFile(resolved)
+		}
+		// The nearest package directory wins even when nothing resolves there:
+		// Node does not keep looking further up. If the reason is that the
+		// package ships only ES modules, say so instead of "not found" - the
+		// two lead to very different fixes.
+		if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
+			if isESMOnly(pkgDir) {
+				return nil, &esmOnlyError{pkg: pkgName}
+			}
+			return nil, errModuleNotFound
 		}
 	}
 	return nil, errModuleNotFound
+}
+
+// esmOnlyError marks a package that has no CommonJS entry at all.
+type esmOnlyError struct{ pkg string }
+
+func (e *esmOnlyError) Error() string { return e.pkg + " only offers ES modules" }
+
+// isESMOnly reports whether a package directory cannot be require()d: it is
+// marked "type": "module" and offers no "require" condition. A package that
+// ships both is fine and never reaches this.
+func isESMOnly(pkgDir string) bool {
+	pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json"))
+	if !ok {
+		return false
+	}
+	if hasRequireCondition(pkg.Exports) {
+		return false
+	}
+	if strings.HasSuffix(pkg.Main, ".cjs") {
+		return false
+	}
+	return pkg.Type == "module"
+}
+
+// hasRequireCondition walks an exports value for a "require" key, which is the
+// only condition that makes a package reachable from require().
+func hasRequireCondition(exp interface{}) bool {
+	switch v := exp.(type) {
+	case map[string]interface{}:
+		for key, val := range v {
+			if key == "require" {
+				return true
+			}
+			if hasRequireCondition(val) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, val := range v {
+			if hasRequireCondition(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // coreModule asks the goja_nodejs registry for a name from the fixed list. A
@@ -293,6 +349,19 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
 			return newJSError(rt, cause.Error(), map[string]interface{}{"code": "ERR_MODULE_SYNTAX"})
 		}
+	}
+	if e, ok := cause.(*esmOnlyError); ok {
+		// The package exists and is reachable, it just has no CommonJS entry.
+		// Node answers this with ERR_PACKAGE_PATH_NOT_EXPORTED; the code is
+		// the same here so a script can branch on it, but the message says
+		// what to do: build it to CommonJS (kpm build) or use a CJS version.
+		text := "Cannot require '" + id + "': package '" + e.pkg + "' only offers ES modules " +
+			"(no \"require\" in exports). Node refuses this too; compile it with kpm build " +
+			"or use a CommonJS version."
+		return newJSError(rt, text, map[string]interface{}{
+			"code":         "ERR_PACKAGE_PATH_NOT_EXPORTED",
+			"requireStack": []string{},
+		})
 	}
 	text := "Cannot find module '" + id + "'"
 	return newJSError(rt, text, map[string]interface{}{
