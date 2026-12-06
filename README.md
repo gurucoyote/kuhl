@@ -49,15 +49,19 @@ Laufzeit:
   oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungsmap,
   Subpfade wie `pkg/sync`, Sternchen-Muster wie `./features/*`), `index.js`,
   `.json`; Zyklen sehen die halbfertigen exports wie in Node
-- Module aus Go: `fs` (sync und `fs.promises`), `fs/promises`, `path`, `os`,
-  `crypto` (sha1/256/512, md5, createHmac, randomBytes, randomUUID,
-  timingSafeEqual), `buffer`, `url`, `util`, `process`, `console`,
-  `string_decoder`, `tty`
+- Module aus Go: `fs` (sync, Callback-Form für readdir/stat/lstat/readFile und
+  `fs.promises`, dazu `createReadStream`/`createWriteStream`), `fs/promises`,
+  `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
+  randomUUID, timingSafeEqual, secret KeyObject), `buffer`, `url`, `process`,
+  `console`, `string_decoder`, `tty`
 - Browser über CDP: `browser.attach`/`browser.open`, dann goto, text, html,
   eval, click, fill, ax, screenshot - der Browser läuft, kuhl startet keinen
 - Module als eingebettete JS-Quelle: `events` (EventEmitter mit on, once, off,
   emit, listenerCount, removeAllListeners, extendbar), `timers`, `assert` (ok,
-  equal, strictEqual, deepEqual, throws, doesNotThrow, match, AssertionError)
+  equal, strictEqual, deepEqual, throws, doesNotThrow, match, AssertionError),
+  `stream` (Readable, Writable, Duplex, Transform, PassThrough, pipe mit
+  pause/resume, pipeline, finished, Readable.from), `util` (inherits, format,
+  inspect, promisify, types)
 
 Fehlerform:
 
@@ -73,16 +77,18 @@ Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
 - laufen, Ausgabe identisch: semver 7.8.6, js-yaml 5.5.0, glob 15.0.0 (zieht
   minimatch, path-scurry, lru-cache mit), lodash 4.18.1, dotenv 18.0.10,
   chalk 4.1.2, csv-parse/sync, crypto-js, chai 4.5, ajv, uuid 9
-- scheitern: jsonwebtoken 9.0.3 und fast-glob 3.3.3, beide an `stream`
+- mit dem stream-Modul dazu: jsonwebtoken 9.0.3 (HS256 signieren, prüfen,
+  decode, Ablauf- und Signaturfehler) und fast-glob 3.3.3 (sync, Promise und
+  stream-API), Ausgabe byte-gleich zu node; `TestStreamPackages` hält es fest
 - tree-kill braucht `child_process`, das ist die gewollte Grenze
 - ESM: cross-spawn 8.0.0 laedt nicht, `import`/`export` kennt der Lader nicht
 
 Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 `testdata/core_modules.js`): assert, buffer, console, crypto, events, fs,
-fs/promises, os, path, path/posix, process, string_decoder, timers, tty, url,
-util.
+fs/promises, os, path, path/posix, process, stream, string_decoder, timers,
+tty, url, util.
 
-Es fehlen unter anderem: stream, querystring, readline, util/types, zlib,
+Es fehlen unter anderem: querystring, readline, util/types, zlib,
 net/tls/dns/dgram, child_process, module, perf_hooks, worker_threads, vm, v8.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
@@ -219,22 +225,30 @@ Wege herum, in der Reihenfolge, in der sie tragen:
 ## Was absichtlich fehlt
 
 - `child_process`: kein Shell-Zugriff, das ist der Punkt des Ganzen
-- Netz: kein `net`, `http`, `https`, `dgram`
+- Netz: kein `net`, `dgram`, kein eigener Server; `http`/`https` gibt es nur
+  als Client
 - `worker_threads`, `cluster`, `vm`, Inspector/Debugger
 - ESM (`import`), native addons, npm-CLI
-- fs-Streams (`createReadStream`), `openSync`/`readSync`/`writeSync`
+- `openSync`/`readSync`/`writeSync` (Streams lesen über `readFileSync`)
 
 Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
 Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
 einem Node-Ersatz.
 
 Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
-Politik): stream, querystring, util/types, zlib, readline. `stream` ist die
-grosse Lücke: daran hängen jsonwebtoken und fast-glob, und eine echte
-Stream-Kette braucht Puffer, Events und Backpressure statt eines Nachbaus.
+Politik): querystring, util/types, zlib, readline, `stream/promises`.
 
 ## Gemessene Abweichungen (2026-12-06)
 
+- `stream` liefert die Ereignisse auf `process.nextTick`, die Daten entstehen
+  synchron. `pipe` pausiert bei `write() === false` und läuft beim `drain`
+  weiter, echte Gegendruck-Messung gibt es aber nicht: die Quelle ist immer
+  schon fertig gelesen. `createReadStream` liest die Datei als Ganzes und
+  schiebt sie in Stücken der `highWaterMark` heraus (Standard 64 KiB, wie die
+  Stückelung von Node). `createWriteStream` schreibt beim `write` sofort.
+- `crypto` kennt nur symmetrische Schlüssel (KeyObject mit `type: "secret"`);
+  PEM-Schlüssel werden erkannt, aber `createSign`/`createVerify` fehlen, also
+  laufen RS256/ES256-Tokens nicht, HS256 schon.
 - `fs.promises` rechnet synchron und stellt das Ergebnis in einen 1-ms-Timer.
   Dadurch gewinnt ein `setTimeout(fn, 0)` gegen ein `await readFile` wie in
   Node, ohne dass hier echte asynchrone I/O läuft.
@@ -268,8 +282,9 @@ Stream-Kette braucht Puffer, Events und Backpressure statt eines Nachbaus.
   mit `-s -w`, statisch gelinkt, CGO aus.
 - Start: 5,9 ms je Lauf gegen 42,3 ms bei node (je 20 Läufe, `node -e ''`,
   Python-Zeitmessung, gleiche Maschine zur gleichen Zeit).
-- Tests: 25 Testfunktionen, 15 Skripte davon zusätzlich gegen echtes node,
-  dazu ein Lauf gegen ein echtes Chromium.
+- Tests: 27 Testfunktionen, 16 Skripte davon zusätzlich gegen echtes node,
+  dazu ein Lauf gegen ein echtes Chromium und einer gegen jsonwebtoken und
+  fast-glob aus dem npm-Cache.
 - HTTP: ein echter Austausch gegen einen lokalen Testserver (GET, POST mit
   JSON, Umleitung, ECONNREFUSED) ergibt bei kuhl und node dieselben Zeilen.
 
@@ -282,8 +297,8 @@ Stream-Kette braucht Puffer, Events und Backpressure statt eines Nachbaus.
   Subpfaden und Sternchen-Mustern
 - `internal/nodejs/fs.go`, `path.go`, `osmod.go`, `crypto.go`, `tty.go`,
   `string_decoder.go`: die Module aus Go
-- `internal/nodejs/jsmodules/events.js`, `timers.js`, `assert.js`: Module als
-  eingebettete JS-Quelle
+- `internal/nodejs/jsmodules/events.js`, `timers.js`, `assert.js`,
+  `stream.js`, `util.js`: Module als eingebettete JS-Quelle
 - `internal/nodejs/process.go`, `console.go`, `js/console.js`, `js/bootstrap.js`:
   Globals und die Reparaturen an fehlenden Buffer-Methoden
 - `internal/nodejs/node_test.go` + `testdata/`: die Prüfungen

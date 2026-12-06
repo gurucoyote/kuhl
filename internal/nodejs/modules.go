@@ -18,11 +18,12 @@ var coreModules = map[string]bool{
 	"path": true, "path/posix": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
-	"buffer": true, "url": true, "util": true,
+	"buffer": true, "url": true,
 	"errors": true, "eventloop": true, "goutil": true,
 	"assert": true,
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
+	"stream": true, "util": true,
 	// answered by Go code in this package
 	"string_decoder": true, "tty": true,
 	"http": true, "https": true,
@@ -116,6 +117,19 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 	}
 	if v, ok := m.coreSeen[name]; ok {
 		return v, true
+	}
+	// goja_nodejs builds its buffer module around a second Buffer class, so
+	// require("buffer").Buffer !== the global Buffer and a patch on one is
+	// invisible to the other. Node has one class; this hands out the global
+	// one so fixes like the latin1 aliases reach every caller.
+	if name == "buffer" {
+		obj := m.rt.NewObject()
+		_ = obj.Set("Buffer", m.rt.Get("Buffer"))
+		_ = obj.Set("SlowBuffer", m.rt.Get("Buffer"))
+		_ = obj.Set("INSPECT_MAX_BYTES", 50)
+		_ = obj.Set("kMaxLength", 4294967296)
+		m.coreSeen[name] = obj
+		return obj, true
 	}
 	if src, ok := embeddedModule(name); ok {
 		if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {

@@ -69,4 +69,32 @@
     };
     Buffer.allocUnsafeSlow = Buffer.allocUnsafe;
   }
+  // goja_nodejs knows utf8, hex, base64, base64url and ucs2, but not the
+  // latin1 aliases. jws reads and writes JWT segments with "binary", which is
+  // exactly one byte per character, so the aliases are filled in here.
+  if (typeof Buffer.prototype.toString === 'function') {
+    var origToString = Buffer.prototype.toString;
+    Buffer.prototype.toString = function toString(encoding, start, end) {
+      var enc = String(encoding || 'utf8').toLowerCase();
+      if (enc === 'binary' || enc === 'latin1' || enc === 'ascii') {
+        var s = start === undefined ? 0 : start;
+        var e = end === undefined ? this.length : end;
+        var out = '';
+        for (var i = s; i < e && i < this.length; i++) out += String.fromCharCode(this[i]);
+        return out;
+      }
+      return origToString.call(this, encoding, start, end);
+    };
+  }
+
+  var origFrom = Buffer.from;
+  Buffer.from = function from(value, encoding, length) {
+    var enc = typeof encoding === 'string' ? encoding.toLowerCase() : '';
+    if (typeof value === 'string' && (enc === 'binary' || enc === 'latin1' || enc === 'ascii')) {
+      var buf = Buffer.alloc(value.length);
+      for (var i = 0; i < value.length; i++) buf[i] = value.charCodeAt(i) & 0xff;
+      return buf;
+    }
+    return origFrom.call(Buffer, value, encoding, length);
+  };
 })();

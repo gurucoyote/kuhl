@@ -397,6 +397,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "timers.js"},
 		{testdata, "decoder.js"},
 		{testdata, "asserts.js"},
+		{testdata, "stream.js"},
 		{testdata, "async.js"},
 		{testdata, "exit.js"},
 		{testdata, "exitcode.js"},
@@ -639,6 +640,92 @@ func TestBrowserAgainstRealChromium(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("line %d: got %q, want %q (full output:\n%s)", i, got[i], want[i], r.stdout)
 		}
+	}
+}
+
+// TestStreams pins the stream behaviour in one run: the classes, a
+// PassThrough driven like fast-glob drives one, a Transform chain, pause and
+// resume, pipeline, fs read/write streams and finished.
+func TestStreams(t *testing.T) {
+	r := run(t, testdata, "stream.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	want := []string{
+		"classes function function function function function function function function",
+		"passthrough 2,4",
+		"transform A|B|C",
+		"pause-resume one+two+three",
+		"pipeline XY",
+		"fs 4 chunks, 200000 bytes, back abcd",
+		"finished",
+	}
+	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("got %d lines, want %d:\n%s", len(got), len(want), r.stdout)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("line %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestStreamPackages is the ticket's acceptance: jsonwebtoken 9 and
+// fast-glob 3 load, a token is signed and verified, a glob pattern finds the
+// fixture files. The packages come from the npm cache, so this runs offline;
+// without npm, node or the cached packages it skips instead of pretending.
+func TestStreamPackages(t *testing.T) {
+	real, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	npm, err := exec.LookPath("npm")
+	if err != nil {
+		t.Skip("npm not installed")
+	}
+
+	dir := t.TempDir()
+	install := exec.Command(npm, "install", "--offline", "--no-save",
+		"--no-audit", "--no-fund", "jsonwebtoken@9.0.3", "fast-glob@3.3.3")
+	install.Dir = dir
+	var installErr strings.Builder
+	install.Stderr = &installErr
+	if err := install.Run(); err != nil {
+		t.Skipf("npm install offline failed (%v): %s", err, installErr.String())
+	}
+
+	script, err := os.ReadFile(filepath.Join(testdata, "stream_pkgs.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stream_pkgs.js"), script, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"GLOB_FIXTURE=" + filepath.Join(testdata, "globfix")}
+
+	ours := runEnv(t, dir, env, "stream_pkgs.js")
+	if ours.code != 0 {
+		t.Fatalf("kuhl exit %d: %s", ours.code, ours.stderr)
+	}
+
+	cmd := exec.Command(real, "stream_pkgs.js")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	var out, errb strings.Builder
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("real node: %v: %s", err, errb.String())
+	}
+	if ours.stdout != out.String() {
+		t.Errorf("stdout differs from node\n ours:\n%s\n node:\n%s", ours.stdout, out.String())
+	}
+	if !strings.Contains(ours.stdout, "token eyJhbGciOiJIUzI1NiI") {
+		t.Errorf("no HS256 token in output:\n%s", ours.stdout)
+	}
+	if !strings.Contains(ours.stdout, "glob-stream .hidden.js,a.js,b.js,d.js") {
+		t.Errorf("stream API of fast-glob did not deliver:\n%s", ours.stdout)
 	}
 }
 

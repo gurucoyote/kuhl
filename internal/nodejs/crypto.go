@@ -63,7 +63,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 
 	exports.Set("createHmac", func(call goja.FunctionCall) goja.Value {
 		alg := arg(call, 0).String()
-		key := argBytes(rt, arg(call, 1))
+		key := argBytes(rt, unwrapKey(rt, exports, arg(call, 1)))
 		var h hash.Hash
 		switch alg {
 		case "sha256":
@@ -89,13 +89,18 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 			}
 			state.done = true
 			sum := h.Sum(nil)
-			switch arg(call, 0).String() {
-			case "hex":
-				return rt.ToValue(hex.EncodeToString(sum))
-			case "":
+			enc := arg(call, 0).String()
+			if enc == "" {
 				return buffer.WrapBytes(rt, sum)
 			}
-			return rt.ToValue(string(sum))
+			if enc == "hex" {
+				return rt.ToValue(hex.EncodeToString(sum))
+			}
+			s, ok := encodeString(sum, enc)
+			if !ok {
+				panic(rt.NewTypeError("Unknown encoding: " + enc))
+			}
+			return rt.ToValue(s)
 		})
 		return o
 	})
@@ -124,6 +129,125 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		}
 		return rt.ToValue(hmac.Equal(a, b))
 	})
+
+	installKeyObjects(rt, exports)
+}
+
+// installKeyObjects answers the part of the KeyObject API packages test for
+// before handing a secret to HMAC: jsonwebtoken checks `secret instanceof
+// KeyObject`, builds one with createSecretKey, and passes it on. Asymmetric
+// keys are recognised by their PEM header but not yet usable for signing.
+func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
+	const src = `
+(function (exports) {
+  var store = new WeakMap();
+
+  function KeyObject() {
+    throw new TypeError('Illegal constructor');
+  }
+
+  function make(type, raw, asymmetricKeyType) {
+    var o = Object.create(KeyObject.prototype);
+    store.set(o, { type: type, raw: raw, asymmetricKeyType: asymmetricKeyType });
+    return o;
+  }
+
+  Object.defineProperty(KeyObject.prototype, 'type', {
+    get: function () { var e = store.get(this); return e ? e.type : undefined; },
+    configurable: true
+  });
+  Object.defineProperty(KeyObject.prototype, 'asymmetricKeyType', {
+    get: function () { var e = store.get(this); return e ? e.asymmetricKeyType : undefined; },
+    configurable: true
+  });
+  Object.defineProperty(KeyObject.prototype, 'symmetricKeySize', {
+    get: function () { var e = store.get(this); return e && e.type === 'secret' ? e.raw.length : undefined; },
+    configurable: true
+  });
+  KeyObject.prototype.export = function exportKey(options) {
+    var e = store.get(this);
+    if (!e) throw new TypeError('Illegal invocation');
+    if (options && options.format === 'jwk') {
+      if (e.type !== 'secret') throw new Error('Only secret keys can be exported as JWK');
+      return { kty: 'oct', k: e.raw.toString('base64url') };
+    }
+    return Buffer.from(e.raw);
+  };
+  KeyObject.from = function (key) {
+    var e = store.get(key);
+    if (!e) throw new TypeError('The "key" argument must be a KeyObject');
+    return make(e.type, e.raw, e.asymmetricKeyType);
+  };
+
+  exports.KeyObject = KeyObject;
+  exports.__rawKeyBytes = function (v) {
+    var e = store.get(v);
+    return e ? e.raw : undefined;
+  };
+
+  function toRaw(key, encoding) {
+    if (typeof key === 'string') return Buffer.from(key, encoding || 'utf8');
+    if (Buffer.isBuffer(key) || key instanceof Uint8Array) return Buffer.from(key);
+    if (key && typeof key === 'object' && key.key !== undefined) return toRaw(key.key, key.encoding);
+    return null;
+  }
+
+  exports.createSecretKey = function createSecretKey(key, encoding) {
+    var raw = toRaw(key, encoding);
+    if (raw === null) {
+      throw new TypeError('The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView');
+    }
+    if (raw.length === 0) {
+      throw new TypeError('Zero-length key is not supported');
+    }
+    return make('secret', raw);
+  };
+
+  function pemKey(key, type, asymmetricKeyType) {
+    var text = typeof key === 'string' ? key : (key && key.key !== undefined ? key.key : null);
+    if (typeof text !== 'string' || text.indexOf('-----BEGIN ' + (type === 'private' ? 'PRIVATE' : 'PUBLIC') + ' KEY-----') < 0) {
+      var err = new Error('error:0909006C:PEM routines:get_name:no start line');
+      err.code = 'ERR_OSSL_PEM_NO_START_LINE';
+      throw err;
+    }
+    return make(type, Buffer.from(text, 'utf8'), asymmetricKeyType);
+  }
+
+  exports.createPrivateKey = function createPrivateKey(key) {
+    return pemKey(key, 'private', 'rsa');
+  };
+  exports.createPublicKey = function createPublicKey(key) {
+    if (store.has(key)) {
+      var e = store.get(key);
+      return make('public', e.raw, e.asymmetricKeyType);
+    }
+    return pemKey(key, 'public', 'rsa');
+  };
+})(__nodeCryptoExports);
+`
+	_ = rt.Set("__nodeCryptoExports", exports)
+	_, err := rt.RunString(src)
+	_ = rt.Set("__nodeCryptoExports", goja.Undefined())
+	if err != nil {
+		panic(err)
+	}
+}
+
+// unwrapKey turns a KeyObject into its bytes and leaves every other value as
+// it is, so HMAC accepts a string, a Buffer or a secret KeyObject.
+func unwrapKey(rt *goja.Runtime, exports *goja.Object, v goja.Value) goja.Value {
+	fn, ok := goja.AssertFunction(exports.Get("__rawKeyBytes"))
+	if !ok {
+		return v
+	}
+	out, err := fn(exports, v)
+	if err != nil {
+		panic(err)
+	}
+	if goja.IsUndefined(out) || goja.IsNull(out) {
+		return v
+	}
+	return out
 }
 
 type hashState struct{ done bool }

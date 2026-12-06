@@ -224,6 +224,85 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		return goja.Undefined()
 	})
 
+	// Asynchronous forms exist for the calls packages make through callback
+	// adapters (fast-glob walks with fs.readdir/fs.stat). The work is done
+	// synchronously, the callback is delivered on a timer, so the order a
+	// script sees matches Node: nothing is called before the current stack
+	// unwinds.
+	exports.Set("readdir", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		opts := arg(call, 1)
+		cb := lastFuncArg(call)
+		withTypes := argOptionBool(rt, opts, "withFileTypes")
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			callbackLater(rt, cb, nodeErrObj(rt, err, "scandir", p), goja.Undefined())
+			return goja.Undefined()
+		}
+		out := make([]interface{}, 0, len(entries))
+		for _, e := range entries {
+			if !withTypes {
+				out = append(out, e.Name())
+				continue
+			}
+			out = append(out, dirent(rt, e.Name(), e.IsDir(), e.Type()&os.ModeSymlink != 0))
+		}
+		callbackLater(rt, cb, goja.Null(), rt.ToValue(out))
+		return goja.Undefined()
+	})
+
+	exports.Set("stat", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		cb := lastFuncArg(call)
+		fi, err := os.Stat(p)
+		if err != nil {
+			callbackLater(rt, cb, nodeErrObj(rt, err, "stat", p), goja.Undefined())
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null(), stats(rt, fi))
+		return goja.Undefined()
+	})
+
+	exports.Set("lstat", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		cb := lastFuncArg(call)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			callbackLater(rt, cb, nodeErrObj(rt, err, "lstat", p), goja.Undefined())
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null(), stats(rt, fi))
+		return goja.Undefined()
+	})
+
+	exports.Set("readFile", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		enc := argOptionString(rt, arg(call, 1), "encoding")
+		cb := lastFuncArg(call)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			callbackLater(rt, cb, nodeErrObj(rt, err, "open", p), goja.Undefined())
+			return goja.Undefined()
+		}
+		if enc != "" {
+			s, ok := encodeString(b, enc)
+			if !ok {
+				callbackLater(rt, cb, rt.NewTypeError("Unknown encoding: "+enc), goja.Undefined())
+				return goja.Undefined()
+			}
+			callbackLater(rt, cb, goja.Null(), rt.ToValue(s))
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null(), buffer.WrapBytes(rt, b))
+		return goja.Undefined()
+	})
+
+	// The stream classes live in jsmodules/stream.js; fs only hands the path
+	// to them, so there is one implementation of Readable/Writable in the
+	// runtime. require() is the global one, set before any script runs.
+	exports.Set("createReadStream", streamFactory(rt, "createReadStream"))
+	exports.Set("createWriteStream", streamFactory(rt, "createWriteStream"))
+
 	constants := rt.NewObject()
 	_ = constants.Set("F_OK", 0)
 	_ = constants.Set("R_OK", 4)
@@ -272,6 +351,69 @@ __p.promises.constants = __p.constants;
 `)
 	if err != nil {
 		panic(err)
+	}
+}
+
+// lastFuncArg returns the trailing callback of a call, or undefined.
+func lastFuncArg(call goja.FunctionCall) goja.Value {
+	for i := len(call.Arguments) - 1; i >= 0; i-- {
+		if _, ok := goja.AssertFunction(call.Arguments[i]); ok {
+			return call.Arguments[i]
+		}
+	}
+	return goja.Undefined()
+}
+
+// callbackLater delivers cb(args...) on a zero timer. nodeErrObj and the
+// values are prepared before, so the work never runs inside the callback.
+func callbackLater(rt *goja.Runtime, cb goja.Value, args ...goja.Value) {
+	fn, ok := goja.AssertFunction(cb)
+	if !ok {
+		return
+	}
+	deliver := func(goja.FunctionCall) goja.Value {
+		if _, err := fn(goja.Undefined(), args...); err != nil {
+			panic(err)
+		}
+		return goja.Undefined()
+	}
+	timer, ok := goja.AssertFunction(rt.Get("setTimeout"))
+	if !ok {
+		deliver(goja.FunctionCall{})
+		return
+	}
+	if _, err := timer(goja.Undefined(), rt.ToValue(deliver), rt.ToValue(0)); err != nil {
+		panic(err)
+	}
+}
+
+// nodeErrObj is nodeErr as a value, for the callback form.
+func nodeErrObj(rt *goja.Runtime, err error, syscallName, path string) goja.Value {
+	return nodeErr(rt, err, syscallName, path)
+}
+
+// streamFactory returns a JS function that asks the stream module for name and
+// calls it with the caller's arguments. Lazy on purpose: fs is usable before
+// stream has ever been loaded.
+func streamFactory(rt *goja.Runtime, name string) func(call goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		reqFn, ok := goja.AssertFunction(rt.Get("require"))
+		if !ok {
+			panic(rt.NewTypeError("require is not available"))
+		}
+		st, err := reqFn(goja.Undefined(), rt.ToValue("stream"))
+		if err != nil {
+			panic(err)
+		}
+		fn, ok := goja.AssertFunction(st.ToObject(rt).Get(name))
+		if !ok {
+			panic(rt.NewTypeError("stream." + name + " is not a function"))
+		}
+		out, err := fn(st, call.Arguments...)
+		if err != nil {
+			panic(err)
+		}
+		return out
 	}
 }
 
