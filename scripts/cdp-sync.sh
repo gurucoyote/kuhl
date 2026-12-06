@@ -15,20 +15,17 @@ REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -d "$REPO_ROOT/internal/browser/cdp" ]; then
 	LOCAL_DIR=internal/browser/cdp
 	REMOTE_DIR=internal/render/cdp
-	DEFAULT_OTHER=/root/suntoad
+	OTHER_NAME=suntoad
 else
 	LOCAL_DIR=internal/render/cdp
 	REMOTE_DIR=internal/browser/cdp
-	DEFAULT_OTHER=/root/kuhl
+	OTHER_NAME=kuhl
 fi
 
+# The other repository is a sibling checkout by default; KOPIE_OTHER names a
+# different one. No absolute path in here: the script is public.
 ACTION=${1:-check}
-OTHER=${2:-$DEFAULT_OTHER}
-
-case "$LOCAL_DIR" in
-internal/browser/cdp) OTHER_DEFAULT_NAME=kuhl-suntoad ;;
-*) OTHER_DEFAULT_NAME=suntoad-kuhl ;;
-esac
+OTHER=${2:-${KOPIE_OTHER:-$(dirname "$REPO_ROOT")/$OTHER_NAME}}
 
 SRC_DIR=$REPO_ROOT/$LOCAL_DIR
 DST_DIR=$OTHER/$REMOTE_DIR
@@ -94,16 +91,16 @@ pull)
 	for f in $FILES; do
 		cp "$DST_DIR/$f" "$SRC_DIR/$f"
 	done
-	write_marker "$SRC_DIR" "$OTHER"
-	write_marker "$DST_DIR" "$REPO_ROOT"
+	write_marker "$SRC_DIR" "$OTHER_NAME"
+	write_marker "$DST_DIR" "$(basename "$REPO_ROOT")"
 	echo "pulled $(echo $FILES | wc -w) files from $DST_DIR"
 	;;
 push)
 	for f in $FILES; do
 		cp "$SRC_DIR/$f" "$DST_DIR/$f"
 	done
-	write_marker "$SRC_DIR" "$OTHER"
-	write_marker "$DST_DIR" "$REPO_ROOT"
+	write_marker "$SRC_DIR" "$OTHER_NAME"
+	write_marker "$DST_DIR" "$(basename "$REPO_ROOT")"
 	echo "pushed $(echo $FILES | wc -w) files to $DST_DIR"
 	;;
 *)

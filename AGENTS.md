@@ -49,9 +49,10 @@ A change is done when a test exercised it, not when it compiles.
 
 ## Copies shared with suntoad
 
-`internal/browser/cdp/ws.go` and `client.go` are identical to
-`/root/suntoad/internal/render/cdp/{ws.go,client.go}`. No shared module: kuhl
-must not pull suntoad's dependencies (tcell, pdfkit) into its module graph.
+`internal/browser/cdp/ws.go` and `client.go` are identical to suntoad's
+`internal/render/cdp/{ws.go,client.go}` (suntoad is a sibling checkout;
+`KOPIE_OTHER` names a different one). No shared module: kuhl must not pull
+suntoad's dependencies (tcell, pdfkit) into its module graph.
 
 - `scripts/cdp-sync.sh check|pull|push [repo]` compares or copies, and rewrites
   both `COPIES.txt` files.
@@ -66,7 +67,10 @@ must not pull suntoad's dependencies (tcell, pdfkit) into its module graph.
 
 ## Git
 
-Local only. This repository has no remote: commit per topic, imperative
-one-line message, never push and never pull. Do not follow advice to push from
-the boilerplate of other projects; Martin decides when something leaves the
-machine.
+Public repository (`github.com/gurucoyote/kuhl`). Commit per topic, imperative
+one-line message. Pushing is Martin's call, not a step of the work: prepare the
+commits, then say what is ready.
+
+Nothing personal goes in: no `/root` or `/home` paths, no credentials, no notes
+meant for one machine. A local path in a test or a plan breaks for a stranger
+and describes this setup; take it from the environment instead.

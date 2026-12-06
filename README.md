@@ -211,10 +211,8 @@ mitziehen, suntoad nicht von kuhl abhängen. Stattdessen Code-Kopie mit Wächter
 
 Chromium spricht CDP so, wie dieser Code es annimmt. Firefox (Juggler) und
 WebKit (Inspector über die Pipe) brauchen andere Endpunkte und teils andere
-Feldtypen; chens gemessene Notizen dazu stehen in
-`/root/esar/tools/go/chen/references/browser-engines-und-protokolle.md`
-(executionContextId als Zeichenkette, frameId Pflicht, Pipe-Rahmen mit
-Nullbyte). Für kuhl heißt das: ein Endpunkt, ein Protokoll, und die
+Feldtypen; gemessen sind dort zum Beispiel executionContextId als
+Zeichenkette, frameId als Pflichtfeld und ein Pipe-Rahmen mit Nullbyte. Für kuhl heißt das: ein Endpunkt, ein Protokoll, und die
 Engine-Unterschiede gehören vor den Aufruf, nicht in dieses Paket.
 
 ## kpm: Pakete aus der Registry in node_modules (2026-12-06)
@@ -440,7 +438,7 @@ Multicall-Binary kein Alias, sondern ein zweiter Befehl mit eigener Hilfe.
 ## Umzug nach akmesh
 
 - Modul als Abhängigkeit: `require github.com/gurucoyote/kuhl` plus
-  `replace github.com/gurucoyote/kuhl => /root/kuhl`, oder `go mod vendor`.
+  `replace github.com/gurucoyote/kuhl => ../kuhl`, oder `go mod vendor`.
   Der Build von akmesh läuft über makebb mit eigenem `go.work`; dort muss kuhl
   als drittes Modul stehen, sonst findet der generierte Baum die Pakete nicht.
 - Kommando heißt `kuhl`, Eintrag in der Kommandotabelle, `cmd/kuhl` (drei
@@ -450,4 +448,11 @@ Multicall-Binary kein Alias, sondern ein zweiter Befehl mit eigener Hilfe.
   prüfen nichts selbst, sie laufen dann durch die Kernel-Regel.
 - Ohne `child_process` gibt es keinen Weg von Skript zu Shell - die Grenze
   bleibt die des Binaries.
-- Lizenz: goja und goja_nodejs sind MIT.
+## Lizenz
+
+kuhl steht unter BSD 3-Clause (siehe `LICENSE`). Die Module, die im Binary
+landen, sind MIT, BSD und Apache-2.0; die Liste mit Version und Copyright-Zeile
+steht in `THIRD_PARTY_NOTICES.md`, die Kurzfassung in `NOTICE`.
+
+Wer kuhl einbettet, gibt die Lizenzhinweise des Binaries weiter - `NOTICE` und
+`THIRD_PARTY_NOTICES.md` gehören dann mit in die Auslieferung.

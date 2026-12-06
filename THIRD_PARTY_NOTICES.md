@@ -1,0 +1,29 @@
+# Third-party notices
+
+kuhl contains the modules below in its built binaries (`cmd/kuhl` and
+`cmd/kpm`). The list is what the Go linker keeps: `go list -deps` over both
+commands, read on 6 December 2026. Modules that only the build needs are not
+listed, because they are not distributed.
+
+Full licence texts live in each module's own directory; they are not copied
+here, and this file does not replace them.
+
+| Module | Version | Licence | Copyright |
+| --- | --- | --- | --- |
+| github.com/dop251/goja | v0.0.0-20261203221755-2444fb574d84 | MIT | Copyright (c) 2016 Dmitry Panov; Copyright (c) 2012 Robert Krimen |
+| github.com/dop251/goja_nodejs | v0.0.0-20261204204235-85041cb04762 | MIT | Copyright (c) 2016 Dmitry Panov |
+| github.com/dop251/base64dec | v0.0.0-20231022112746-c6c9f9a96217 | BSD 3-Clause | Copyright (c) 2023 Dmitry Panov; Copyright (c) 2009 The Go Authors |
+| github.com/dlclark/regexp2/v2 | v2.11.0 | MIT | Copyright (c) Doug Clark |
+| github.com/evanw/esbuild | v0.28.2 | MIT | Copyright (c) 2020 Evan Wallace |
+| github.com/go-sourcemap/sourcemap | v2.1.4+incompatible | BSD 3-Clause | Copyright (c) 2016 The github.com/go-sourcemap/sourcemap Contributors |
+| github.com/google/pprof | v0.0.0-20261202234627-4b15199a2382 | Apache-2.0 | Google LLC (the Apache text carries no separate copyright line) |
+| golang.org/x/net | v0.63.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
+| golang.org/x/sys | v0.50.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
+| golang.org/x/text | v0.44.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
+
+## Code copied between kuhl and suntoad
+
+`internal/browser/cdp/ws.go` and `client.go` are copies of files from suntoad,
+the same author, same licence (BSD 3-Clause). They are not a separate module
+and not a third-party work; `internal/browser/cdp/COPIES.txt` records the
+hashes, `scripts/cdp-sync.sh` keeps the two ends equal.

@@ -1,1 +1,7 @@
 /bin/
+*.exe
+*.test
+.DS_Store
+node_modules/
+.kpm-store/
+kuhl.lock

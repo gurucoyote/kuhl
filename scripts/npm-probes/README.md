@@ -10,8 +10,8 @@ und die Skripte daneben. Beispiel:
     mkdir -p /tmp/npmprobe && cd /tmp/npmprobe
     npm install --no-save semver js-yaml glob lodash dotenv chalk@4 \
         csv-parse jsonwebtoken fast-glob
-    cp /root/kuhl/scripts/npm-probes/*.js .
-    /root/kuhl/bin/kuhl probe_func.js
+    cp "$(git -C <kuhl-checkout> rev-parse --show-toplevel)/scripts/npm-probes/"*.js .
+    <kuhl-checkout>/bin/kuhl probe_func.js
     node probe_func.js          # gleiche Zeilen erwartet
 
 - `probe_load.js <paket>`: lädt ein Paket und meldet, was zurückkommt.

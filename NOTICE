@@ -1,0 +1,10 @@
+kuhl
+====
+
+A Node.js-shaped JavaScript runtime on goja, with a package manager (kpm).
+
+Copyright (c) 2026 Guru Coyote. BSD 3-Clause, see LICENSE.
+
+This product includes software developed by third parties. The modules that end
+up in the built binaries, their licences and their copyright lines are listed in
+THIRD_PARTY_NOTICES.md.
