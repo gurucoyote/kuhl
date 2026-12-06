@@ -173,6 +173,9 @@ func errnoName(e syscall.Errno) string {
 	if n, ok := names[e]; ok {
 		return n
 	}
+	if n, ok := platformErrnoName(e); ok {
+		return n
+	}
 	return "UNKNOWN"
 }
 
