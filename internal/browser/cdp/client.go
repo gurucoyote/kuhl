@@ -1,6 +1,8 @@
-// Derived from suntoad/internal/render/cdp (2026-12-06), same author, MIT.
-// Keep the transport and the protocol layer free of kuhl and of suntoad so a fix
-// here can be carried back: no package-local types, no rendering, stdlib only.
+// Copied between suntoad and kuhl; COPIES.txt and scripts/cdp-sync.sh hold the
+// arrangement. Edit here only together with a push or pull: TestCopiesAreMarked
+// compares the hash with the other repository's copy.
+//
+// Keep this file free of suntoad and of kuhl types so it stays copyable.
 
 package cdp
 

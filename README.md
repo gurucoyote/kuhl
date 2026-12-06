@@ -167,9 +167,14 @@ Zugänglichkeitsbaum und schreibt ein PNG.
   Tabellen, Formulare, Relayout. Wer das braucht, nimmt suntoads Seite, nicht
   diese.
 
-Sobald die Fassung trägt, ist der nächste Schritt ein eigenes kleines Modul für
-den Transport, das suntoad und kuhl gemeinsam importieren. Dann gibt es keinen
-zweiten CDP-Client, der auseinanderläuft.
+Kein gemeinsames Modul: kuhl soll suntoads Abhängigkeiten (tcell, pdfkit) nicht
+mitziehen, suntoad nicht von kuhl abhängen. Stattdessen Code-Kopie mit Wächter:
+
+- `internal/browser/cdp/COPIES.txt` hält den sha256 jeder Kopie
+- `scripts/cdp-sync.sh check|pull|push [repo]` vergleicht oder kopiert und
+  schreibt beide COPIES.txt neu; dasselbe Skript liegt in suntoad
+- `TestCopiesAreMarked` fällt in beiden Repos, wenn eine Kopie ohne Gegenkopie
+  geändert wurde (Drift-Probe gefahren: Test fällt, Skript bringt beide zurück)
 
 ### Andere Engines
 
