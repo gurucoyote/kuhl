@@ -1,0 +1,667 @@
+package nodejs_test
+
+// The tests run the built binary, not the package functions: what an agent
+// sees is the process, its exit code and its two streams. A test that only
+// called Run() would miss exactly the part that matters.
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	nodeBin  string
+	testdata string
+	workdir  string
+)
+
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "node-goja-test")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(tmp)
+
+	nodeBin = filepath.Join(tmp, "kuhl")
+	build := exec.Command("go", "build", "-o", nodeBin, "kuhl/cmd/kuhl")
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		panic("build failed: " + err.Error())
+	}
+
+	abs, err := filepath.Abs("testdata")
+	if err != nil {
+		panic(err)
+	}
+	testdata = abs
+
+	workdir = filepath.Join(tmp, "work")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "async.txt"), []byte("daten\n"), 0o644); err != nil {
+		panic(err)
+	}
+
+	os.Exit(m.Run())
+}
+
+type result struct {
+	stdout, stderr string
+	code           int
+}
+
+func run(t *testing.T, dir string, args ...string) result {
+	t.Helper()
+	return runEnv(t, dir, nil, args...)
+}
+
+func runEnv(t *testing.T, dir string, extra []string, args ...string) result {
+	t.Helper()
+	cmd := exec.Command(nodeBin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), "WORKDIR="+workdir), extra...)
+	var out, errb strings.Builder
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("running node: %v", err)
+	}
+	return result{stdout: out.String(), stderr: errb.String(), code: code}
+}
+
+func TestVersion(t *testing.T) {
+	r := run(t, testdata, "--version")
+	if strings.TrimSpace(r.stdout) != "v22.11.0" || r.code != 0 {
+		t.Fatalf("got %q code %d", r.stdout, r.code)
+	}
+}
+
+func TestPrint(t *testing.T) {
+	r := run(t, testdata, "-p", "1+2")
+	if r.stdout != "3\n" {
+		t.Fatalf("number: %q", r.stdout)
+	}
+	r = run(t, testdata, "-p", "'x'")
+	if r.stdout != "x\n" {
+		t.Fatalf("string without quotes: %q", r.stdout)
+	}
+	r = run(t, testdata, "-p", "undefined")
+	if r.stdout != "undefined\n" {
+		t.Fatalf("undefined: %q", r.stdout)
+	}
+}
+
+func TestArgv(t *testing.T) {
+	r := run(t, testdata, "argv.js", "a", "b c")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if lines[0] != `["a","b c"]` {
+		t.Fatalf("argv slice: %q", lines[0])
+	}
+	if lines[1] != "true" {
+		t.Fatalf("argv[1] should be __filename: %q", lines[1])
+	}
+}
+
+func TestFSRoundTrip(t *testing.T) {
+	r := run(t, testdata, "fs_roundtrip.js")
+	want := "hällo|zweite\ntrue false 12\n.a.txt\nfalse\n12" // size 12: 7 + 7 bytes, umlaut is 2 bytes
+	_ = want
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if got[0] != "hällo|zweite" {
+		t.Fatalf("content: %q", got[0])
+	}
+	if got[1] != "true false 14" {
+		t.Fatalf("stat: %q (expected size of both lines in bytes)", got[1])
+	}
+	if got[2] != "a.txt" {
+		t.Fatalf("readdir: %q", got[2])
+	}
+	if got[3] != "false" {
+		t.Fatalf("existsSync on missing path: %q", got[3])
+	}
+	if got[4] != "14" {
+		t.Fatalf("buffer length: %q", got[4])
+	}
+}
+
+func TestFSErrorShape(t *testing.T) {
+	r := run(t, testdata, "fs_error.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	parts := strings.Split(lines[0], "|")
+	if len(parts) != 6 {
+		t.Fatalf("unexpected line: %q", lines[0])
+	}
+	if parts[0] != "true" {
+		t.Errorf("error must be an Error instance: %q", parts[0])
+	}
+	if parts[1] != "ENOENT" || parts[2] != "-2" {
+		t.Errorf("code/errno: %q %q", parts[1], parts[2])
+	}
+	if parts[3] != "open" || parts[4] != "/nonexistent/dir/x.txt" {
+		t.Errorf("syscall/path: %q %q", parts[3], parts[4])
+	}
+	if !strings.HasPrefix(parts[5], "ENOENT: no such file or directory, open") {
+		t.Errorf("message: %q", parts[5])
+	}
+	if lines[1] != "mkdir ENOENT" {
+		t.Errorf("mkdir on missing parent: %q", lines[1])
+	}
+}
+
+func TestRequireLocalModule(t *testing.T) {
+	r := run(t, filepath.Join(testdata, "mod"), "main.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if got[0] != "42" {
+		t.Errorf("required function: %q", got[0])
+	}
+	if got[1] != "main.js" || got[2] != "mod" {
+		t.Errorf("__filename/__dirname: %q %q", got[1], got[2])
+	}
+	if got[3] != "true" {
+		t.Errorf("module __filename must be absolute and equal to the resolved path: %q", got[3])
+	}
+	if got[4] != "true" {
+		t.Errorf("module.exports: %q", got[4])
+	}
+}
+
+func TestRequireNodeModules(t *testing.T) {
+	r := run(t, filepath.Join(testdata, "gyp"), "main.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	if strings.TrimSpace(r.stdout) != "fake-pkg 8\ngyp" {
+		t.Fatalf("node_modules resolution: %q", r.stdout)
+	}
+}
+
+func TestRequireIsRelativeToTheModule(t *testing.T) {
+	// Regression: a module in a subdirectory requires "../two"; that only works
+	// when the base is the module's directory and not the working directory.
+	r := run(t, filepath.Join(testdata, "nested"), "main.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	if strings.TrimSpace(r.stdout) != "one two\nmain.js a" {
+		t.Fatalf("nested require: %q", r.stdout)
+	}
+}
+
+func TestOSShape(t *testing.T) {
+	// Regression: platform/arch/type/endianness are functions in Node. A
+	// package that calls os.platform() must not hit a string.
+	r := run(t, testdata, "os_shape.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	for i, line := range got {
+		if strings.Contains(line, "false") {
+			t.Errorf("line %d is false: %q", i+1, line)
+		}
+	}
+	if got[0] != "function true" {
+		t.Errorf("os.platform: %q", got[0])
+	}
+}
+
+func TestNewCoreModules(t *testing.T) {
+	cases := []struct{ file, want string }{
+		{"events.js", "on:1,once:1,on:2|1 x|box:ab|threw:boom"},
+		{"timers.js", "timer fired function function"},
+		{"decoder.js", "hällo||ff00"},
+		{"asserts.js", "passed|AssertionError ERR_ASSERTION strictEqual|notice:true|done"},
+		{"exp/main.js", "string cjs sub root star"},
+	}
+	for _, c := range cases {
+		dir := testdata
+		name := c.file
+		if strings.Contains(c.file, "/") {
+			dir = filepath.Join(testdata, filepath.Dir(c.file))
+			name = filepath.Base(c.file)
+		}
+		r := run(t, dir, name)
+		if r.code != 0 {
+			t.Errorf("%s: code %d, stderr %q", c.file, r.code, r.stderr)
+			continue
+		}
+		got := strings.Join(strings.Split(strings.TrimSpace(r.stdout), "\n"), "|")
+		if got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.file, got, c.want)
+		}
+	}
+}
+
+func TestTTYDoesNotCloseStdout(t *testing.T) {
+	// Regression: isatty(1) wrapped the real descriptor in an os.File whose
+	// finalizer closed it. The symptom was not a crash but silence: the script
+	// ran to the end and every later write disappeared.
+	r := runEnv(t, testdata, []string{"GOGC=1"}, "tty_fd.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "start ") || !strings.HasPrefix(lines[1], "after 50000 ") {
+		t.Fatalf("output lost after GC; got %q", r.stdout)
+	}
+}
+
+func TestAsyncOrder(t *testing.T) {
+	r := run(t, testdata, "async.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if got[0] != "order:tick,promise,timeout" {
+		t.Fatalf("nextTick before promise before timer: %q", got[0])
+	}
+	if got[1] != "read:daten" {
+		t.Fatalf("fs.promises.readFile must settle after the timer, like node: %q", got[1])
+	}
+}
+
+func TestProcessExitStopsScript(t *testing.T) {
+	r := run(t, testdata, "exit.js")
+	if r.code != 3 {
+		t.Fatalf("exit code %d", r.code)
+	}
+	if strings.TrimSpace(r.stdout) != "before" {
+		t.Fatalf("script continued after process.exit: %q", r.stdout)
+	}
+}
+
+func TestExitCodeField(t *testing.T) {
+	r := run(t, testdata, "exitcode.js")
+	if r.code != 4 {
+		t.Fatalf("process.exitCode ignored: %d", r.code)
+	}
+}
+
+func TestUncaughtError(t *testing.T) {
+	r := run(t, testdata, "throw.js")
+	if r.code != 1 {
+		t.Fatalf("exit code %d", r.code)
+	}
+	if !strings.Contains(r.stderr, "boom") {
+		t.Errorf("message missing: %q", r.stderr)
+	}
+	if !strings.Contains(r.stderr, "throw.js:2") {
+		t.Errorf("stack must name the throwing line (2): %q", r.stderr)
+	}
+	if regexp.MustCompile(`:\d+\(\d+\)`).MatchString(r.stderr) {
+		t.Errorf("goja's byte offset must be stripped from the stack: %q", r.stderr)
+	}
+	if r.stdout != "" {
+		t.Errorf("stdout must stay empty: %q", r.stdout)
+	}
+}
+
+func TestSyntaxError(t *testing.T) {
+	r := run(t, testdata, "syntax.js")
+	if r.code != 1 || !strings.Contains(r.stderr, "SyntaxError") {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+func TestMissingModuleCode(t *testing.T) {
+	r := run(t, testdata, "nomodule.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	if strings.TrimSpace(r.stdout) != "MODULE_NOT_FOUND true" {
+		t.Fatalf("missing module must carry MODULE_NOT_FOUND: %q", r.stdout)
+	}
+}
+
+func TestBadOption(t *testing.T) {
+	r := run(t, testdata, "--nope")
+	if r.code != 9 {
+		t.Fatalf("bad option must exit 9, got %d", r.code)
+	}
+	if !strings.Contains(r.stderr, "bad option: --nope") || !strings.Contains(r.stderr, "Usage:") {
+		t.Fatalf("error message must name the option and print usage: %q", r.stderr)
+	}
+}
+
+func TestStdinScript(t *testing.T) {
+	cmd := exec.Command(nodeBin)
+	cmd.Stdin = strings.NewReader("console.log('from stdin ' + (1+1))\n")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("stdin run: %v", err)
+	}
+	if string(out) != "from stdin 2\n" {
+		t.Fatalf("stdin output: %q", out)
+	}
+}
+
+func TestStreamsAreSeparate(t *testing.T) {
+	r := run(t, testdata, "-e", "console.log('out'); console.error('err')")
+	if r.stdout != "out\n" {
+		t.Errorf("stdout: %q", r.stdout)
+	}
+	if r.stderr != "err\n" {
+		t.Errorf("stderr: %q", r.stderr)
+	}
+}
+
+// TestSameAsRealNode is the acceptance property of the whole shim: for scripts
+// inside the supported surface, output and exit code must equal the ones of
+// the node binary on this machine. It skips when node is not installed.
+func TestSameAsRealNode(t *testing.T) {
+	real, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	scripts := []struct{ dir, file string }{
+		{testdata, "argv.js"},
+		{testdata, "fs_roundtrip.js"},
+		{testdata, "fs_error.js"},
+		{testdata, "os_shape.js"},
+		{filepath.Join(testdata, "mod"), "main.js"},
+		{filepath.Join(testdata, "gyp"), "main.js"},
+		{filepath.Join(testdata, "nested"), "main.js"},
+		{filepath.Join(testdata, "exp"), "main.js"},
+		{testdata, "events.js"},
+		{testdata, "timers.js"},
+		{testdata, "decoder.js"},
+		{testdata, "asserts.js"},
+		{testdata, "async.js"},
+		{testdata, "exit.js"},
+		{testdata, "exitcode.js"},
+	}
+	for _, sc := range scripts {
+		t.Run(sc.file, func(t *testing.T) {
+			args := []string{sc.file, "a", "b c"}
+			ours := run(t, sc.dir, args...)
+			cmd := exec.Command(real, args...)
+			cmd.Dir = sc.dir
+			cmd.Env = append(os.Environ(), "WORKDIR="+workdir)
+			var out, errb strings.Builder
+			cmd.Stdout = &out
+			cmd.Stderr = &errb
+			err := cmd.Run()
+			wantCode := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				wantCode = ee.ExitCode()
+			} else if err != nil {
+				t.Fatalf("real node: %v", err)
+			}
+			if ours.stdout != out.String() {
+				t.Errorf("stdout differs\n ours: %q\n node: %q", ours.stdout, out.String())
+			}
+			if ours.code != wantCode {
+				t.Errorf("exit code differs: ours %d, node %d", ours.code, wantCode)
+			}
+			if ours.stderr != errb.String() {
+				t.Logf("stderr differs\n ours: %q\n node: %q", ours.stderr, errb.String())
+			}
+		})
+	}
+}
+
+// TestHTTPClient runs a real exchange against a local server: headers, a POST
+// body, a redirect that must not be followed, and a refused connection that
+// must carry ECONNREFUSED. The same script runs under real node when it is
+// installed; the output has to match line by line.
+func TestHTTPClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hello":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"ok":true}`)
+		case "/echo":
+			body, _ := io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(body)
+		case "/redir":
+			w.Header().Set("Location", "/hello")
+			w.WriteHeader(http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, _ := net.SplitHostPort(u.Host)
+
+	// A port that is closed right away: the connect fails with a reset instead
+	// of waiting for a firewall to drop it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deadPort, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+
+	env := []string{"HOST=" + host, "PORT=" + port, "REFUSED_PORT=" + deadPort}
+
+	want := "hello 200 application/json {\"ok\":true}\n" +
+		"echo 200 {\"name\":\"ku hl\"}\n" +
+		"redir 302 /hello 0\n"
+
+	ours := runEnv(t, testdata, env, "http_client.js")
+	if ours.code != 0 {
+		t.Fatalf("code %d, stderr %q", ours.code, ours.stderr)
+	}
+	if ours.stdout != want {
+		t.Fatalf("kuhl:\n got %q\nwant %q", ours.stdout, want)
+	}
+
+	real, err := exec.LookPath("node")
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(real, "http_client.js")
+	cmd.Dir = testdata
+	cmd.Env = append(append(os.Environ(), "WORKDIR="+workdir), env...)
+	var out, errb strings.Builder
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("real node: %v (%s)", err, errb.String())
+	}
+	// Node answers the three parallel requests in whichever order they finish;
+	// kuhl is sequential and therefore deterministic. Compare the lines as a
+	// set, and keep kuhl's own order asserted above.
+	if !sameLines(out.String(), want) {
+		t.Fatalf("real node disagrees with the expectation:\n got %q\nwant %q", out.String(), want)
+	}
+
+	// The error path on its own: one line, so the order cannot differ.
+	if got := runEnv(t, testdata, env, "http_error.js"); got.stdout != "refused ECONNREFUSED\n" {
+		t.Fatalf("refused connection: got %q, stderr %q", got.stdout, got.stderr)
+	}
+}
+
+// TestAPIRunner is the application case the whole thing exists for: a spec with
+// environment variables, a pre-request script that signs the request, a real
+// HTTP exchange, tests on the response and a post-response script. The server
+// checks the signature, so a passing run proves the script ran before the
+// request and that crypto and http meet in one process.
+func TestAPIRunner(t *testing.T) {
+	const secret = "knoten-42"
+	verify := func(r *http.Request, body string) bool {
+		h := hmac.New(sha256.New, []byte(secret))
+		h.Write([]byte(r.Method + " " + r.URL.Path + "\n" + body))
+		return r.Header.Get("x-sign") == hex.EncodeToString(h.Sum(nil))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !verify(r, string(body)) {
+			t.Logf("bad signature on %s %s: got %q, headers %v", r.Method, r.URL.Path, r.Header.Get("x-sign"), r.Header)
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":"bad signature"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/hello":
+			io.WriteString(w, `{"ok":true}`)
+		case "/echo":
+			w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	examples := filepath.Join(testdata, "..", "..", "..", "examples")
+	env := []string{"BASE=" + srv.URL}
+	r := runEnv(t, examples, env, "api-runner.js", "api-demo.json")
+	if !strings.Contains(r.stdout, "[ok]   hello (200, ") ||
+		!strings.Contains(r.stdout, "[ok]   echo signiert (200, ") ||
+		!strings.Contains(r.stdout, "# echo: knoten") ||
+		!strings.HasSuffix(r.stdout, "2 von 2 bestanden\n") {
+		t.Fatalf("runner output:\n%s\nstderr: %s", r.stdout, r.stderr)
+	}
+	if r.code != 0 {
+		t.Fatalf("code %d", r.code)
+	}
+
+	// A failing expectation must say so and end with exit code 1.
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	spec := `{"vars":{"secret":"knoten-42"},"requests":[{"name":"kaputt","method":"GET","url":"{{BASE}}/hello","preRequest":"req.headers['x-sign'] = sign('GET', '/hello');","tests":"expect(res.status).toBe(500);"}]}`
+	if err := os.WriteFile(bad, []byte(spec), 0o644); err != nil {
+	}
+	br := runEnv(t, examples, env, "api-runner.js", bad)
+	if br.code != 1 || !strings.Contains(br.stdout, "[FAIL] kaputt: expect: expected 500, got 200") {
+		t.Fatalf("failing spec: code %d, out %q, err %q", br.code, br.stdout, br.stderr)
+	}
+}
+
+// TestBrowserAgainstRealChromium runs the browser module end to end: a real
+// Chromium is started by the test (kuhl itself never starts a process), the
+// script attaches over CDP, navigates, clicks, fills, reads the accessibility
+// tree and writes a screenshot.
+func TestBrowserAgainstRealChromium(t *testing.T) {
+	chrome, err := exec.LookPath("chromium")
+	if err != nil {
+		if chrome, err = exec.LookPath("chromium-browser"); err != nil {
+			t.Skip("no chromium on this host")
+		}
+	}
+	profile, err := os.MkdirTemp("", "kuhl-chrome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(profile) }()
+	cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+		"--remote-debugging-port=0", "--user-data-dir="+profile, "about:blank")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting chromium: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+
+	portFile := filepath.Join(profile, "DevToolsActivePort")
+	var port string
+	for i := 0; i < 80; i++ {
+		if b, err := os.ReadFile(portFile); err == nil && len(b) > 0 {
+			port = strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0])
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if port == "" {
+		t.Fatal("chromium never wrote DevToolsActivePort")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<!doctype html><html><head><title>Knoten</title></head><body>
+<h1>Kuhl bindet</h1>
+<button id="b">los</button>
+<input id="f">
+<p id="x">ruhig</p>
+<script>document.getElementById('b').onclick = function () { document.getElementById('x').textContent = 'geklickt'; };</script>
+</body></html>`)
+	}))
+	defer srv.Close()
+
+	env := []string{"ENDPOINT=http://127.0.0.1:" + port, "PAGE_URL=" + srv.URL + "/"}
+	r := runEnv(t, testdata, env, "browser.js")
+	want := []string{
+		"browser: Chrome",
+		"title: Knoten",
+		"vorher: ruhig",
+		"nachher: geklickt",
+		"text: Kuhl bindet los geklickt",
+		"ax-knoten: true true",
+		"feld: knoten-42",
+		"shot: true",
+	}
+	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d lines, want %d:\n%s", len(got), len(want), r.stdout)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("line %d: got %q, want %q (full output:\n%s)", i, got[i], want[i], r.stdout)
+		}
+	}
+}
+
+// sameLines compares two outputs line by line, ignoring order.
+func sameLines(a, b string) bool {
+	split := func(s string) []string {
+		var out []string
+		for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+			if line != "" {
+				out = append(out, line)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	as, bs := split(a), split(b)
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
+}

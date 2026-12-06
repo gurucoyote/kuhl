@@ -1,0 +1,288 @@
+package nodejs
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/require"
+)
+
+// coreModules are the module names answered by Go code instead of by a file.
+// The list must name everything our own packages and goja_nodejs register,
+// because for these names require() must not look at the filesystem at all.
+var coreModules = map[string]bool{
+	"fs": true, "fs/promises": true,
+	"path": true, "path/posix": true,
+	"os": true, "crypto": true,
+	"process": true, "console": true,
+	"buffer": true, "url": true, "util": true,
+	"errors": true, "eventloop": true, "goutil": true,
+	"assert": true,
+	// answered by an embedded module source (jsmodules/*.js)
+	"events": true, "timers": true,
+	// answered by Go code in this package
+	"string_decoder": true, "tty": true,
+	"http": true, "https": true,
+	"browser": true,
+}
+
+// moduleSystem is a CommonJS loader that resolves relative to the requiring
+// file, not to the process working directory. goja_nodejs's registry derives
+// the base from the call stack, which any wrapper in between breaks; keeping
+// the base in the loader instead makes it independent of the stack shape.
+type moduleSystem struct {
+	rt       *goja.Runtime
+	core     *require.RequireModule
+	cache    map[string]*goja.Object
+	coreSeen map[string]goja.Value
+	global   []string
+}
+
+func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSystem {
+	ms := &moduleSystem{
+		rt:       rt,
+		core:     core,
+		cache:    make(map[string]*goja.Object),
+		coreSeen: make(map[string]goja.Value),
+	}
+	for _, p := range strings.Split(os.Getenv("NODE_PATH"), ":") {
+		if p != "" {
+			ms.global = append(ms.global, p)
+		}
+	}
+	return ms
+}
+
+// requireFor returns the require() function a module in baseDir sees.
+func (m *moduleSystem) requireFor(baseDir string) goja.Value {
+	return m.rt.ToValue(func(call goja.FunctionCall) goja.Value {
+		id := call.Argument(0).String()
+		v, err := m.load(id, baseDir)
+		if err != nil {
+			panic(moduleNotFound(m.rt, id, err))
+		}
+		return v
+	})
+}
+
+// load resolves id the way Node's loader does: core modules first, then a path
+// relative to baseDir, then node_modules walking up to the root.
+func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
+	if v, ok := m.coreModule(id); ok {
+		return v, nil
+	}
+
+	if isPathSpecifier(id) {
+		p := id
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(baseDir, p)
+		}
+		resolved, ok := resolveAsFileOrDirectory(p)
+		if !ok {
+			return nil, errModuleNotFound
+		}
+		return m.loadFile(resolved)
+	}
+
+	dirs := []string{}
+	for d := baseDir; ; {
+		dirs = append(dirs, filepath.Join(d, "node_modules"))
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	pkgName, sub := splitSpecifier(id)
+	dirs = append(dirs, m.global...)
+	for _, dir := range dirs {
+		if resolved, ok := resolvePackageDir(filepath.Join(dir, pkgName), sub); ok {
+			return m.loadFile(resolved)
+		}
+	}
+	return nil, errModuleNotFound
+}
+
+// coreModule asks the goja_nodejs registry for a name from the fixed list. A
+// bare specifier must never reach that registry, because it would resolve the
+// name against its own idea of the current directory.
+func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
+	name := strings.TrimPrefix(id, "node:")
+	if !coreModules[name] {
+		return goja.Undefined(), false
+	}
+	if v, ok := m.coreSeen[name]; ok {
+		return v, true
+	}
+	if src, ok := embeddedModule(name); ok {
+		if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {
+			m.coreSeen[name] = v
+			return v, true
+		}
+	}
+	v, err := m.core.Require(name)
+	if err != nil {
+		return goja.Undefined(), false
+	}
+	m.coreSeen[name] = v
+	return v, true
+}
+
+func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
+	if mod, ok := m.cache[absPath]; ok {
+		return mod.Get("exports"), nil
+	}
+	src, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, err
+	}
+	return m.runModule(absPath, absPath, filepath.Dir(absPath), src)
+}
+
+// runModule executes one module body. Both a file and an embedded module go
+// through here, so the __filename/__dirname and the require they see are the
+// same no matter where the source came from.
+func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Value, error) {
+	mod := m.rt.NewObject()
+	exports := m.rt.NewObject()
+	_ = mod.Set("exports", exports)
+	_ = mod.Set("id", key)
+	_ = mod.Set("filename", filename)
+	_ = mod.Set("loaded", false)
+	// Cache before running so that a require cycle sees the partial exports,
+	// like Node does.
+	m.cache[key] = mod
+
+	if strings.HasSuffix(filename, ".json") {
+		v, jerr := parseJSON(m.rt, string(src))
+		if jerr != nil {
+			delete(m.cache, key)
+			return nil, jerr
+		}
+		_ = mod.Set("exports", v)
+		_ = mod.Set("loaded", true)
+		return v, nil
+	}
+
+	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
+		string(src) + "\n})"
+	prog, perr := goja.Compile(filename, wrapped, false)
+	if perr != nil {
+		delete(m.cache, key)
+		return nil, perr
+	}
+	fnVal, rerr := m.rt.RunProgram(prog)
+	if rerr != nil {
+		delete(m.cache, key)
+		return nil, rerr
+	}
+	fn, ok := goja.AssertFunction(fnVal)
+	if !ok {
+		delete(m.cache, key)
+		return nil, errModuleNotFound
+	}
+	if _, cerr := fn(exports, exports, m.requireFor(dir), mod,
+		m.rt.ToValue(filename), m.rt.ToValue(dir)); cerr != nil {
+		delete(m.cache, key)
+		return nil, cerr
+	}
+	_ = mod.Set("loaded", true)
+	return mod.Get("exports"), nil
+}
+
+func parseJSON(rt *goja.Runtime, src string) (goja.Value, error) {
+	var probe interface{}
+	if err := json.Unmarshal([]byte(src), &probe); err != nil {
+		return nil, err
+	}
+	const key = "__nodeJSONInput"
+	_ = rt.Set(key, src)
+	defer func() { _ = rt.Set(key, goja.Undefined()) }()
+	return rt.RunString("JSON.parse(" + key + ")")
+}
+
+// resolveAsFileOrDirectory implements the file/directory order of Node:
+// <p>, <p>.js, <p>.json, then package.json "main", then index.js/index.json.
+func resolveAsFileOrDirectory(p string) (string, bool) {
+	if isFile(p) {
+		return p, true
+	}
+	for _, ext := range []string{".js", ".cjs", ".json"} {
+		if isFile(p + ext) {
+			return p + ext, true
+		}
+	}
+	fi, err := os.Stat(p)
+	if err != nil || !fi.IsDir() {
+		return "", false
+	}
+	if b, err := os.ReadFile(filepath.Join(p, "package.json")); err == nil {
+		var pkg struct {
+			Main string `json:"main"`
+		}
+		if json.Unmarshal(b, &pkg) == nil && pkg.Main != "" {
+			main := filepath.Join(p, pkg.Main)
+			if isFile(main) {
+				return main, true
+			}
+			for _, ext := range []string{".js", ".json"} {
+				if isFile(main + ext) {
+					return main + ext, true
+				}
+			}
+			if idx, ok := resolveAsFileOrDirectory(main); ok {
+				return idx, true
+			}
+		}
+	}
+	for _, name := range []string{"index.js", "index.json"} {
+		if f := filepath.Join(p, name); isFile(f) {
+			return f, true
+		}
+	}
+	return "", false
+}
+
+func isFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
+
+func isPathSpecifier(id string) bool {
+	return id == "." || id == ".." ||
+		strings.HasPrefix(id, "./") || strings.HasPrefix(id, "../") ||
+		filepath.IsAbs(id)
+}
+
+type loaderError struct{ cause error }
+
+func (e *loaderError) Error() string {
+	if e.cause != nil {
+		return e.cause.Error()
+	}
+	return "module not found"
+}
+
+var errModuleNotFound = &loaderError{}
+
+// moduleNotFound builds Node's error: message, code, requireStack. The Detail
+// of a syntax or runtime error inside the module is kept as the cause, so the
+// stack that reaches the user still points at the broken file.
+func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
+	if cause != nil && cause != errModuleNotFound {
+		if ex, ok := cause.(*goja.Exception); ok {
+			return ex.Value().ToObject(rt)
+		}
+		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
+			return newJSError(rt, cause.Error(), map[string]interface{}{"code": "ERR_MODULE_SYNTAX"})
+		}
+	}
+	text := "Cannot find module '" + id + "'"
+	return newJSError(rt, text, map[string]interface{}{
+		"code":         "MODULE_NOT_FOUND",
+		"requireStack": []string{},
+	})
+}

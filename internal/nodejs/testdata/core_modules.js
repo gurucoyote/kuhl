@@ -1,0 +1,15 @@
+// Which core modules answer in this build? Prints one line per name so the
+// answer to "what is missing" comes from the binary, not from the README.
+var names = [
+  "assert", "buffer", "console", "crypto", "events", "fs", "fs/promises",
+  "http", "https", "net", "os", "path", "path/posix", "process", "querystring",
+  "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util",
+  "util/types", "zlib", "child_process", "dgram", "dns", "module", "perf_hooks",
+  "worker_threads", "vm", "v8", "os/constants"
+];
+var present = [], missing = [];
+names.forEach(function (n) {
+  try { require(n); present.push(n); } catch (e) { missing.push(n); }
+});
+console.log("vorhanden:", present.join(","));
+console.log("fehlt:", missing.join(","));

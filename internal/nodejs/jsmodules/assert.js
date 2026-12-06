@@ -1,0 +1,157 @@
+'use strict';
+
+// A small assert, not a copy of Node's. It covers what libraries actually
+// call: truthiness, loose and strict equality, a structural deep equal,
+// throws and fail. The comparisons are documented as approximations; nothing
+// here pretends to be Node's diff output.
+
+function AssertionError(opts) {
+  opts = opts || {};
+  var message = opts.message || 'Assertion failed';
+  var err = new Error(message);
+  err.name = 'AssertionError';
+  err.code = 'ERR_ASSERTION';
+  err.actual = opts.actual;
+  err.expected = opts.expected;
+  err.operator = opts.operator;
+  return err;
+}
+AssertionError.prototype = Object.create(Error.prototype);
+AssertionError.prototype.constructor = AssertionError;
+
+function fail(message) {
+  throw AssertionError({ message: message || 'Failed', operator: 'fail' });
+}
+
+function assert(value, message) {
+  if (!value) {
+    throw AssertionError({
+      message: message || 'The expression evaluated to a falsy value',
+      actual: value,
+      operator: '=='
+    });
+  }
+}
+
+assert.ok = assert;
+
+function describe(v) {
+  try {
+    if (typeof v === 'string') return JSON.stringify(v);
+    if (typeof v === 'function') return '[Function: ' + (v.name || 'anonymous') + ']';
+    return JSON.stringify(v);
+  } catch (e) {
+    return String(v);
+  }
+}
+
+function deepEqualValue(a, b) {
+  if (a === b) return true;
+  if (typeof a !== typeof b) return false;
+  if (a === null || b === null || typeof a !== 'object') {
+    return a !== a && b !== b; // NaN
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if (a instanceof RegExp && b instanceof RegExp) return String(a) === String(b);
+  var ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (var i = 0; i < ka.length; i++) {
+    if (!Object.prototype.hasOwnProperty.call(b, ka[i])) return false;
+    if (!deepEqualValue(a[ka[i]], b[ka[i]])) return false;
+  }
+  return true;
+}
+
+assert.equal = function (actual, expected, message) {
+  if (actual != expected) {
+    throw AssertionError({
+      message: message || describe(actual) + ' == ' + describe(expected),
+      actual: actual, expected: expected, operator: '=='
+    });
+  }
+};
+
+assert.notEqual = function (actual, expected, message) {
+  if (actual == expected) {
+    throw AssertionError({
+      message: message || describe(actual) + ' != ' + describe(expected),
+      actual: actual, expected: expected, operator: '!='
+    });
+  }
+};
+
+assert.strictEqual = function (actual, expected, message) {
+  if (!Object.is(actual, expected)) {
+    throw AssertionError({
+      message: message || describe(actual) + ' === ' + describe(expected),
+      actual: actual, expected: expected, operator: 'strictEqual'
+    });
+  }
+};
+
+assert.notStrictEqual = function (actual, expected, message) {
+  if (Object.is(actual, expected)) {
+    throw AssertionError({
+      message: message || describe(actual) + ' !== ' + describe(expected),
+      actual: actual, expected: expected, operator: 'notStrictEqual'
+    });
+  }
+};
+
+assert.deepEqual = function (actual, expected, message) {
+  if (!deepEqualValue(actual, expected)) {
+    throw AssertionError({
+      message: message || describe(actual) + ' deepEqual ' + describe(expected),
+      actual: actual, expected: expected, operator: 'deepEqual'
+    });
+  }
+};
+
+assert.deepStrictEqual = assert.deepEqual;
+
+assert.notDeepEqual = function (actual, expected, message) {
+  if (deepEqualValue(actual, expected)) {
+    throw AssertionError({
+      message: message || 'values are deep equal: ' + describe(actual),
+      actual: actual, expected: expected, operator: 'notDeepEqual'
+    });
+  }
+};
+
+assert.throws = function (fn, message) {
+  var threw = false, caught;
+  try { fn(); } catch (e) { threw = true; caught = e; }
+  if (!threw) {
+    throw AssertionError({ message: message || 'Missing expected exception', operator: 'throws' });
+  }
+  return caught;
+};
+
+assert.doesNotThrow = function (fn, message) {
+  try { fn(); } catch (e) {
+    throw AssertionError({
+      message: message || 'Got unwanted exception: ' + e.message,
+      actual: e, operator: 'doesNotThrow'
+    });
+  }
+};
+
+assert.fail = fail;
+
+assert.ifError = function (err) {
+  if (err) throw err;
+};
+
+assert.match = function (value, re, message) {
+  if (!re.test(value)) {
+    throw AssertionError({
+      message: message || describe(value) + ' does not match ' + String(re),
+      actual: value, expected: re, operator: 'match'
+    });
+  }
+};
+
+assert.AssertionError = AssertionError;
+module.exports = assert;
+module.exports.default = assert;

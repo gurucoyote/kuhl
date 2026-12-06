@@ -1,0 +1,302 @@
+# kuhl
+
+Ein `node`-Lookalike, das JavaScript mit goja ausführt und die Node-APIs in Go
+nachliefert, die ein Agent beim Start erwartet. Prototyp, Kandidat für akmesh.
+
+Die Idee: ein Agent, der node-Code ausführt, bekommt einen Lauf, der sich wie
+node verhält (argv, require, ENOENT, Promises, Exit-Codes), aber kein echtes
+Node ist und keine Shell mitbringt. Genau das ist die Akmesh-Richtung: dem
+Agenten ein Werkzeug geben, das er kennt, ohne ihm das System zu geben.
+Zweiter Anwendungsfall ist API-Testen in der Art von Bruno, ohne dessen
+vollständige Kompatibilität anzustreben.
+
+## Name
+
+Kuhl ist ein Seedrache Enneas aus der grünen Gruppe, "Knotenbinder und Wächter
+des Ostens" (DrachenNamen.txt, Zeile 32; Kanon: Seelenbindungen und
+Inkarnationen nennt Atilio↔Kuhl). Der Knoten trägt hier doppelt: er bindet
+Fremdcode an Go, und das Wortspiel zu "cool" ist gewollt.
+
+## Bauen und prüfen
+
+    go build -o bin/kuhl ./cmd/kuhl
+    go test ./...
+
+Die Tests bauen das Binary selbst, führen es aus und prüfen Ausgabe, Fehlerstrom
+und Exit-Code. Fünfzehn der Skripte laufen zusätzlich mit dem echten `node` auf
+dieser Maschine; stdout und Exit-Code müssen gleich sein.
+
+## Was es kann
+
+Kommandozeile:
+
+- `node script.js [args...]`
+- `node -e "<code>"`, `node -p "<code>"`, `node --version`, `node --help`
+- `node -` oder ohne Skript: liest das Programm von stdin
+- `--` beendet die Optionsauswertung
+- unbekannte Option: `node: bad option: --x`, Usage, Exit 9 (wie node)
+
+Laufzeit:
+
+- `process`: argv, argv0, execPath, env, cwd, chdir, exit, exitCode, version,
+  versions, platform, arch, pid, ppid, nextTick, stdout, stderr, uptime, hrtime,
+  memoryUsage
+- `console`: log, info, debug, warn, error, dir, trace, assert, time, timeEnd;
+  log nach stdout, warn/error nach stderr, eine Zeile je Aufruf
+- Timers (`setTimeout`, `setInterval`, `setImmediate`, clear*), Promises und
+  async/await über den Event-Loop von goja_nodejs
+- `require`: CommonJS, relativ zur anfordernden Datei, node_modules-Suche nach
+  oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungsmap,
+  Subpfade wie `pkg/sync`, Sternchen-Muster wie `./features/*`), `index.js`,
+  `.json`; Zyklen sehen die halbfertigen exports wie in Node
+- Module aus Go: `fs` (sync und `fs.promises`), `fs/promises`, `path`, `os`,
+  `crypto` (sha1/256/512, md5, createHmac, randomBytes, randomUUID,
+  timingSafeEqual), `buffer`, `url`, `util`, `process`, `console`,
+  `string_decoder`, `tty`
+- Browser über CDP: `browser.attach`/`browser.open`, dann goto, text, html,
+  eval, click, fill, ax, screenshot - der Browser läuft, kuhl startet keinen
+- Module als eingebettete JS-Quelle: `events` (EventEmitter mit on, once, off,
+  emit, listenerCount, removeAllListeners, extendbar), `timers`, `assert` (ok,
+  equal, strictEqual, deepEqual, throws, doesNotThrow, match, AssertionError)
+
+Fehlerform:
+
+- fs-Fehler sind echte Error-Objekte mit `code`, `errno` (negativ), `syscall`
+  und `path`, Meldung `ENOENT: no such file or directory, open '/x'`
+- fehlendes Modul: `Cannot find module 'x'` mit `code: "MODULE_NOT_FOUND"`
+
+## Erprobt mit echten npm-Paketen (2026-12-06)
+
+Dreizehn Pakete aus der Registry installiert, mit unserem node geladen, dann
+Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
+
+- laufen, Ausgabe identisch: semver 7.8.6, js-yaml 5.5.0, glob 15.0.0 (zieht
+  minimatch, path-scurry, lru-cache mit), lodash 4.18.1, dotenv 18.0.10,
+  chalk 4.1.2, csv-parse/sync, crypto-js, chai 4.5, ajv, uuid 9
+- scheitern: jsonwebtoken 9.0.3 und fast-glob 3.3.3, beide an `stream`
+- tree-kill braucht `child_process`, das ist die gewollte Grenze
+- ESM: cross-spawn 8.0.0 laedt nicht, `import`/`export` kennt der Lader nicht
+
+Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
+`testdata/core_modules.js`): assert, buffer, console, crypto, events, fs,
+fs/promises, os, path, path/posix, process, string_decoder, timers, tty, url,
+util.
+
+Es fehlen unter anderem: stream, querystring, readline, util/types, zlib,
+net/tls/dns/dgram, child_process, module, perf_hooks, worker_threads, vm, v8.
+`http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
+Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
+
+Ein Bruno-förmiges Skript (HMAC-SHA256, HS256-JWT von Hand, drei
+chai-Assertions) gibt bei beiden dieselben vier Zeilen aus, inklusive der
+JWT-Signatur.
+
+### Fehler, die diese Erprobung gefunden hat
+
+- `os.platform`, `os.arch`, `os.type`, `os.endianness` waren Konstanten statt
+  Funktionen; fast-glob brach daran. `TestOSShape` haelt es fest.
+- `Buffer.prototype.slice` warf in goja_nodejs immer ("Calling the Buffer
+  constructor with numeric argument"); auf `subarray` gelegt, wie Node es meint.
+- `Buffer.compare`, `concat`, `byteLength`, `isBuffer`, `allocUnsafe` fehlten;
+  csv-parse/sync brach beim Laden daran.
+- `tty.isatty(1)` legte mit `os.NewFile` ein echtes Datei-Objekt um fd 1, dessen
+  Finalizer die Beschreibung beim nächsten Garbage Collect schloss. Symptom war
+  keine Meldung, sondern Stille: das Skript lief zu Ende, jede weitere Ausgabe
+  verschwand (sichtbar erst mit chalk plus einem zweiten Paket). Jetzt werden
+  nur noch `os.Stdin`/`Stdout`/`Stderr` befragt; `TestTTYDoesNotCloseStdout`
+  laeuft mit `GOGC=1` und faellt ohne den Fix.
+
+## API-Testen in der Art von Bruno
+
+`examples/api-runner.js` liest eine Spezifikation und fährt je Anfrage die
+Stadien, die ein API-Test braucht: preRequest, Anfrage, tests, postResponse.
+Der Runner ist nicht Bruno und liest keine .bru-Dateien; die Stadien und der
+Nutzen sind dieselben.
+
+    kuhl examples/api-runner.js examples/api-demo.json
+
+Spezifikation als JSON: `vars` (auch alle Umgebungsvariablen) und `requests`
+mit `name`, `method`, `url`, `headers`, `body`, `preRequest`, `tests`,
+`postResponse`. Variablen stehen als `{{NAME}}` in url, Headern und Body.
+In den Skripten gibt es `req`, `res` (status, headers, text, json()), `vars`,
+`expect(x).toBe/toEqual/toContain/toMatch/toBeTruthy`, `log()` und
+`sign(method, path, body)` (HMAC-SHA256, Schlüssel aus vars.secret).
+
+Belegt durch `TestAPIRunner`: ein Server prüft die Signatur jeder Anfrage, der
+preRequest-Haken signiert, der test-Haken prüft Status und JSON, postResponse
+liest Werte zurück. Ausgabe "2 von 2 bestanden", Exit 0; ein absichtlich
+falscher Test ergibt "[FAIL] kaputt: expect: expected 500, got 200" und Exit 1.
+
+## Browser ohne Kindprozess
+
+Ein Skript kann eine Seite bedienen, ohne dass kuhl je einen Prozess startet:
+der Browser muss mit `--remote-debugging-port` laufen, kuhl hängt sich an und
+spricht CDP über den Socket.
+
+    chromium --headless=new --remote-debugging-port=9222 about:blank &
+    kuhl examples/browser-demo.js
+
+    const page = browser.attach("http://127.0.0.1:9222", {width: 1200, height: 900});
+    page.goto("https://example.com");
+    page.title(); page.url(); page.text(); page.html();
+    page.eval("document.querySelectorAll('h1').length");
+    page.click("#submit"); page.fill("#name", "knoten");
+    page.ax();            // Zugänglichkeitsbaum, Rolle und Name je Knoten
+    page.screenshot("seite.png");
+    page.close();
+
+`attach` nimmt die erste offene Seite, `attach(endpoint, {target: id})` eine
+bestimmte, `open` legt einen neuen Tab an. Geschlossen wird beim `close` nur
+die Verbindung, nicht der Tab eines Menschen.
+
+Belegt durch `TestBrowserAgainstRealChromium`: der Test startet selbst ein
+Chromium (headless), serviert eine Seite, und das Skript hängt sich an, liest
+Titel und Text, klickt einen Knopf, füllt ein Feld, prüft den
+Zugänglichkeitsbaum und schreibt ein PNG.
+
+### Herkunft und Rückweg nach suntoad
+
+`internal/browser/cdp` ist von `suntoad/internal/render/cdp` abgeleitet
+(ws.go und client.go wörtlich, gleicher Autor, MIT). Die Trennung ist Absicht:
+
+- `ws.go` und `client.go` sind frei von suntoad und von kuhl. Ein Fix dort gilt
+  für beide und kann unverändert zurückwandern.
+- `page.go` ist der kuhl-Teil: Selektoren und JSON statt Terminal-Zeilen. Der
+  Rückweg ist ein Satz pro Funktion, kein Umbau.
+- Was suntoad hat und hier fehlt: Zeilen aus dem DOM oder dem Baum, Refs,
+  Tabellen, Formulare, Relayout. Wer das braucht, nimmt suntoads Seite, nicht
+  diese.
+
+Sobald die Fassung trägt, ist der nächste Schritt ein eigenes kleines Modul für
+den Transport, das suntoad und kuhl gemeinsam importieren. Dann gibt es keinen
+zweiten CDP-Client, der auseinanderläuft.
+
+### Andere Engines
+
+Chromium spricht CDP so, wie dieser Code es annimmt. Firefox (Juggler) und
+WebKit (Inspector über die Pipe) brauchen andere Endpunkte und teils andere
+Feldtypen; chens gemessene Notizen dazu stehen in
+`/root/esar/tools/go/chen/references/browser-engines-und-protokolle.md`
+(executionContextId als Zeichenkette, frameId Pflicht, Pipe-Rahmen mit
+Nullbyte). Für kuhl heißt das: ein Endpunkt, ein Protokoll, und die
+Engine-Unterschiede gehören vor den Aufruf, nicht in dieses Paket.
+
+## Warum kein child_process
+
+Ein Skript kann hier nichts starten, und das ist Absicht, nicht Mangel:
+
+- goja ist eine reine JavaScript-Maschine ohne Prozessbegriff. Es gibt keinen
+  Fork, kein exec, keine Dateideskriptoren für den Kindprozess. "child_process"
+  ist kein fehlendes Modul, das man nachschreiben könnte wie fs; es braucht
+  einen Host, der Prozesse startet.
+- Der Host ist kuhl, und der hat keine Prozess-Schicht: kein os/exec, kein
+  Shell-Zugriff. Genau das ist der Sinn in akmesh - ein Skript bekommt ein
+  Werkzeug, aber nicht das System.
+- Folgen: alles, was einen Helferprozess braucht, fehlt nicht aus Versehen.
+  Playwright ist das klare Beispiel: `require("playwright-core")` bricht schon
+  beim Laden mit `Cannot find module 'child_process'`, weil der Client einen
+  Browser-Treiber als Kindprozess startet und über stdio mit ihm spricht.
+
+Wege herum, in der Reihenfolge, in der sie tragen:
+
+1. Die Arbeit im Host tun, nicht im Skript. kuhl reicht eine Go-Funktion ins
+   JS; http ist so gebaut. Für einen Browser heißt das: CDP sprechen, also
+   WebSocket plus JSON, was kein Kindprozess braucht. chen und roderik machen
+   das bereits in Go.
+2. Ein eigenes, enges Werkzeug statt child_process: eine Funktion
+   `browser.*` oder `system.spawn(cmd, args)` mit fester Liste erlaubter
+   Programme, die der Host prüft. Ein solches Loch ist eine Policy-Entscheidung
+   und gehört zu akmesh, nicht in den Shim.
+3. Playwright-Skripte unverändert laufen lassen: nicht realistisch. Selbst mit
+   child_process bräuchte der Treiber Node-Interna (worker_threads, ws,
+   Streams). Wer Playwright wirklich braucht, nimmt echtes Node.
+
+## Was absichtlich fehlt
+
+- `child_process`: kein Shell-Zugriff, das ist der Punkt des Ganzen
+- Netz: kein `net`, `http`, `https`, `dgram`
+- `worker_threads`, `cluster`, `vm`, Inspector/Debugger
+- ESM (`import`), native addons, npm-CLI
+- fs-Streams (`createReadStream`), `openSync`/`readSync`/`writeSync`
+
+Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
+Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
+einem Node-Ersatz.
+
+Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
+Politik): stream, querystring, util/types, zlib, readline. `stream` ist die
+grosse Lücke: daran hängen jsonwebtoken und fast-glob, und eine echte
+Stream-Kette braucht Puffer, Events und Backpressure statt eines Nachbaus.
+
+## Gemessene Abweichungen (2026-12-06)
+
+- `fs.promises` rechnet synchron und stellt das Ergebnis in einen 1-ms-Timer.
+  Dadurch gewinnt ein `setTimeout(fn, 0)` gegen ein `await readFile` wie in
+  Node, ohne dass hier echte asynchrone I/O läuft.
+- `node -p` druckt Objekte als JSON; Node druckt `util.inspect`, also `{ a: 1 }`.
+- `console.log` druckt Objekte als JSON mit zwei Leerzeichen Einrückung und
+  doppelten Anführungszeichen; Node nutzt einfache und eigene Regeln.
+- Stacktraces im goja-Format (`at f (datei:zeile:spalte)`), kein Source-Mapping.
+  Die Zeilennummer stimmt, weil das Modul ohne Zeilenversatz geklammert wird.
+- `process.version` behauptet `v22.11.0`. Das ist Absicht: Pakete wählen danach
+  ihren Codepfad. Die Wahrheit steht in `process.versions.akmesh`.
+- Kein REPL: ohne Skript und mit Terminal am stdin kommt eine Meldung plus
+  Usage, Exit 9.
+- `assert` und `events` sind nachgebaut, nicht Node-Kopien: `assert` vergleicht
+  tief strukturell und druckt keine Node-Diffs, `events` kennt keine
+  Symbol-Eventnamen. `tty.isatty` antwortet für Deskriptoren über 2 mit false.
+- `StringDecoder` dekodiert wie Node alles ausser base64; für base64 kommt der
+  leere String, genau wie dort.
+- `http`/`https`: der Austausch passiert in `end()`, also kommen 'response',
+  'data' und 'end' synchron. Wer die Ereignisse abwartet, sieht dieselben Werte;
+  wer die Laufzeit des Ereignisrings misst, merkt den Unterschied. Kein
+  `createServer`, kein Agent mit keep-alive, keine Pipelining-Option. Der Text
+  einer Netzwerkfehlermeldung ist eigener Wortlaut, der Code (ECONNREFUSED,
+  ENOTFOUND, ETIMEDOUT) stimmt mit Node.
+- `Intl` fehlt in goja ganz. Pakete, die `localeCompare` oder
+  `Intl.Collator` sortieren, bekommen einen Fehler statt einer falschen
+  Reihenfolge.
+
+## Zahlen
+
+- Binary: 15,5 MB (16.274.449 Bytes) ungestrippt, 11,2 MB (11.731.106 Bytes)
+  mit `-s -w`, statisch gelinkt, CGO aus.
+- Start: 5,9 ms je Lauf gegen 42,3 ms bei node (je 20 Läufe, `node -e ''`,
+  Python-Zeitmessung, gleiche Maschine zur gleichen Zeit).
+- Tests: 25 Testfunktionen, 15 Skripte davon zusätzlich gegen echtes node,
+  dazu ein Lauf gegen ein echtes Chromium.
+- HTTP: ein echter Austausch gegen einen lokalen Testserver (GET, POST mit
+  JSON, Umleitung, ECONNREFUSED) ergibt bei kuhl und node dieselben Zeilen.
+
+## Aufbau
+
+- `cmd/kuhl/main.go`: Kommandozeile (Befehlsname kuhl, Fehlerpräfix `kuhl:`)
+- `internal/nodejs/runtime.go`: Lauf, Globals, Fehlerausgabe, Exit-Code
+- `internal/nodejs/modules.go`: eigener CommonJS-Lader (relativ zur Datei)
+- `internal/nodejs/exports.go`: `package.json` `exports` mit Bedingungen,
+  Subpfaden und Sternchen-Mustern
+- `internal/nodejs/fs.go`, `path.go`, `osmod.go`, `crypto.go`, `tty.go`,
+  `string_decoder.go`: die Module aus Go
+- `internal/nodejs/jsmodules/events.js`, `timers.js`, `assert.js`: Module als
+  eingebettete JS-Quelle
+- `internal/nodejs/process.go`, `console.go`, `js/console.js`, `js/bootstrap.js`:
+  Globals und die Reparaturen an fehlenden Buffer-Methoden
+- `internal/nodejs/node_test.go` + `testdata/`: die Prüfungen
+
+## Warum kein goja_nodejs-require
+
+Der Lader von goja_nodejs bestimmt den Basispfad aus dem Aufruf-Stack. Jede
+Hülle dazwischen (und sei es ein JS-Wrapper für bessere Fehlermeldungen)
+verschiebt ihn, und relatives `require` löst dann gegen das Arbeitsverzeichnis
+auf. `modules.go` hält den Basispfad stattdessen im Lader. Der Test
+`TestRequireIsRelativeToTheModule` hält den Fehler fest.
+
+## Umzug nach akmesh
+
+- Kommando heißt `kuhl`, Eintrag in `internal/tools`-Tabelle, `cmd/kuhl`,
+  `scripts/cmds.txt`, Hilfe-Text.
+- Policy: `AKMESH_POLICY` setzt Landlock vor den Prozess; die fs-Aufrufe hier
+  prüfen nichts selbst, sie laufen dann durch die Kernel-Regel.
+- Ohne `child_process` gibt es keinen Weg von Skript zu Shell - die Grenze
+  bleibt die des Binaries.
+- Lizenz: goja und goja_nodejs sind MIT.

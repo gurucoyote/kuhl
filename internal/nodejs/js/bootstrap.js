@@ -1,0 +1,72 @@
+// Buffer.prototype.slice comes from Uint8Array and builds the result through
+// the species constructor, which goja_nodejs does not implement for a numeric
+// length: every Buffer#slice threw "Calling the Buffer constructor with numeric
+// argument is not implemented yet". Node's slice returns a view on the same
+// memory, which is exactly what subarray does, so aliasing it restores the
+// behaviour scripts rely on.
+(function () {
+  if (typeof Buffer !== 'function' || !Buffer.prototype) return;
+
+  var proto = Buffer.prototype;
+  proto.slice = function slice(start, end) {
+    return this.subarray(start, end);
+  };
+
+  // The static helpers are missing in goja_nodejs; packages call them for
+  // comparing and joining buffers (csv-parse hit Buffer.compare on load).
+  if (typeof Buffer.compare !== 'function') {
+    Buffer.compare = function compare(a, b) {
+      if (!a || !b || typeof a.length !== 'number' || typeof b.length !== 'number') {
+        throw new TypeError('The "buf1" and "buf2" arguments must be Buffers or Uint8Arrays');
+      }
+      var n = Math.min(a.length, b.length);
+      for (var i = 0; i < n; i++) {
+        if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+      }
+      if (a.length === b.length) return 0;
+      return a.length < b.length ? -1 : 1;
+    };
+  }
+
+  if (typeof Buffer.concat !== 'function') {
+    Buffer.concat = function concat(list, totalLength) {
+      var total = totalLength;
+      if (total === undefined) {
+        total = 0;
+        for (var i = 0; i < list.length; i++) total += list[i].length;
+      }
+      var out = Buffer.alloc(total);
+      var at = 0;
+      for (var j = 0; j < list.length && at < total; j++) {
+        var chunk = list[j];
+        var take = Math.min(chunk.length, total - at);
+        out.set(chunk.subarray(0, take), at);
+        at += take;
+      }
+      return out;
+    };
+  }
+
+  if (typeof Buffer.byteLength !== 'function') {
+    Buffer.byteLength = function byteLength(value, encoding) {
+      if (typeof value === 'string') return Buffer.from(value, encoding).length;
+      return value.length;
+    };
+  }
+
+  if (typeof Buffer.isBuffer !== 'function') {
+    Buffer.isBuffer = function isBuffer(v) {
+      return v instanceof Uint8Array;
+    };
+  }
+
+  // goja_nodejs has no unsafe allocator. Zero-filled memory is the safe
+  // superset, so aliasing alloc keeps packages working without pretending to
+  // be faster.
+  if (typeof Buffer.allocUnsafe !== 'function') {
+    Buffer.allocUnsafe = function allocUnsafe(size) {
+      return Buffer.alloc(size);
+    };
+    Buffer.allocUnsafeSlow = Buffer.allocUnsafe;
+  }
+})();

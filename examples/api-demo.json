@@ -1,0 +1,26 @@
+{
+  "vars": {
+    "secret": "knoten-42"
+  },
+  "requests": [
+    {
+      "name": "hello",
+      "method": "GET",
+      "url": "{{BASE}}/hello",
+      "headers": { "accept": "application/json" },
+      "preRequest": "req.headers['x-sign'] = sign('GET', '/hello'); req.headers['x-trace'] = vars.trace || 'kuhl-1';",
+      "tests": "expect(res.status).toBe(200); expect(res.headers['content-type']).toBe('application/json'); expect(res.json().ok).toBe(true);",
+      "postResponse": "log('hello: ' + res.text.length + ' Zeichen')"
+    },
+    {
+      "name": "echo signiert",
+      "method": "POST",
+      "url": "{{BASE}}/echo",
+      "headers": { "content-type": "application/json" },
+      "body": "{\"name\":\"knoten\"}",
+      "preRequest": "req.headers['x-sign'] = sign('POST', '/echo', req.body);",
+      "tests": "expect(res.status).toBe(200); expect(res.json().name).toBe('knoten'); expect(res.text).toContain('knoten');",
+      "postResponse": "vars.seen = res.json().name; log('echo: ' + vars.seen)"
+    }
+  ]
+}

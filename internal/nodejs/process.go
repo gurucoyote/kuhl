@@ -1,0 +1,204 @@
+package nodejs
+
+import (
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/require"
+)
+
+func init() {
+	require.RegisterCoreModule("process", requireProcess)
+}
+
+// exitSignal unwinds the Go stack when a script calls process.exit(). It is
+// caught in Run so that timers are cancelled and the code is returned.
+type exitSignal struct{ code int }
+
+// processState is the one process object of this runtime. Scripts and the
+// require("process") answer must be the same object, otherwise
+// process.exitCode set in one place is invisible in the other.
+type processState struct {
+	rt       *goja.Runtime
+	obj      *goja.Object
+	exitCode int
+}
+
+var activeProcess *processState
+
+func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion string) *processState {
+	p := &processState{rt: rt}
+	obj := rt.NewObject()
+
+	execPath, err := os.Executable()
+	if err != nil {
+		execPath = os.Args[0]
+	}
+
+	_ = obj.Set("argv", argv)
+	_ = obj.Set("argv0", os.Args[0])
+	_ = obj.Set("execPath", execPath)
+	_ = obj.Set("env", environ(rt))
+	_ = obj.Set("platform", runtime.GOOS)
+	_ = obj.Set("arch", nodeArch())
+	_ = obj.Set("pid", os.Getpid())
+	_ = obj.Set("ppid", os.Getppid())
+	_ = obj.Set("title", "node")
+	_ = obj.Set("exitCode", 0)
+
+	versions := rt.NewObject()
+	// The Node version is a claim, not a fact: packages choose their code path
+	// on it. process.versions.akmesh names what is actually running.
+	_ = versions.Set("node", nodeVersion)
+	_ = versions.Set("v8", "")
+	_ = versions.Set("akmesh", toolVersion)
+	_ = versions.Set("goja", "")
+	_ = obj.Set("versions", versions)
+	_ = obj.Set("version", "v"+nodeVersion)
+
+	_ = obj.Set("cwd", func() string { return cwd() })
+	_ = obj.Set("chdir", func(call goja.FunctionCall) goja.Value {
+		target := arg(call, 0).String()
+		if err := os.Chdir(target); err != nil {
+			throw(rt, err, "chdir", target)
+		}
+		return goja.Undefined()
+	})
+	_ = obj.Set("exit", func(call goja.FunctionCall) goja.Value {
+		code := 0
+		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) {
+			code = int(call.Arguments[0].ToInteger())
+		}
+		panic(exitSignal{code: code})
+	})
+	_ = obj.Set("uptime", func() float64 {
+		return time.Since(startTime).Seconds()
+	})
+	_ = obj.Set("hrtime", func(call goja.FunctionCall) goja.Value {
+		d := time.Since(startTime)
+		out := rt.NewArray()
+		_ = out.Set("0", int64(d/time.Second))
+		_ = out.Set("1", int64(d%time.Second))
+		return out
+	})
+	_ = obj.Set("memoryUsage", func() goja.Value {
+		m := rt.NewObject()
+		_ = m.Set("rss", readRSS())
+		_ = m.Set("heapTotal", 0)
+		_ = m.Set("heapUsed", 0)
+		_ = m.Set("external", 0)
+		return m
+	})
+	_ = obj.Set("nextTick", func(call goja.FunctionCall) goja.Value {
+		fn, ok := goja.AssertFunction(arg(call, 0))
+		if !ok {
+			panic(rt.NewTypeError("The \"callback\" argument must be of type function"))
+		}
+		extra := call.Arguments[1:]
+		// A resolved promise runs its callback after the current job and before
+		// timers, which is close enough to Node's nextTick order to keep
+		// libraries that rely on it working.
+		promiseFn, ok := goja.AssertFunction(rt.Get("Promise").ToObject(rt).Get("resolve"))
+		if !ok {
+			return goja.Undefined()
+		}
+		promiseCtor := rt.Get("Promise")
+		pv, err := promiseFn(promiseCtor)
+		if err != nil {
+			panic(err)
+		}
+		thenFn, ok := goja.AssertFunction(pv.ToObject(rt).Get("then"))
+		if !ok {
+			return goja.Undefined()
+		}
+		_, err = thenFn(pv, rt.ToValue(func(goja.FunctionCall) goja.Value {
+			_, callErr := fn(goja.Undefined(), extra...)
+			if callErr != nil {
+				panic(callErr)
+			}
+			return goja.Undefined()
+		}))
+		if err != nil {
+			panic(err)
+		}
+		return goja.Undefined()
+	})
+
+	_ = obj.Set("stdout", stream(rt, os.Stdout))
+	_ = obj.Set("stderr", stream(rt, os.Stderr))
+	_ = obj.Set("stdin", func() *goja.Object {
+		s := rt.NewObject()
+		_ = s.Set("isTTY", isTTY(os.Stdin))
+		return s
+	}())
+
+	p.obj = obj
+	activeProcess = p
+	_ = rt.Set("process", obj)
+	return p
+}
+
+// requireProcess hands out the installed object so require("process") and the
+// global cannot drift apart.
+func requireProcess(rt *goja.Runtime, module *goja.Object) {
+	if activeProcess != nil && activeProcess.rt == rt {
+		_ = module.Set("exports", activeProcess.obj)
+		return
+	}
+	exports := module.Get("exports").(*goja.Object)
+	_ = exports.Set("env", environ(rt))
+	_ = exports.Set("platform", runtime.GOOS)
+	_ = exports.Set("arch", nodeArch())
+	_ = exports.Set("argv", []string{os.Args[0]})
+	_ = exports.Set("cwd", func() string { return cwd() })
+}
+
+func environ(rt *goja.Runtime) *goja.Object {
+	env := rt.NewObject()
+	for _, kv := range os.Environ() {
+		parts := strings.SplitN(kv, "=", 2)
+		if len(parts) == 2 {
+			_ = env.Set(parts[0], parts[1])
+		}
+	}
+	return env
+}
+
+func stream(rt *goja.Runtime, f *os.File) *goja.Object {
+	o := rt.NewObject()
+	_ = o.Set("isTTY", isTTY(f))
+	_ = o.Set("write", func(call goja.FunctionCall) goja.Value {
+		data := argBytes(rt, arg(call, 0))
+		if _, err := f.Write(data); err != nil {
+			return rt.ToValue(false)
+		}
+		return rt.ToValue(true)
+	})
+	_ = o.Set("fd", f.Fd())
+	return o
+}
+
+func isTTY(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+func readRSS() int64 {
+	b, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) < 2 {
+		return 0
+	}
+	pages, _ := strconv.ParseInt(fields[1], 10, 64)
+	return pages * int64(os.Getpagesize())
+}
