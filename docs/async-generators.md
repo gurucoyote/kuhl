@@ -126,9 +126,36 @@ Danach kommen zwei weitere Stellen, beide gemessen, beide KEINE Parserfrage:
    AbortController; URL und URLSearchParams sind da.
 
 Ergebnis: die Sprachgrenze (async generators) ist mit dem Befehl geloest, die
-1.65-Ladung braucht zusaetzlich die Web-API. Beides gehoert nicht in einen
+1.65-Ladung brauchte zusaetzlich die Web-API. Beides gehoert nicht in einen
 Textersatz am Bundle: Punkt 1 ist nur ein Symptom derselben fehlenden Faehigkeit,
-und Punkt 2 ist ein eigener Baustein (eigenes Ticket).
+und Punkt 2 ist ein eigener Baustein.
+
+## Ende der Kette (7.12., abends): 1.65.2 laeuft
+
+Mit `kpm transpile` und der Web-API laeuft playwright-core 1.65.2 unter kuhl
+vollstaendig: chromium.launch, Seite, title, evaluate, locator.innerText, close.
+Der Test TestPlaywright165LaunchesChromium fuehrt genau diesen Weg (installieren,
+kopieren, starten) und ist gruen.
+
+Was dafuer dazukam, in der Reihenfolge, in der es auffiel:
+  1. async generators -> esbuild auf es2017 (kpm transpile)
+  2. Prototyp-Probe um async function* -> der Transpiler setzt Object.prototype
+     (der Wert, den der Ausdruck im Original ergibt); Test in kpm
+  3. stream/promises -> finished und pipeline als Promises ueber stream.js
+  4. Event, EventTarget, CustomEvent, MessageEvent -> js/events-web.js
+  5. Headers, Request, Response, Blob, File, FormData, AbortController,
+     AbortSignal, TextEncoder, TextDecoder -> js/web-api.js, mit echten
+     Kodierungen und ehrlichen Grenzen (kein fetch, keine Streams im Netz)
+  6. ReadableStream, WritableStream, TransformStream -> in Speicher, erbbar
+  7. URL.canParse / URL.parse (ES2023) -> ueber den vorhandenen URL-Parser
+  8. net.getDefaultAutoSelectFamily* -> Werte, die gelesen, aber nicht benutzt
+     werden (kuhl oeffnet keine eigenen Verbindungen)
+  9. inspector und vm -> Names ohne V8-Debugger; vm fuehrt im selben Kontext aus
+     und sagt das, statt einen Sandkasten vorzutaeuschen
+
+Die Lehre fuer den naechsten Versionssprung: jede dieser Stellen sieht wie "der
+naechste Fehler" aus, ist aber eine eigene Ursache. Wer beim ersten oder zweiten
+aufgibt, haelt die Version fuer unmoeglich.
 
 ## Nachtrag: was beim Transpilieren zu pruefen ist
 

@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -112,10 +113,18 @@ func runTranspile(o *Options, t transpileFlags, stdout, stderr *os.File) int {
 				}
 				return fmt.Errorf("%s: %s", rel, strings.Join(msgs, "; "))
 			}
-			if string(r.Code) != string(data) {
+			code := string(r.Code)
+			// esbuild turns `async function*(){}` into a plain function, so the
+			// prototype probe around it stops meaning anything:
+			// getPrototypeOf(getPrototypeOf(fn).prototype) has no prototype on a
+			// plain function and reads getPrototypeOf(undefined). In the source
+			// that expression yields Object.prototype (the prototype of
+			// AsyncGenerator.prototype), and that is what it yields here again.
+			code = rewriteAsyncGeneratorPrototypeProbe(code)
+			if code != string(data) {
 				rewritten++
 			}
-			data = r.Code
+			data = []byte(code)
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
@@ -130,6 +139,20 @@ func runTranspile(o *Options, t transpileFlags, stdout, stderr *os.File) int {
 	}
 	fmt.Fprintf(stdout, "transpile: %d files, %d rewritten to %s into %s\n", files, rewritten, targetName(t.Target), out)
 	return 0
+}
+
+// probePattern finds the prototype probe esbuild leaves around a rewritten async
+// generator. It is deliberately narrow: a __asyncGenerator call must be inside,
+// so a plain getPrototypeOf chain is never touched.
+var probePattern = regexp.MustCompile(`(?s)Object\.getPrototypeOf\(\s*Object\.getPrototypeOf\(\s*(?:/\*[^*]*\*/\s*)?function\s*\(\s*\)\s*\{\s*return\s+__asyncGenerator\([^;]*?\);\s*\}\s*\)\.prototype\s*\)`)
+
+// rewriteAsyncGeneratorPrototypeProbe puts Object.prototype where the broken
+// chain stood. The value the original expression computed is Object.prototype:
+// getPrototypeOf(AsyncGenerator.prototype). goja has no async generators, so
+// nothing can ever inherit from them - the empty answer is the true one, and it
+// is a real object the caller can create from.
+func rewriteAsyncGeneratorPrototypeProbe(src string) string {
+	return probePattern.ReplaceAllString(src, "Object.prototype")
 }
 
 // esTarget maps the flag onto esbuild's target. es2017 is the default because

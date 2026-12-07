@@ -125,4 +125,15 @@ module.exports = {
   _normalizeArgs: function (args) {
     return [{}, args];
   },
+  // The auto-selection settings Node 20 added. They are read, not acted on:
+  // kuhl opens no connection of its own, so there is nothing to select between.
+  // A reader that asks still gets the values Node reports by default.
+  getDefaultAutoSelectFamily: function () {
+    return false;
+  },
+  setDefaultAutoSelectFamily: function () {},
+  getDefaultAutoSelectFamilyAttemptTimeout: function () {
+    return 250;
+  },
+  setDefaultAutoSelectFamilyAttemptTimeout: function () {},
 };

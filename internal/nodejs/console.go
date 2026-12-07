@@ -21,6 +21,9 @@ var bootstrapJS string
 //go:embed js/events-web.js
 var eventsWebJS string
 
+//go:embed js/web-api.js
+var webAPIJS string
+
 func init() {
 	require.RegisterCoreModule("console", func(rt *goja.Runtime, module *goja.Object) {
 		_ = module.Set("exports", rt.Get("console"))
@@ -36,6 +39,9 @@ func installGlobals(rt *goja.Runtime) {
 	}
 	installWebGlobals(rt)
 	if _, err := rt.RunString(eventsWebJS); err != nil {
+		panic(err)
+	}
+	if _, err := rt.RunString(webAPIJS); err != nil {
 		panic(err)
 	}
 	if _, err := rt.RunString(bootstrapJS); err != nil {

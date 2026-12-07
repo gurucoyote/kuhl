@@ -302,9 +302,7 @@ cp.execFile(`+"`"+py+"`"+`, ["-c", "print('ef')"], function (err, stdout, stderr
   report("okErr", String(err), "okStdout", String(stdout).trim());
 });
 cp.execFile(`+"`"+py+"`"+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit(2)"], function (err, stdout, stderr) {
-  setTimeout(function () {
-    report("failErr", String(err && err.code), "failStderr", String(stderr).trim());
-  }, 50);
+  report("failErr", String(err && err.code), "failStderr", String(stderr).trim());
 });
 `)
 	if res.get("okErr") != "null" {

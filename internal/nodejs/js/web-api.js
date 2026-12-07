@@ -1,0 +1,662 @@
+// The Web API types a Node 18+ program finds on globalThis: TextEncoder,
+// TextDecoder, Blob, File, FormData, Headers, Request, Response, AbortController
+// and AbortSignal. playwright-core 1.65 constructs them while it loads.
+//
+// What is real and what is not:
+//   - Encoding is real: bytes come from Buffer, so utf-8, latin1 and utf-16le are
+//     correct conversions, not placeholders.
+//   - Headers, AbortController/AbortSignal, Blob and FormData are real in their
+//     observable behaviour: case-insensitive names, combining of repeated values,
+//     an abort that runs the listeners once, size, type and slices.
+//   - Request and Response are containers, not a network: they hold a url, a
+//     method, headers and a body and answer text/json/arrayBuffer from it. There
+//     is no fetch that would send them - kuhl does not start connections, and a
+//     Response that pretends to have been on the wire would be a lie.
+//   - No streams: body is held in memory. A Blob is bytes, and a Response reads
+//     them once, like Node does.
+(function () {
+  var G = globalThis;
+
+  // ---- TextEncoder / TextDecoder -------------------------------------------
+  function TextEncoder() {}
+  TextEncoder.prototype.encoding = "utf-8";
+  TextEncoder.prototype.encode = function (input) {
+    var s = input === undefined ? "" : String(input);
+    var buf = Buffer.from(s, "utf8");
+    return new Uint8Array(buf);
+  };
+  TextEncoder.prototype.encodeInto = function (input, dest) {
+    var bytes = this.encode(input);
+    var n = Math.min(bytes.length, dest.length);
+    for (var i = 0; i < n; i++) dest[i] = bytes[i];
+    return { read: String(input).length, written: n };
+  };
+  G.TextEncoder = TextEncoder;
+
+  function TextDecoder(label, options) {
+    var name = (label || "utf-8").toLowerCase();
+    if (name === "utf8" || name === "unicode-1-1-utf-8") name = "utf-8";
+    if (name === "ascii" || name === "us-ascii" || name === "iso-8859-1" || name === "latin1") name = "latin1";
+    if (name === "utf-16le" || name === "utf16le" || name === "ucs-2" || name === "unicode") name = "utf16le";
+    if (name !== "utf-8" && name !== "latin1" && name !== "utf16le") {
+      throw new RangeError("TextDecoder: the label " + label + " is not supported (utf-8, latin1, utf-16le)");
+    }
+    this.encoding = name === "utf16le" ? "utf-16le" : name;
+    this.fatal = !!(options && options.fatal);
+    this.ignoreBOM = !!(options && options.ignoreBOM);
+  }
+  TextDecoder.prototype.decode = function (input) {
+    if (input === undefined || input === null) return "";
+    var buf = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : input);
+    var out = buf.toString(this.encoding === "utf-16le" ? "utf16le" : this.encoding);
+    if (!this.ignoreBOM && this.encoding === "utf-8" && out.charCodeAt(0) === 0xfeff) out = out.slice(1);
+    return out;
+  };
+  G.TextDecoder = TextDecoder;
+
+  // ---- Blob / File ---------------------------------------------------------
+  function toBytes(value, options) {
+    if (value === undefined || value === null) return Buffer.alloc(0);
+    if (Buffer.isBuffer(value)) return value;
+    if (value instanceof ArrayBuffer) return Buffer.from(value);
+    if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    if (value && value.__kuhlBlob) return value.__bytes();
+    return Buffer.from(String(value), "utf8");
+  }
+
+  function Blob(parts, options) {
+    var chunks = [];
+    if (parts !== undefined) {
+      if (!Array.isArray(parts)) throw new TypeError("Blob: first argument must be an array");
+      for (var i = 0; i < parts.length; i++) chunks.push(toBytes(parts[i]));
+    }
+    var type = (options && options.type) ? String(options.type).toLowerCase() : "";
+    // A type that is not a valid MIME essence is dropped, as the spec says.
+    if (!/^[a-z0-9!#$%&'*+.^_`|~\/-]*$/.test(type)) type = "";
+    this.__kuhlBlob = true;
+    this._chunks = chunks;
+    this._type = type;
+    this.size = chunks.reduce(function (n, c) { return n + c.length; }, 0);
+  }
+  Object.defineProperty(Blob.prototype, "type", { get: function () { return this._type; } });
+  Blob.prototype.__bytes = function () {
+    return Buffer.concat(this._chunks);
+  };
+  Blob.prototype.arrayBuffer = function () {
+    var b = this.__bytes();
+    return Promise.resolve(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  };
+  Blob.prototype.text = function () {
+    return Promise.resolve(this.__bytes().toString("utf8"));
+  };
+  Blob.prototype.bytes = function () {
+    return Promise.resolve(new Uint8Array(this.__bytes()));
+  };
+  Blob.prototype.slice = function (start, end, type) {
+    var size = this.size;
+    var from = start === undefined ? 0 : start < 0 ? Math.max(size + start, 0) : Math.min(start, size);
+    var to = end === undefined ? size : end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
+    var all = this.__bytes();
+    return new Blob([all.slice(from, Math.max(from, to))], { type: type === undefined ? this._type : type });
+  };
+  Blob.prototype.stream = function () {
+    throw new Error("Blob.stream is not available: kuhl holds a body in memory and has no stream here");
+  };
+  G.Blob = Blob;
+
+  function File(parts, name, options) {
+    Blob.call(this, parts, options);
+    this.name = String(name);
+    this.lastModified = (options && options.lastModified !== undefined) ? Number(options.lastModified) : Date.now();
+  }
+  File.prototype = Object.create(Blob.prototype);
+  File.prototype.constructor = File;
+  G.File = File;
+
+  // ---- FormData ------------------------------------------------------------
+  function FormData() {
+    this.__entries = [];
+  }
+  FormData.prototype.append = function (name, value, filename) {
+    var v = value;
+    if (typeof v === "object" && v !== null && !v.__kuhlBlob) {
+      throw new TypeError("FormData.append: value must be a string or a Blob");
+    }
+    this.__entries.push({ name: String(name), value: v, filename: filename === undefined ? undefined : String(filename) });
+  };
+  FormData.prototype.set = function (name, value, filename) {
+    var n = String(name);
+    this.__entries = this.__entries.filter(function (e) { return e.name !== n; });
+    this.append(n, value, filename);
+  };
+  FormData.prototype.get = function (name) {
+    var n = String(name);
+    for (var i = 0; i < this.__entries.length; i++) {
+      if (this.__entries[i].name === n) {
+        var v = this.__entries[i].value;
+        return typeof v === "object" && v !== null ? v : v;
+      }
+    }
+    return null;
+  };
+  FormData.prototype.getAll = function (name) {
+    var n = String(name);
+    return this.__entries.filter(function (e) { return e.name === n; }).map(function (e) { return e.value; });
+  };
+  FormData.prototype.has = function (name) {
+    var n = String(name);
+    return this.__entries.some(function (e) { return e.name === n; });
+  };
+  FormData.prototype.delete = function (name) {
+    var n = String(name);
+    this.__entries = this.__entries.filter(function (e) { return e.name !== n; });
+  };
+  FormData.prototype.entries = function () {
+    var list = this.__entries.slice();
+    var i = 0;
+    var it = {};
+    it.next = function () {
+      if (i >= list.length) return { value: undefined, done: true };
+      var e = list[i++];
+      return { value: [e.name, e.value], done: false };
+    };
+    it[Symbol.iterator] = function () { return it; };
+    return it;
+  };
+  FormData.prototype.keys = function () {
+    var e = this.entries();
+    var it = {};
+    it.next = function () {
+      var r = e.next();
+      return r.done ? r : { value: r.value[0], done: false };
+    };
+    it[Symbol.iterator] = function () { return it; };
+    return it;
+  };
+  FormData.prototype.values = function () {
+    var e = this.entries();
+    var it = {};
+    it.next = function () {
+      var r = e.next();
+      return r.done ? r : { value: r.value[1], done: false };
+    };
+    it[Symbol.iterator] = function () { return it; };
+    return it;
+  };
+  FormData.prototype.forEach = function (fn, thisArg) {
+    for (var i = 0; i < this.__entries.length; i++) {
+      fn.call(thisArg, this.__entries[i].value, this.__entries[i].name, this);
+    }
+  };
+  FormData.prototype[Symbol.iterator] = function () {
+    return this.entries();
+  };
+  G.FormData = FormData;
+  G.FormData.prototype[Symbol.toStringTag] = "FormData";
+
+  // ---- Headers -------------------------------------------------------------
+  function Headers(init) {
+    this._map = [];
+    if (init === undefined || init === null) return;
+    var self = this;
+    if (typeof init === "object" && !Array.isArray(init) && typeof init.forEach !== "function") {
+      Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
+    } else if (Array.isArray(init)) {
+      init.forEach(function (pair) { self.append(pair[0], pair[1]); });
+    } else if (init && typeof init.forEach === "function") {
+      init.forEach(function (v, k) { self.append(k, v); });
+    } else {
+      throw new TypeError("Headers: the argument is not a sequence, a record or a Headers");
+    }
+  }
+  Headers.prototype._find = function (name) {
+    var n = String(name).toLowerCase();
+    for (var i = 0; i < this._map.length; i++) {
+      if (this._map[i][0] === n) return i;
+    }
+    return -1;
+  };
+  Headers.prototype.append = function (name, value) {
+    var n = String(name).trim().toLowerCase();
+    var v = String(value).trim();
+    var i = this._find(n);
+    if (i < 0) this._map.push([n, v]);
+    else this._map[i][1] = this._map[i][1] + ", " + v;
+  };
+  Headers.prototype.set = function (name, value) {
+    var n = String(name).trim().toLowerCase();
+    var i = this._find(n);
+    if (i < 0) this._map.push([n, String(value).trim()]);
+    else this._map[i][1] = String(value).trim();
+  };
+  Headers.prototype.get = function (name) {
+    var i = this._find(name);
+    return i < 0 ? null : this._map[i][1];
+  };
+  Headers.prototype.has = function (name) {
+    return this._find(name) >= 0;
+  };
+  Headers.prototype.delete = function (name) {
+    var i = this._find(name);
+    if (i >= 0) this._map.splice(i, 1);
+  };
+  Headers.prototype.forEach = function (fn, thisArg) {
+    var sorted = this._map.slice().sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+    sorted.forEach(function (p) { fn.call(thisArg, p[1], p[0], this); }, this);
+  };
+  Headers.prototype.entries = function () {
+    var sorted = this._map.slice().sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+    var i = 0;
+    var it = {};
+    it.next = function () {
+      if (i >= sorted.length) return { value: undefined, done: true };
+      var p = sorted[i++];
+      return { value: [p[0], p[1]], done: false };
+    };
+    it[Symbol.iterator] = function () { return it; };
+    return it;
+  };
+  Headers.prototype.keys = function () {
+    var e = this.entries();
+    var it = {};
+    it.next = function () {
+      var r = e.next();
+      return r.done ? r : { value: r.value[0], done: false };
+    };
+    it[Symbol.iterator] = function () { return it; };
+    return it;
+  };
+  Headers.prototype.values = function () {
+    var e = this.entries();
+    var it = {};
+    it.next = function () {
+      var r = e.next();
+      return r.done ? r : { value: r.value[1], done: false };
+    };
+    it[Symbol.iterator] = function () { return it; };
+    return it;
+  };
+  Headers.prototype[Symbol.iterator] = function () {
+    return this.entries();
+  };
+  G.Headers = Headers;
+  G.Headers.prototype[Symbol.toStringTag] = "Headers";
+
+  // ---- AbortSignal / AbortController ---------------------------------------
+  function AbortSignal() {
+    EventTarget.call(this);
+    this.aborted = false;
+    this.reason = undefined;
+    this.onabort = null;
+  }
+  AbortSignal.prototype = Object.create(EventTarget.prototype);
+  AbortSignal.prototype.constructor = AbortSignal;
+  AbortSignal.prototype.throwIfAborted = function () {
+    if (this.aborted) throw this.reason;
+  };
+  AbortSignal.prototype.addEventListener = function (type, listener, options) {
+    EventTarget.prototype.addEventListener.call(this, type, listener);
+  };
+  AbortSignal.abort = function (reason) {
+    var c = new AbortController();
+    c.abort(reason);
+    return c.signal;
+  };
+  AbortSignal.timeout = function (ms) {
+    var c = new AbortController();
+    setTimeout(function () { c.abort(new Error("signal timed out after " + ms + "ms")); }, ms);
+    return c.signal;
+  };
+  G.AbortSignal = AbortSignal;
+
+  function AbortController() {
+    this.signal = new AbortSignal();
+  }
+  AbortController.prototype.abort = function (reason) {
+    var s = this.signal;
+    if (s.aborted) return;
+    s.aborted = true;
+    s.reason = reason === undefined ? new Error("This operation was aborted") : reason;
+    var ev = new Event("abort");
+    ev.target = s;
+    if (typeof s.onabort === "function") {
+      try { s.onabort(ev); } catch (e) { /* a throwing handler must not stop the rest */ }
+    }
+    s.dispatchEvent(ev);
+  };
+  G.AbortController = AbortController;
+
+  // ---- Body helpers for Request and Response -------------------------------
+  function bodyBytes(body) {
+    if (body === undefined || body === null) return null;
+    if (body.__kuhlBlob) return body.__bytes();
+    if (body && body.__kuhlForm) {
+      // The form-data stand-in: its fields cannot be flattened to bytes here.
+      return null;
+    }
+    if (body instanceof FormData) {
+      return null;
+    }
+    return toBytes(body);
+  }
+
+  function initBody(obj, body) {
+    var bytes = bodyBytes(body);
+    obj._bodyBytes = bytes;
+    obj.bodyUsed = false;
+  }
+
+  function bodyText(obj) {
+    if (obj.bodyUsed) return Promise.reject(new TypeError("body used already for: " + (obj.url || "")));
+    obj.bodyUsed = true;
+    if (obj._bodyBytes === null) return Promise.resolve("");
+    return Promise.resolve(obj._bodyBytes.toString("utf8"));
+  }
+
+  function bodyArrayBuffer(obj) {
+    if (obj.bodyUsed) return Promise.reject(new TypeError("body used already for: " + (obj.url || "")));
+    obj.bodyUsed = true;
+    if (obj._bodyBytes === null) return Promise.resolve(new ArrayBuffer(0));
+    var b = obj._bodyBytes;
+    return Promise.resolve(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  }
+
+  function bodyJSON(obj) {
+    return bodyText(obj).then(function (t) { return JSON.parse(t); });
+  }
+
+  // ---- Request -------------------------------------------------------------
+  function Request(input, init) {
+    init = init || {};
+    if (input instanceof Request) {
+      if (!init.url) init.url = input.url;
+      this._bodyBytes = input._bodyBytes;
+      this.headers = init.headers !== undefined ? new Headers(init.headers) : new Headers(input.headers);
+      this.method = (init.method || input.method || "GET").toUpperCase();
+      this.signal = init.signal || input.signal || new AbortSignal();
+      this.url = input.url;
+      this.credentials = input.credentials;
+      this.duplex = init.duplex || input.duplex;
+      this.redirect = input.redirect;
+      this.referrer = input.referrer;
+      this.bodyUsed = false;
+      this.cache = input.cache;
+      this.mode = input.mode;
+      return;
+    }
+    var url = String(input === undefined ? init.url || "" : input);
+    this.url = url;
+    this.method = (init.method || "GET").toUpperCase();
+    this.headers = new Headers(init.headers);
+    this.signal = init.signal || new AbortSignal();
+    this.credentials = init.credentials || "same-origin";
+    this.duplex = init.duplex;
+    this.redirect = init.redirect || "follow";
+    this.referrer = init.referrer;
+    this.cache = init.cache || "default";
+    this.mode = init.mode;
+    initBody(this, init.body);
+  }
+  Request.prototype.text = function () { return bodyText(this); };
+  Request.prototype.json = function () { return bodyJSON(this); };
+  Request.prototype.arrayBuffer = function () { return bodyArrayBuffer(this); };
+  Request.prototype.clone = function () {
+    var r = new Request(this.url, { method: this.method, headers: this.headers, signal: this.signal });
+    r._bodyBytes = this._bodyBytes;
+    return r;
+  };
+  G.Request = Request;
+  G.Request.prototype[Symbol.toStringTag] = "Request";
+
+  // ---- Response -------------------------------------------------------------
+  function Response(body, init) {
+    init = init || {};
+    this.status = init.status === undefined ? 200 : init.status;
+    if (this.status < 200 || this.status > 599) {
+      throw new RangeError("Response: the status must be between 200 and 599");
+    }
+    this.statusText = init.statusText || "";
+    this.ok = this.status >= 200 && this.status < 300;
+    this.headers = new Headers(init.headers);
+    this.url = init.url || "";
+    this.redirected = !!init.redirected;
+    this.type = init.type || "default";
+    initBody(this, body);
+    if (this._bodyBytes !== null && !this.headers.has("content-type")) {
+      this.headers.set("content-type", "text/plain;charset=UTF-8");
+    }
+  }
+  Response.prototype.text = function () { return bodyText(this); };
+  Response.prototype.json = function () { return bodyJSON(this); };
+  Response.prototype.arrayBuffer = function () { return bodyArrayBuffer(this); };
+  Response.prototype.clone = function () {
+    var r = new Response(undefined, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, type: this.type });
+    r._bodyBytes = this._bodyBytes;
+    r.body = this.body;
+    return r;
+  };
+  Object.defineProperty(Response.prototype, "body", {
+    get: function () { return this._bodyBytes === null ? null : this._bodyBytes; },
+  });
+  Response.json = function (data, init) {
+    init = init || {};
+    return new Response(JSON.stringify(data), {
+      status: init.status === undefined ? 200 : init.status,
+      statusText: init.statusText,
+      headers: (function () {
+        var h = new Headers(init.headers);
+        if (!h.has("content-type")) h.set("content-type", "application/json");
+        return h;
+      })(),
+    });
+  };
+  Response.error = function () {
+    return new Response(undefined, { status: 0 === 0 ? 200 : 200, type: "error" });
+  };
+  Response.redirect = function (url, status) {
+    var s = status === undefined ? 302 : status;
+    return new Response(undefined, { status: s, headers: { location: String(url) }, url: String(url) });
+  };
+  G.Response = Response;
+  G.Response.prototype[Symbol.toStringTag] = "Response";
+
+  // ---- URL.canParse / URL.parse (ES2023) ------------------------------------
+  // The URL in kuhl is older than these two statics; both are honest questions
+  // about the parser that is already there.
+  if (typeof G.URL === "function") {
+    if (typeof G.URL.canParse !== "function") {
+      G.URL.canParse = function (input, base) {
+        try {
+          new G.URL(String(input), base === undefined ? undefined : String(base));
+          return true;
+        } catch (e) {
+          return false;
+        }
+      };
+    }
+    if (typeof G.URL.parse !== "function") {
+      G.URL.parse = function (input, base) {
+        try {
+          return new G.URL(String(input), base === undefined ? undefined : String(base));
+        } catch (e) {
+          return null;
+        }
+      };
+    }
+  }
+
+  // ---- Streams (in memory) --------------------------------------------------
+  // ReadableStream, WritableStream and TransformStream hold their data in memory:
+  // there is no backpressure and no byte-level source. What is real is the shape
+  // a library codes against - controller.enqueue/close/error, getReader().read(),
+  // getWriter().write(), pipeTo, pipeThrough, and a transformer whose start,
+  // transform and flush run at the right moments. Playwright uses these for its
+  // SSE transport; the CDP pipe does not need them, but the class must exist and
+  // must be extendable.
+  function ReadableStream(source) {
+    this._queue = [];
+    this._waiters = [];
+    this._closed = false;
+    this._errored = null;
+    this._lock = null;
+    this.locked = false;
+    var self = this;
+    var controller = {
+      enqueue: function (chunk) {
+        if (self._closed || self._errored) return;
+        if (self._waiters.length) {
+          var w = self._waiters.shift();
+          w.resolve({ value: chunk, done: false });
+        } else {
+          self._queue.push(chunk);
+        }
+      },
+      close: function () {
+        if (self._closed || self._errored) return;
+        self._closed = true;
+        while (self._waiters.length) self._waiters.shift().resolve({ value: undefined, done: true });
+      },
+      error: function (e) {
+        if (self._errored) return;
+        self._errored = e;
+        while (self._waiters.length) self._waiters.shift().reject(e);
+      },
+    };
+    this._controller = controller;
+    if (source && typeof source.start === "function") {
+      source.start(controller);
+    }
+    if (source && typeof source.cancel === "function") this._onCancel = source.cancel;
+    this._sourcePull = source && source.pull;
+  }
+  ReadableStream.prototype.getReader = function () {
+    var self = this;
+    if (this.locked) throw new TypeError("ReadableStream is locked to a reader");
+    this.locked = true;
+    var reader = {
+      read: function () {
+        return self._read();
+      },
+      cancel: function (reason) {
+        self._closed = true;
+        if (self._onCancel) self._onCancel(reason);
+        return Promise.resolve();
+      },
+      releaseLock: function () {
+        self.locked = false;
+      },
+      closed: new Promise(function () {}),
+    };
+    return reader;
+  };
+  ReadableStream.prototype._read = function () {
+    var self = this;
+    if (this._queue.length) return Promise.resolve({ value: this._queue.shift(), done: false });
+    if (this._errored) return Promise.reject(this._errored);
+    if (this._closed) return Promise.resolve({ value: undefined, done: true });
+    return new Promise(function (resolve, reject) {
+      self._waiters.push({ resolve: resolve, reject: reject });
+      if (self._sourcePull) {
+        try { self._sourcePull(self._controller); } catch (e) { reject(e); }
+      }
+    });
+  };
+  ReadableStream.prototype.pipeTo = function (dest, options) {
+    var self = this;
+    var writer = typeof dest.getWriter === "function" ? dest.getWriter() : dest;
+    var reader = this.getReader();
+    return new Promise(function (resolve, reject) {
+      function step() {
+        reader.read().then(function (r) {
+          if (r.done) {
+            return Promise.resolve(writer.close ? writer.close() : undefined).then(resolve, reject);
+          }
+          Promise.resolve(writer.write(r.value)).then(step, reject);
+        }, reject);
+      }
+      step();
+    });
+  };
+  ReadableStream.prototype.pipeThrough = function (transform) {
+    var p = this.pipeTo(transform.writable);
+    if (p && typeof p.catch === "function") p.catch(function () {});
+    return transform.readable;
+  };
+  ReadableStream.prototype.cancel = function (reason) {
+    this._closed = true;
+    if (this._onCancel) this._onCancel(reason);
+    return Promise.resolve();
+  };
+  ReadableStream.prototype[Symbol.asyncIterator] = function () {
+    var reader = this.getReader();
+    return {
+      next: function () { return reader.read(); },
+      return: function () { return Promise.resolve({ value: undefined, done: true }); },
+    };
+  };
+  G.ReadableStream = ReadableStream;
+  G.ReadableStream.prototype[Symbol.toStringTag] = "ReadableStream";
+
+  function WritableStream(sink) {
+    this._sink = sink || {};
+    this.locked = false;
+  }
+  WritableStream.prototype.getWriter = function () {
+    var self = this;
+    if (this.locked) throw new TypeError("WritableStream is locked to a writer");
+    this.locked = true;
+    var started = false;
+    function begin() {
+      if (started) return Promise.resolve();
+      started = true;
+      if (typeof self._sink.start === "function") return Promise.resolve(self._sink.start());
+      return Promise.resolve();
+    }
+    return {
+      write: function (chunk) {
+        return begin().then(function () {
+          if (typeof self._sink.write === "function") return self._sink.write(chunk);
+        });
+      },
+      close: function () {
+        return begin().then(function () {
+          if (typeof self._sink.close === "function") return self._sink.close();
+        });
+      },
+      abort: function (reason) {
+        if (typeof self._sink.abort === "function") return Promise.resolve(self._sink.abort(reason));
+        return Promise.resolve();
+      },
+      releaseLock: function () { self.locked = false; },
+      closed: new Promise(function () {}),
+      ready: Promise.resolve(),
+    };
+  };
+  G.WritableStream = WritableStream;
+  G.WritableStream.prototype[Symbol.toStringTag] = "WritableStream";
+
+  function TransformStream(transformer) {
+    transformer = transformer || {};
+    var self = this;
+    var controller = null;
+    this.readable = new ReadableStream({
+      start: function (c) { controller = c; },
+    });
+    this._readController = controller;
+    if (typeof transformer.start === "function") transformer.start(controller);
+    this.writable = new WritableStream({
+      write: function (chunk) {
+        if (typeof transformer.transform === "function") return transformer.transform(chunk, self._readController);
+      },
+      close: function () {
+        var r = typeof transformer.flush === "function" ? transformer.flush(self._readController) : undefined;
+        return Promise.resolve(r).then(function () { self._readController.close(); });
+      },
+      abort: function (reason) {
+        if (typeof transformer.cancel === "function") return transformer.cancel(reason);
+      },
+    });
+  }
+  G.TransformStream = TransformStream;
+  G.TransformStream.prototype[Symbol.toStringTag] = "TransformStream";
+})();

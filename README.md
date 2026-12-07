@@ -123,9 +123,10 @@ string_decoder, timers, tty, url, util.
 
 Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
 aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test
-(TestPlaywrightLaunchesChromium). Gemessen mit Version 1.49.1; neuere Versionen
-enthalten async generators, die goja nicht parst - der Weg dazu (esbuild auf
-es2017) steht in docs/async-generators.md. Fuer solche Kopien gibt es
+(TestPlaywrightLaunchesChromium). Gemessen mit 1.49.1 ohne Vorlauf und mit 1.65.2 nach `kpm transpile` (async
+generators, die goja nicht parst). Beide Wege sind Tests:
+TestPlaywrightLaunchesChromium und TestPlaywright165LaunchesChromium; die Kette
+der Stolpersteine steht in docs/async-generators.md. Fuer solche Kopien gibt es
 `kpm transpile --src <paket> --out <ziel>`: es liest die Quelle nur, verlangt ein
 neues oder leeres Ziel und schreibt das JavaScript auf es2017 herunter.
 

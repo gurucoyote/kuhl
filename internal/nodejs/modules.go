@@ -26,7 +26,7 @@ var coreModules = map[string]bool{
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
 	"stream": true, "util": true, "readline": true, "module": true,
-	"async_hooks": true, "stream/promises": true,
+	"async_hooks": true, "stream/promises": true, "inspector": true, "vm": true,
 	// The shapes a bundled library loads; the work they would do is refused.
 	"net": true, "tls": true, "zlib": true, "dns": true, "constants": true, "http2": true,
 	// form-data: what a Bruno script uses to build a multipart body
