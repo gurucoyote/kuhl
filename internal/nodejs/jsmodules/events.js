@@ -29,10 +29,19 @@ function addListener(self, name, fn, prepend, once) {
     throw err;
   }
   var ev = store(self);
+  // The watchers are read before this listener is stored: for a 'newListener'
+  // listener that is the same array it lands in, and Node does not announce the
+  // first one to itself. The map holds arrays of entries, not functions, so the
+  // call goes through the entry.
+  var watchers = ev.newListener;
   var list = ev[name] || (ev[name] = []);
   var entry = { fn: fn, once: !!once };
   if (prepend) list.unshift(entry); else list.push(entry);
-  ev.newListener && ev.newListener.call(self, name, fn);
+  if (watchers) {
+    for (var i = 0; i < watchers.length; i++) {
+      watchers[i].fn.call(self, name, fn);
+    }
+  }
   return self;
 }
 
@@ -129,7 +138,7 @@ EventEmitter.prototype.eventNames = function () {
 function once(emitter, name) {
   return new Promise(function (resolve, reject) {
     function done() {
-      emitter.removeListener(name, handler);
+      emitter.removeListener(name, done);
       emitter.removeListener('error', onError);
       resolve(Array.prototype.slice.call(arguments));
     }

@@ -256,6 +256,7 @@ func TestOSShape(t *testing.T) {
 func TestNewCoreModules(t *testing.T) {
 	cases := []struct{ file, want string }{
 		{"events.js", "on:1,once:1,on:2|1 x|box:ab|threw:boom"},
+		{"events_extra.js", "newListener:later:function|once:a+b"},
 		{"timers.js", "timer fired function function"},
 		{"decoder.js", "hällo||ff00"},
 		{"asserts.js", "passed|AssertionError ERR_ASSERTION strictEqual|notice:true|done"},
@@ -430,6 +431,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{filepath.Join(testdata, "nested"), "main.js"},
 		{filepath.Join(testdata, "exp"), "main.js"},
 		{testdata, "events.js"},
+		{testdata, "events_extra.js"},
 		{testdata, "timers.js"},
 		{testdata, "decoder.js"},
 		{testdata, "asserts.js"},
