@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -735,5 +736,145 @@ tests {
 	}
 	if sum2.Requests[1].Status != 401 {
 		t.Fatalf("control status %d, want 401", sum2.Requests[1].Status)
+	}
+}
+
+// TestMultipartBlock sends a text field and a file from a body:multipartForm
+// block; the server has to see both.
+func TestMultipartBlock(t *testing.T) {
+	var gotField, gotFile string
+	var gotName string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gotField = r.FormValue("note")
+		f, hdr, err := r.FormFile("attachment")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		gotName = hdr.Filename
+		data, _ := io.ReadAll(f)
+		gotFile = string(data)
+		w.Write([]byte(`{"ok":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "note.txt"), []byte("knoten im osten"), 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"m","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "up.bru"), []byte(`meta {
+  name: up
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/upload
+  body: multipartForm
+  auth: none
+}
+
+body:multipartForm {
+  note: hallo
+  attachment: @./note.txt
+}
+
+tests {
+  test("200", function () { expect(res.status).to.equal(200); });
+}
+`), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"host": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("multipart did not pass:\n%s", out.String())
+	}
+	if gotField != "hallo" {
+		t.Fatalf("text field %q", gotField)
+	}
+	if gotFile != "knoten im osten" || gotName != "note.txt" {
+		t.Fatalf("file %q named %q", gotFile, gotName)
+	}
+}
+
+// TestMultipartMissingFileIsAnError names the file instead of sending an empty
+// part that looks like a successful upload.
+func TestMultipartMissingFileIsAnError(t *testing.T) {
+	srv := server(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"m","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "up.bru"), []byte(`meta {
+  name: up
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/ping
+  body: multipartForm
+  auth: none
+}
+
+body:multipartForm {
+  attachment: @./weg.txt
+}
+`), 0o644)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"host": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("a missing file was sent anyway")
+	}
+	if !strings.Contains(sum.Requests[0].Error, "weg.txt") {
+		t.Fatalf("error %q does not name the file", sum.Requests[0].Error)
+	}
+}
+
+// TestMultipartFromScript runs Bruno's own echo-multipart-scripting.bru: the
+// script builds a form-data object with require("form-data") and hands it to
+// req.setBody.
+func TestMultipartFromScript(t *testing.T) {
+	var body string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body = r.FormValue("form-data-key")
+		w.Write([]byte(body))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "bru", "testdata", "real", "echo-multipart-scripting.bru"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "echo-multipart-scripting.bru"), src, 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"m","type":"collection"}`), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"echo-host": srv.URL + "/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("the scripting fixture did not pass:\n%s", out.String())
+	}
+	if body != "form-data-value" {
+		t.Fatalf("the server saw %q", body)
 	}
 }

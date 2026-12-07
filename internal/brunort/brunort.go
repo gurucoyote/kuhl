@@ -8,11 +8,26 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dop251/goja"
 	"github.com/gurucoyote/kuhl/internal/nodejs"
 )
+
+// Multipart is a form a script built with require("form-data"). The script names
+// the fields; the host turns them into bytes, so no stream is needed.
+type Multipart struct {
+	Fields []MultipartField
+}
+
+// MultipartField is one part. File is true for a value that was a file path or a
+// stream object, whose path is then in Value.
+type MultipartField struct {
+	Name  string
+	Value string
+	File  bool
+}
 
 // Request is the request a script sees and may change.
 type Request struct {
@@ -20,6 +35,9 @@ type Request struct {
 	URL     string
 	Headers map[string]string
 	Body    string
+	// Multipart is set when a pre-request script passed a form-data object to
+	// req.setBody; the host builds the bytes, so Body stays empty.
+	Multipart *Multipart
 }
 
 // Response is the answer the tests look at.
@@ -247,7 +265,15 @@ func (c *Context) publishRequest() {
 		return goja.Undefined()
 	})
 	set("setBody", func(call goja.FunctionCall) goja.Value {
-		set2("body", call.Argument(0).String())
+		v := call.Argument(0)
+		if form, ok := formDataOf(v); ok {
+			c.req.Multipart = form
+			c.req.Body = ""
+			set2("body", "")
+			return goja.Undefined()
+		}
+		c.req.Multipart = nil
+		set2("body", v.String())
 		return goja.Undefined()
 	})
 	set("getHost", func(goja.FunctionCall) goja.Value {
@@ -458,4 +484,39 @@ func (c *Context) SortedVars() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// formDataOf reads what require("form-data") builds. The module marks its
+// object and keeps the parts in __fields, so the host can turn it into bytes
+// without a stream in the script.
+func formDataOf(v goja.Value) (*Multipart, bool) {
+	obj, ok := v.(*goja.Object)
+	if !ok {
+		return nil, false
+	}
+	marker := obj.Get("__kuhlForm")
+	if marker == nil || !marker.ToBoolean() {
+		return nil, false
+	}
+	list, ok := obj.Get("__fields").(*goja.Object)
+	if !ok {
+		return nil, false
+	}
+	n := int(list.Get("length").ToInteger())
+	if n == 0 {
+		return nil, false
+	}
+	form := &Multipart{}
+	for i := 0; i < n; i++ {
+		item, ok := list.Get(strconv.Itoa(i)).(*goja.Object)
+		if !ok {
+			continue
+		}
+		form.Fields = append(form.Fields, MultipartField{
+			Name:  item.Get("name").String(),
+			Value: item.Get("value").String(),
+			File:  item.Get("file").ToBoolean(),
+		})
+	}
+	return form, len(form.Fields) > 0
 }

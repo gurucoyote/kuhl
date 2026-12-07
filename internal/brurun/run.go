@@ -290,6 +290,31 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		req.Body = body
 	}
 
+	// A multipart body is built from its block: text fields, and files named with
+	// @path next to the .bru file. A script may build it instead.
+	multipartPending := false
+	if mode, _ := method.Value("body"); mode == "multipartForm" || mode == "multipart-form" {
+		block, ok := r.File.Block("body:multipartForm")
+		if !ok {
+			block, ok = r.File.Block("body:multipart-form")
+		}
+		if !ok {
+			// Bruno's own multipart fixture has no block: its pre-request script
+			// builds the form. That is checked after the script has run.
+			block = bru.Block{}
+		}
+		if len(block.Entries) == 0 {
+			multipartPending = true
+		} else {
+			data, ctype, err := buildMultipart(where, col, r, block)
+			if err != nil {
+				return fail(err)
+			}
+			req.Body = string(data)
+			req.Headers["content-type"] = ctype
+		}
+	}
+
 	// Collection-level and folder-level headers apply when the request has none.
 	if ch, ok := func() (map[string]string, bool) { return col.Headers, len(col.Headers) > 0 }(); ok {
 		for k, v := range ch {
@@ -320,6 +345,19 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		}
 	}
 	req = ctx.Request()
+	if multipartPending && req.Multipart == nil {
+		return fail(fmt.Errorf("%s: body is multipart but neither a body:multipartForm block nor a pre-request script supplied one", where))
+	}
+	if req.Multipart != nil {
+		data, ctype, err := buildScriptMultipart(where, col, r, &multipartFields{
+			fields: toMultipartFields(req.Multipart),
+		})
+		if err != nil {
+			return fail(err)
+		}
+		req.Body = string(data)
+		req.Headers["content-type"] = ctype
+	}
 
 	// A path parameter block replaces :name in the URL after scripts, so a
 	// script can still change the address.
@@ -400,6 +438,15 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 	return out
 }
 
+// toMultipartFields carries what the script built into the builder's shape.
+func toMultipartFields(m *brunort.Multipart) []multipartField {
+	out := make([]multipartField, 0, len(m.Fields))
+	for _, f := range m.Fields {
+		out = append(out, multipartField{name: f.Name, value: f.Value, file: f.File})
+	}
+	return out
+}
+
 // knownBlocks lists what the runner reads or deliberately ignores. Everything
 // else is reported, because a silently skipped block looks like a passing
 // check.
@@ -410,6 +457,7 @@ var knownBlocks = map[string]bool{
 	"headers": true, "params:query": true, "params:path": true,
 	"body": true, "body:json": true, "body:text": true, "body:xml": true,
 	"body:sparql": true, "body:form-urlencoded": true,
+	"body:multipartForm": true, "body:multipart-form": true,
 	"auth": true, "auth:none": true, "auth:bearer": true, "auth:basic": true,
 	"vars": true, "vars:pre-request": true, "vars:post-response": true,
 	"script:pre-request": true, "script:post-response": true,
