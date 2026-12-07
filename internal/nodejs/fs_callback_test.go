@@ -1,0 +1,42 @@
+package nodejs_test
+
+import "testing"
+
+// TestFsCallbackForms: node answers the same fs work in three shapes, and a
+// library picks whichever it was written against. playwright's installer calls
+// fs.realpath(path, cb); the name was missing entirely and the install stopped
+// with "Object has no member 'realpath'".
+func TestFsCallbackForms(t *testing.T) {
+	r := run(t, t.TempDir(), "-e", `
+var fs = require("fs");
+var out = [];
+out.push(typeof fs.realpath, typeof fs.mkdir, typeof fs.readlink);
+fs.realpath("/tmp", function (e, p) { out.push("realpath:" + (e === null) + ":" + p); });
+fs.realpath("/definitely/not/here", function (e) { out.push("missing:" + (e && e.code)); });
+fs.mkdir("/tmp/kuhl-cb-" + process.pid, { recursive: true }, function (e) { out.push("mkdir:" + (e === null)); });
+setTimeout(function () {
+  console.log(out.slice(0, 3).join("|") + "|" + out.slice(3).sort().join("|"));
+}, 100);
+`)
+	// Sorted after the three types: the callbacks answer in whatever order the
+	// work finishes, as in node, so the order here is not a claim.
+	want := "function|function|function|missing:ENOENT|mkdir:true|realpath:true:/tmp\n"
+	if r.stdout != want {
+		t.Fatalf("fs callback forms\n  got  %q\n  want %q\n  stderr %q", r.stdout, want, r.stderr)
+	}
+}
+
+// TestFsStatBigInt records what is still wrong: with {bigint: true} a stat must
+// carry BigInt values, not Numbers. playwright's installer locks its directory
+// with stat and bigint and stops silently before it downloads anything.
+func TestFsStatBigInt(t *testing.T) {
+	t.Skip("known gap, tracked as kuhl-5iv.9: playwright install stops silently at its directory lock")
+	r := run(t, t.TempDir(), "-e", `
+require("fs").promises.stat("/tmp", { bigint: true }).then(function (s) {
+  console.log(typeof s.size, typeof s.mtimeMs);
+}, function (e) { console.log("err:" + e.message); });
+`)
+	if want := "bigint bigint\n"; r.stdout != want {
+		t.Fatalf("stat with bigint gave %q, want %q", r.stdout, want)
+	}
+}

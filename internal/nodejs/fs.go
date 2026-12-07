@@ -375,6 +375,28 @@ __p.promises = {};
   __p.promises[name] = __wrapPromise(__p[name + 'Sync']);
 });
 __p.promises.constants = __p.constants;
+// Node answers the same work in three shapes: sync, promise and callback. The
+// callback form is built on the promise form, so all three give the same answer;
+// it exists because libraries call fs.realpath(path, cb) and would otherwise
+// find the name missing (playwright's installer does exactly that).
+['readFile','writeFile','appendFile','readdir','stat','lstat','mkdir','mkdtemp','rm',
+ 'unlink','rmdir','rename','copyFile','realpath','readlink','chmod','access'
+].forEach(function (name) {
+  if (typeof __p[name] === 'function') return;
+  __p[name] = function () {
+    var args = Array.prototype.slice.call(arguments);
+    var cb = args[args.length - 1];
+    if (typeof cb !== 'function') {
+      throw new TypeError('The "cb" argument must be of type function');
+    }
+    args.pop();
+    __p.promises[name].apply(__p, args).then(function (value) {
+      cb(null, value);
+    }, function (err) {
+      cb(err);
+    });
+  };
+});
 `)
 	if err != nil {
 		panic(err)
