@@ -51,6 +51,10 @@ type Context struct {
 	extra map[string]string
 	// stopped is set by bru.runner.stopExecution() in a pre-request script.
 	stopped bool
+	// skipped is set by bru.runner.skipRequest(): the request is not sent.
+	skipped bool
+	// next names the request to jump to after this one (bru.runner.setNextRequest).
+	next string
 }
 
 // New prepares a session: chai is loaded, expect and assert are global, and
@@ -390,7 +394,13 @@ func (c *Context) publishBru() {
 	// stopExecution in a pre-request script).
 	runner := rt.NewObject()
 	_ = runner.Set("stopExecution", func(goja.FunctionCall) goja.Value { c.stopped = true; return goja.Undefined() })
-	_ = runner.Set("setNextRequest", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	_ = runner.Set("skipRequest", func(goja.FunctionCall) goja.Value { c.skipped = true; return goja.Undefined() })
+	_ = runner.Set("setNextRequest", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) > 0 {
+			c.next = call.Arguments[0].String()
+		}
+		return goja.Undefined()
+	})
 	_ = rt.Set("bru", obj)
 	_ = obj.Set("runner", runner)
 }
@@ -425,6 +435,20 @@ func delHeader(h map[string]string, name string) {
 // StopRequested reports whether a script asked the run to stop. The runner reads
 // it after pre-request and after post-response.
 func (c *Context) StopRequested() bool { return c.stopped }
+
+// SkipRequested reports whether a pre-request script asked for this request not
+// to be sent.
+func (c *Context) SkipRequested() bool { return c.skipped }
+
+// NextRequest is the name a script handed to setNextRequest, if any.
+func (c *Context) NextRequest() (string, bool) { return c.next, c.next != "" }
+
+// ClearControl resets what a script asked of the runner. It is cleared between
+// requests so one request's setNextRequest does not repeat forever.
+func (c *Context) ClearControl() {
+	c.skipped = false
+	c.next = ""
+}
 
 // SortedVars is a helper for reports: variable names in a stable order.
 func (c *Context) SortedVars() []string {

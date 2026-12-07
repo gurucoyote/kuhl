@@ -64,13 +64,19 @@ type Summary struct {
 	Requests []RequestResult `json:"requests"`
 	Count    int             `json:"requests_count"`
 	Warnings []string        `json:"warnings,omitempty"`
-	Tests    int             `json:"tests"`
-	Failed   int             `json:"failed"`
-	Skipped  int             `json:"skipped"`
+	// TypeError is a broken collection (a jump to a name that does not exist,
+	// a circle), not a failed test.
+	TypeError string `json:"error,omitempty"`
+	Tests     int    `json:"tests"`
+	Failed    int    `json:"failed"`
+	Skipped   int    `json:"skipped"`
 }
 
 // OK reports whether everything passed.
 func (s Summary) OK() bool {
+	if s.TypeError != "" {
+		return false
+	}
 	for _, r := range s.Requests {
 		if r.Error != "" {
 			return false
@@ -133,10 +139,20 @@ func Run(o Options) (Summary, error) {
 	}
 	ctx.SetEnvName(o.Env)
 
-	for _, r := range col.Requests {
+	// The order is a walk, not a list: setNextRequest moves the cursor, and a
+	// collection that jumps in a circle would otherwise hang, so the number of
+	// steps is bounded.
+	steps := 2*len(col.Requests) + 10
+	i := 0
+	for i < len(col.Requests) {
+		if steps--; steps < 0 {
+			sum.TypeError = "requests jump in a circle (setNextRequest)"
+			break
+		}
 		if o.Bail && !sum.OK() {
 			break
 		}
+		r := col.Requests[i]
 		res := runOne(o, col, ctx, r)
 		sum.Requests = append(sum.Requests, res)
 		sum.Count++
@@ -153,6 +169,18 @@ func Run(o Options) (Summary, error) {
 			// A script asked to stop; that is not a failure.
 			break
 		}
+		if next, ok := ctx.NextRequest(); ok {
+			j, found := col.Index(next)
+			ctx.ClearControl()
+			if !found {
+				sum.TypeError = fmt.Sprintf("setNextRequest(%q): no request with that name", next)
+				break
+			}
+			i = j
+			continue
+		}
+		ctx.ClearControl()
+		i++
 	}
 
 	if names := col.Undefined(); len(names) > 0 {
@@ -277,7 +305,9 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		if err := ctx.RunPreRequest(pre.Text, where+" script:pre-request"); err != nil {
 			return fail(err)
 		}
-		if ctx.StopRequested() {
+		if ctx.StopRequested() || ctx.SkipRequested() {
+			// stopExecution ends the run, skipRequest only this request; both
+			// mean it is not sent, and neither is a failure.
 			out.Skipped = true
 			return out
 		}
@@ -464,6 +494,9 @@ func writeConsole(w io.Writer, s Summary) {
 				fmt.Fprintf(w, "  FAIL  %s: %s\n", t.Name, t.Message)
 			}
 		}
+	}
+	if s.TypeError != "" {
+		fmt.Fprintf(w, "error: %s\n", s.TypeError)
 	}
 	for _, warn := range s.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", warn)

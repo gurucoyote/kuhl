@@ -285,6 +285,19 @@ func (c *Collection) VarsFor(r Request) map[string]string {
 	return out
 }
 
+// Index finds a request by what a script would call it: the meta name, the file
+// name with or without .bru, or the path inside the collection.
+func (c *Collection) Index(name string) (int, bool) {
+	name = strings.TrimSpace(name)
+	for i, r := range c.Requests {
+		base := filepath.Base(r.Path)
+		if r.Name == name || base == name || strings.TrimSuffix(base, ".bru") == name || r.Path == name {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // Undefined lists the names that interpolation could not define, sorted so a
 // report reads the same on every run. They stay in the text, the way Bruno
 // leaves them.

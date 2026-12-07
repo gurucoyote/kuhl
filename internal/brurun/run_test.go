@@ -3,6 +3,7 @@ package brurun
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -525,5 +526,133 @@ body:graphql {
 	}
 	if !strings.Contains(out.String(), `block "body:graphql" is not supported`) {
 		t.Fatalf("no warning about the unused block:\n%s", out.String())
+	}
+}
+
+// writeBru is a small helper for the jump tests: one .bru file with a given
+// seq, method GET and an optional pre-request script.
+func writeBru(t *testing.T, dir string, seq int, name, script string) {
+	t.Helper()
+	body := fmt.Sprintf(`meta {
+  name: %s
+  type: http
+  seq: %d
+}
+
+get {
+  url: {{host}}/%s
+  body: none
+  auth: none
+}
+`, name, seq, name)
+	if script != "" {
+		body += "\nscript:pre-request {\n  " + script + "\n}\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d-%s.bru", seq, name)), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newJumpCollection(t *testing.T, baseURL string) string {
+	t.Helper()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"jump","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "collection.bru"), []byte("vars {\n  host: "+baseURL+"\n}\n"), 0o644)
+	return dir
+}
+
+// TestSetNextRequestJumps: the first request sends the run to the third, and the
+// second is never reached. A backward jump is allowed too.
+func TestSetNextRequestJumps(t *testing.T) {
+	srv := server(t)
+	dir := newJumpCollection(t, srv.URL)
+	writeBru(t, dir, 1, "a", `bru.runner.setNextRequest("c");`)
+	writeBru(t, dir, 2, "b", "")
+	writeBru(t, dir, 3, "c", "")
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("run not ok: %+v\n%s", sum, out.String())
+	}
+	if sum.Count != 2 {
+		t.Fatalf("%d requests, want a and c:\n%s", sum.Count, out.String())
+	}
+	names := []string{}
+	for _, r := range sum.Requests {
+		names = append(names, r.Name)
+	}
+	if strings.Join(names, ",") != "a,c" {
+		t.Fatalf("order %v, want a then c", names)
+	}
+}
+
+// TestSkipRequestSkipsOne: only the named request is left out, the rest runs.
+func TestSkipRequestSkipsOne(t *testing.T) {
+	srv := server(t)
+	dir := newJumpCollection(t, srv.URL)
+	writeBru(t, dir, 1, "a", "")
+	writeBru(t, dir, 2, "b", `bru.runner.skipRequest();`)
+	writeBru(t, dir, 3, "c", "")
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("a skipped request made the run red:\n%s", out.String())
+	}
+	if sum.Count != 3 || sum.Skipped != 1 {
+		t.Fatalf("%d requests, %d skipped, want 3 and 1", sum.Count, sum.Skipped)
+	}
+	if sum.Requests[1].Status != 0 {
+		t.Fatalf("the skipped request was sent (status %d)", sum.Requests[1].Status)
+	}
+	if sum.Requests[2].Status == 0 {
+		t.Fatalf("the request after the skipped one did not run: %+v\n%s", sum.Requests, out.String())
+	}
+}
+
+// TestSetNextRequestCircleIsAnError: two requests sending each other in a circle
+// end with a named error instead of a hang.
+func TestSetNextRequestCircleIsAnError(t *testing.T) {
+	srv := server(t)
+	dir := newJumpCollection(t, srv.URL)
+	writeBru(t, dir, 1, "a", `bru.runner.setNextRequest("b");`)
+	writeBru(t, dir, 2, "b", `bru.runner.setNextRequest("a");`)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("a circle was reported as a green run")
+	}
+	if !strings.Contains(sum.TypeError, "circle") {
+		t.Fatalf("error %q does not name the circle", sum.TypeError)
+	}
+	if !strings.Contains(out.String(), "error: requests jump in a circle") {
+		t.Fatalf("the error is not printed:\n%s", out.String())
+	}
+}
+
+// TestSetNextRequestUnknownName: a jump to a name that is not in the collection
+// is an error naming the name.
+func TestSetNextRequestUnknownName(t *testing.T) {
+	srv := server(t)
+	dir := newJumpCollection(t, srv.URL)
+	writeBru(t, dir, 1, "a", `bru.runner.setNextRequest("nowhere");`)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("a jump to nowhere was accepted")
+	}
+	if !strings.Contains(sum.TypeError, "nowhere") {
+		t.Fatalf("error %q does not name the target", sum.TypeError)
 	}
 }
