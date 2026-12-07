@@ -1,0 +1,33 @@
+meta {
+  name: echo
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{host}}/echo
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "name": "knoten",
+    "page": {{$randomInt}}
+  }
+}
+
+script:pre-request {
+  req.setHeader("x-trace", "kuhl-" + Date.now());
+}
+
+tests {
+  test("echo kommt zurueck", function() {
+    expect(res.status).to.equal(200);
+    expect(res.json().name).to.equal("knoten");
+  });
+}
+
+script:post-response {
+  console.log("echo: " + res.json().name + ", page " + res.json().page + ", trace " + res.json().trace);
+}

@@ -1,0 +1,21 @@
+meta {
+  name: hello
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/hello
+  body: none
+  auth: none
+}
+
+tests {
+  test("200 und JSON", function() {
+    expect(res.status).to.equal(200);
+    expect(res.getHeader("content-type")).to.contain("application/json");
+  });
+  test("sagt hallo", function() {
+    expect(res.json().greeting).to.equal("hallo");
+  });
+}

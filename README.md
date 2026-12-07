@@ -223,6 +223,63 @@ Zeilen), `TestMultipartFromScript`, `TestSetNextRequestJumps`,
 `TestRunJSONReporter`, `TestStopExecutionSkips` und `TestRunCommandExitCodes`
 (Exit 0, 1, 9).
 
+### Beispiel: eine Sammlung, die läuft
+
+`examples/knoten-api` ist vollständig: `bruno.json`, eine Umgebung und zwei
+Anfragen. Der Lauf gegen einen kleinen Testserver auf Port 8099:
+
+    kuhl run examples/knoten-api --env Local
+
+    GET    http://127.0.0.1:8099/hello              200  1ms
+      pass  200 und JSON
+      pass  sagt hallo
+    POST   http://127.0.0.1:8099/echo               200  1ms
+      pass  echo kommt zurueck
+
+    2 requests, 3 tests, 0 failed
+
+Die zweite Datei zeigt, wie ein Skript die Anfrage vorbereitet und nachher
+liest:
+
+    meta {
+      name: echo
+      type: http
+      seq: 2
+    }
+
+    post {
+      url: {{host}}/echo
+      body: json
+      auth: none
+    }
+
+    body:json {
+      {
+        "name": "knoten",
+        "page": {{$randomInt}}
+      }
+    }
+
+    script:pre-request {
+      req.setHeader("x-trace", "kuhl-" + Date.now());
+    }
+
+    tests {
+      test("echo kommt zurueck", function() {
+        expect(res.status).to.equal(200);
+        expect(res.json().name).to.equal("knoten");
+      });
+    }
+
+    script:post-response {
+      console.log("echo: " + res.json().name + ", page " + res.json().page);
+    }
+
+Zwei Kleinigkeiten, die beim Schreiben der Beispiele auffielen: `res.headers`
+trägt die Namen in Go-Schreibweise (`Content-Type`), deshalb ist
+`res.getHeader("content-type")` der bequeme Weg; und `res.body` ist der rohe
+Text, `res.json()` das Objekt - beide Formen gibt es wie bei Bruno.
+
 `examples/api-runner.js` bleibt daneben: derselbe Ablauf mit einer
 JSON-Spezifikation, für den Fall, dass keine .bru-Dateien vorliegen.
 
@@ -296,6 +353,51 @@ WebKit (Inspector über die Pipe) brauchen andere Endpunkte und teils andere
 Feldtypen; gemessen sind dort zum Beispiel executionContextId als
 Zeichenkette, frameId als Pflichtfeld und ein Pipe-Rahmen mit Nullbyte. Für kuhl heißt das: ein Endpunkt, ein Protokoll, und die
 Engine-Unterschiede gehören vor den Aufruf, nicht in dieses Paket.
+
+## Playwright: ein Skript, unverändert
+
+`examples/playwright-demo.js` ist ein Playwright-Skript, wie es ein Nutzer
+schreibt: starten, Seite setzen, Feld füllen, klicken, lesen, Screenshot,
+schliessen.
+
+    npm install playwright-core          # kpm kann das auch, siehe Abschnitt kpm
+    KUHL_CHROMIUM=/usr/bin/chromium \
+      kuhl --allow-process /usr/bin/chromium examples/playwright-demo.js
+
+    title: Knoten
+    h1: Hallo Kuhl
+    closed
+
+Das Skript selbst:
+
+    var chromium = require("playwright-core").chromium;
+
+    chromium.launch({ executablePath: process.env.KUHL_CHROMIUM, args: ["--no-sandbox"] })
+      .then(async function (browser) {
+        var page = await browser.newPage();
+        await page.setContent("<title>Knoten</title><h1 id=t>Salto</h1><input id=name>" +
+          "<button id=b onclick=\"document.getElementById('t').textContent='Hallo '+document.getElementById('name').value\">Gruss</button>");
+        console.log("title: " + (await page.title()));
+        await page.fill("#name", "Kuhl");
+        await page.click("#b");
+        console.log("h1: " + (await page.locator("#t").innerText()));
+        await page.screenshot({ path: "knoten.png" });
+        await browser.close();
+        console.log("closed");
+      });
+
+Drei Dinge sind kuhl-spezifisch, und keines davon steht im Skript:
+
+- `--allow-process <pfad>`: ohne diesen Schalter startet kuhl keinen Prozess.
+  Mit ihm startet es genau den genannten Browser (ein `*` erlaubt alle).
+- `executablePath`: Playwright nimmt sonst seinen eigenen Download
+  (`~/.cache/ms-playwright`), der glibc ist und auf musl nicht läuft; der Pfad
+  über `KUHL_CHROMIUM` ist der Weg, den auch der Test nimmt.
+- Der Download selbst geht auch unter kuhl: `playwright install chromium` lädt,
+  entpackt und legt `INSTALLATION_COMPLETE` ab (siehe Abschnitt oben).
+
+Ohne `--allow-process` bricht der Start mit `ERR_CHILD_PROCESS_BLOCKED` ab und
+nennt den Pfad, den man freigeben müsste. Das ist die Policy, nicht ein Fehler.
 
 ## kpm: Pakete aus der Registry in node_modules (2026-12-06)
 
