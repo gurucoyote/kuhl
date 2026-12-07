@@ -242,8 +242,14 @@ func TestOSShape(t *testing.T) {
 			t.Errorf("line %d is false: %q", i+1, line)
 		}
 	}
-	if got[0] != "function true" {
-		t.Errorf("os.platform: %q", got[0])
+	// Node names the Windows platform "win32"; a script that branches on that
+	// string sees the wrong value if we hand out Go's "windows".
+	wantPlatform := runtime.GOOS
+	if wantPlatform == "windows" {
+		wantPlatform = "win32"
+	}
+	if got[0] != "function "+wantPlatform {
+		t.Errorf("os.platform: %q, want %q", got[0], "function "+wantPlatform)
 	}
 }
 

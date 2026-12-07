@@ -31,7 +31,7 @@ func RequireOS(rt *goja.Runtime, module *goja.Object) {
 	// Node exposes these as functions, not as constants; code that compares
 	// os.platform() === "win32" breaks on a string.
 	exports.Set("platform", func(call goja.FunctionCall) goja.Value {
-		return rt.ToValue(runtime.GOOS)
+		return rt.ToValue(nodePlatform())
 	})
 	exports.Set("type", func(call goja.FunctionCall) goja.Value {
 		return rt.ToValue(osType())

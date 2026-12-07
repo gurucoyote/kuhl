@@ -48,7 +48,7 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("argv0", os.Args[0])
 	_ = obj.Set("execPath", execPath)
 	_ = obj.Set("env", environ(rt))
-	_ = obj.Set("platform", runtime.GOOS)
+	_ = obj.Set("platform", nodePlatform())
 	_ = obj.Set("arch", nodeArch())
 	_ = obj.Set("pid", os.Getpid())
 	_ = obj.Set("ppid", os.Getppid())
@@ -162,10 +162,26 @@ func requireProcess(rt *goja.Runtime, module *goja.Object) {
 	}
 	exports := module.Get("exports").(*goja.Object)
 	_ = exports.Set("env", environ(rt))
-	_ = exports.Set("platform", runtime.GOOS)
+	_ = exports.Set("platform", nodePlatform())
 	_ = exports.Set("arch", nodeArch())
 	_ = exports.Set("argv", []string{os.Args[0]})
 	_ = exports.Set("cwd", func() string { return cwd() })
+}
+
+// nodePlatform is the value Node reports as process.platform: "win32" on
+// Windows, not Go's "windows". Packages branch on the string, so the
+// difference is not cosmetic.
+func nodePlatform() string { return nodePlatformFor(runtime.GOOS) }
+
+func nodePlatformFor(goos string) string {
+	switch goos {
+	case "windows":
+		return "win32"
+	case "darwin", "linux", "freebsd", "openbsd", "netbsd", "solaris", "illumos", "aix", "android":
+		return goos
+	default:
+		return goos
+	}
 }
 
 func environ(rt *goja.Runtime) *goja.Object {
