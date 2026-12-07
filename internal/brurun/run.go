@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"strings"
@@ -103,7 +104,13 @@ func Run(o Options) (Summary, error) {
 		if timeout == 0 {
 			timeout = 30 * time.Second
 		}
-		o.Client = &http.Client{Timeout: timeout}
+		// One cookie jar for the whole run: a login sets a cookie, the next
+		// request has to carry it.
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			return Summary{}, err
+		}
+		o.Client = &http.Client{Timeout: timeout, Jar: jar}
 	}
 
 	col, err := bru.OpenCollection(o.Dir)

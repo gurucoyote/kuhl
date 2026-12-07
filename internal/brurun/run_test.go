@@ -656,3 +656,84 @@ func TestSetNextRequestUnknownName(t *testing.T) {
 		t.Fatalf("error %q does not name the target", sum.TypeError)
 	}
 }
+
+// TestCookiesTravel: the login sets a cookie, the next request has to send it.
+// Without the jar the second request is refused.
+func TestCookiesTravel(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "k7", Path: "/"})
+		w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("session")
+		if err != nil || c.Value != "k7" {
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"ok":false}`))
+			return
+		}
+		w.Write([]byte(`{"ok":true,"user":"knoten"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := newJumpCollection(t, srv.URL)
+	writeLogin := `meta {
+  name: login
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/login
+  body: none
+  auth: none
+}
+`
+	writeWho := `meta {
+  name: whoami
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{host}}/whoami
+  body: none
+  auth: none
+}
+
+tests {
+  test("200 with the cookie", function () { expect(res.status).to.equal(200); });
+  test("the user", function () { expect(res.getBody().user).to.equal("knoten"); });
+}
+`
+	os.WriteFile(filepath.Join(dir, "01-login.bru"), []byte(writeLogin), 0o644)
+	os.WriteFile(filepath.Join(dir, "02-whoami.bru"), []byte(writeWho), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("the cookie did not travel:\n%s", out.String())
+	}
+	if sum.Requests[1].Status != 200 {
+		t.Fatalf("second request status %d", sum.Requests[1].Status)
+	}
+
+	// Control: a client without a jar is refused, which is what makes the test
+	// above mean something.
+	var plain bytes.Buffer
+	bare := &http.Client{Timeout: 5 * time.Second}
+	sum2, err := Run(Options{Dir: dir, Out: &plain, ErrOut: &plain, Client: bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.OK() {
+		t.Fatal("a client without a cookie jar passed, so the check proves nothing")
+	}
+	if sum2.Requests[1].Status != 401 {
+		t.Fatalf("control status %d, want 401", sum2.Requests[1].Status)
+	}
+}
