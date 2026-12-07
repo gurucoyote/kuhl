@@ -278,8 +278,11 @@ Ein Skript kann hier nichts starten, und das ist Absicht, nicht Mangel:
   Werkzeug, aber nicht das System.
 - Folgen: alles, was einen Helferprozess braucht, fehlt nicht aus Versehen.
   Playwright ist das klare Beispiel: `require("playwright-core")` bricht schon
-  beim Laden mit `Cannot find module 'child_process'`, weil der Client einen
-  Browser-Treiber als Kindprozess startet und über stdio mit ihm spricht.
+  beim Laden mit `Cannot find module 'child_process'`; die Zeile steht in
+  `server/registry/browserFetcher.js`, also im Modul, das Browser-Downloads
+  verwaltet, nicht erst im Start. Danach fehlen der Reihe nach net, tls, zlib,
+  dns, constants, das globale performance, http2 und `http.Agent` als Klasse.
+  Gemessen und mit Stellen belegt in `docs/child-process-und-playwright.md`.
 
 Wege herum, in der Reihenfolge, in der sie tragen:
 
@@ -291,9 +294,12 @@ Wege herum, in der Reihenfolge, in der sie tragen:
    `browser.*` oder `system.spawn(cmd, args)` mit fester Liste erlaubter
    Programme, die der Host prüft. Ein solches Loch ist eine Policy-Entscheidung
    und gehört zu akmesh, nicht in den Shim.
-3. Playwright-Skripte unverändert laufen lassen: nicht realistisch. Selbst mit
-   child_process bräuchte der Treiber Node-Interna (worker_threads, ws,
-   Streams). Wer Playwright wirklich braucht, nimmt echtes Node.
+3. Playwright-Skripte unverändert laufen lassen: es geht, ist aber ein eigener
+   Bau. Gemessen (docs/child-process-und-playwright.md): der Start von Chromium
+   läuft über Pipes, braucht also kein net und kein ws - aber child_process,
+   readline, `process.on`/`kill` und die Lade-Gestalt von net/tls/zlib/dns/
+   constants/http2. worker_threads wird nicht gebraucht. Die Voraussetzung ist
+   eine Live-Brücke (Goroutine -> Loop), die kuhl heute nicht hat.
 
 ## Was absichtlich fehlt
 
