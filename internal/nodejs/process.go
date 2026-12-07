@@ -141,7 +141,7 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("stderr", stream(rt, stderr))
 	_ = obj.Set("stdin", func() *goja.Object {
 		s := rt.NewObject()
-		_ = s.Set("isTTY", isTTY(stdin))
+		_ = s.Set("isTTY", IsTerminal(stdin))
 		return s
 	}())
 
@@ -210,7 +210,7 @@ func environ(rt *goja.Runtime) *goja.Object {
 
 func stream(rt *goja.Runtime, f *os.File) *goja.Object {
 	o := rt.NewObject()
-	_ = o.Set("isTTY", isTTY(f))
+	_ = o.Set("isTTY", IsTerminal(f))
 	_ = o.Set("write", func(call goja.FunctionCall) goja.Value {
 		data := argBytes(rt, arg(call, 0))
 		if _, err := f.Write(data); err != nil {
@@ -222,7 +222,9 @@ func stream(rt *goja.Runtime, f *os.File) *goja.Object {
 	return o
 }
 
-func isTTY(f *os.File) bool {
+// IsTerminal reports whether the file is a terminal. The command line asks the
+// same question, so the answer lives in one place.
+func IsTerminal(f *os.File) bool {
 	fi, err := f.Stat()
 	if err != nil {
 		return false

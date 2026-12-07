@@ -62,25 +62,6 @@ func normalizeEncoding(enc string) string {
 	return "utf8"
 }
 
-// bytesToString is the decoding direction the buffer and fs modules also need;
-// it lives here so the decoder can answer every encoding without a round trip
-// through JS.
-func bytesToString(b []byte, enc string) (string, bool) {
-	switch enc {
-	case "utf8", "utf-8", "":
-		return string(b), true
-	case "latin1", "binary", "ascii":
-		return string(b), true
-	case "base64":
-		return base64Encode(b), true
-	case "hex":
-		return hexEncode(b), true
-	case "utf16le", "ucs2", "ucs-2":
-		return utf16leDecode(b), true
-	}
-	return "", false
-}
-
 func (st *decoderState) write(b []byte) string {
 	switch st.enc {
 	case "utf16le":
@@ -88,7 +69,7 @@ func (st *decoderState) write(b []byte) string {
 			st.pending = append(st.pending, b[len(b)-1])
 			b = b[:len(b)-1]
 		}
-		out, _ := bytesToString(b, st.enc)
+		out, _ := encodeString(b, st.enc)
 		return out
 	case "latin1", "ascii":
 		return string(b)

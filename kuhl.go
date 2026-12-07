@@ -101,7 +101,7 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 	case script == "-" || script == "":
 		// Node reads stdin when it is not a terminal; without a terminal there
 		// is no REPL to fall back to, so that is the only option here.
-		if script == "" && isTerminal(stdin) {
+		if script == "" && nodejs.IsTerminal(stdin) {
 			fmt.Fprintf(stderr, "%s: no script given and stdin is a terminal\n\n", name)
 			usage(stderr, name)
 			return 9
@@ -163,14 +163,6 @@ func printWrapper(code string) string {
   try { process.stdout.write(JSON.stringify(v) + "\n"); }
   catch (e) { process.stdout.write(String(v) + "\n"); }
 })();`
-}
-
-func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 func absPath(p string) string {
