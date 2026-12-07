@@ -130,11 +130,23 @@ der Stolpersteine steht in docs/async-generators.md. Fuer solche Kopien gibt es
 `kpm transpile --src <paket> --out <ziel>`: es liest die Quelle nur, verlangt ein
 neues oder leeres Ziel und schreibt das JavaScript auf es2017 herunter.
 
-Davon sind net, tls, zlib, dns, constants und http2 Gestalten, keine
+Davon sind net, tls, dns, constants und http2 Gestalten, keine
 Umsetzungen: die Klassen und Namen, die eine gebuendelte Bibliothek beim Laden
 liest, und jede Arbeit (Verbinden, Komprimieren, Aufloesen) wirft mit einem
 Satz, der sagt, was fehlt. Sie existieren fuer playwright-core, das ohne sie
 nicht laedt.
+
+Auch der Installer von Playwright laeuft: `node_modules/.bin/playwright install chromium`
+unter kuhl laedt das Archiv (169 MB), entpackt es und legt INSTALLATION_COMPLETE ab.
+Der Weg dahin war laenger als erwartet, weil fast alles fehlte, was ein Download
+braucht: die Antwort als Strom (pipe in eine Datei), ein Timeout, das Stille meint
+und nicht Gesamtdauer, Datei-Deskriptoren (open/read/write/fstat in beiden Formen),
+echtes zlib, url.parse und Buffer#copy - letzteres liess den Zip-Leser beim ersten
+Eintrag mit Zeitstempel-Extrafeld wortlos stehen. Gestartet werden kann der so
+geladene Browser hier nicht: die Builds sind glibc, dieser Host ist musl
+("Error relocating ... __memcpy_chk: symbol not found"). Mit einem glibc-System
+oder /usr/bin/chromium bleibt es beim Launch aus TestPlaywrightLaunchesChromium.
+
 
 Es fehlen unter anderem: querystring, util/types, dgram, perf_hooks,
 worker_threads, vm, v8, http2 als echtes Protokoll.

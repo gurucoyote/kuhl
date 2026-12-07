@@ -150,3 +150,27 @@ func intToString(n int) string {
 	}
 	return string(digits)
 }
+
+// TestBufferCopy: yauzl copies the extra field of every zip entry with
+// Buffer#copy. Without it the first entry that carries one never arrived - no
+// error, no entry, a zip reader waiting forever. A small archive with a
+// timestamp extra field is the shape that showed it.
+func TestBufferCopy(t *testing.T) {
+	dir := t.TempDir()
+	r := run(t, dir, "-e", `
+var b = Buffer.from([1,2,3,4]);
+var t = Buffer.alloc(4);
+console.log("n:" + b.copy(t, 0, 1, 3));
+console.log("hex:" + t.toString("hex"));
+var whole = Buffer.alloc(2);
+console.log("ganz:" + b.copy(whole));
+console.log("hex2:" + whole.toString("hex"));
+var slice = Buffer.alloc(2);
+console.log("gross:" + b.copy(slice, 0, 2, 99));
+`)
+	// whole is 2 bytes, so only 2 are copied - node answers the number written.
+	want := "n:2\nhex:02030000\nganz:2\nhex2:0102\ngross:2\n"
+	if r.stdout != want {
+		t.Fatalf("buffer copy\n  got  %q\n  want %q\n  stderr %q", r.stdout, want, r.stderr)
+	}
+}

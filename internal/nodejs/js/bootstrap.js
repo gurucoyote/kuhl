@@ -125,3 +125,29 @@
     };
   }
 })();
+
+// Buffer#copy: goja_nodejs has no copy at all, and yauzl copies every extra field
+// of a zip entry with it. Without it the first entry with an extra field (the
+// extended timestamp of "chrome-linux/") simply never arrived - no error, no
+// entry, just a zip reader waiting.
+(function () {
+  if (typeof Buffer !== 'function' || !Buffer.prototype) return;
+  var proto = Buffer.prototype;
+  if (typeof proto.copy === 'function') return;
+  proto.copy = function copy(target, targetStart, sourceStart, sourceEnd) {
+    if (!target || typeof target.length !== 'number') {
+      throw new TypeError('The "target" argument must be a Buffer or Uint8Array');
+    }
+    targetStart = targetStart === undefined ? 0 : (targetStart >>> 0);
+    sourceStart = sourceStart === undefined ? 0 : (sourceStart >>> 0);
+    sourceEnd = sourceEnd === undefined ? this.length : (sourceEnd >>> 0);
+    if (sourceStart > this.length) sourceStart = this.length;
+    if (sourceEnd > this.length) sourceEnd = this.length;
+    var count = Math.min(sourceEnd - sourceStart, target.length - targetStart);
+    if (count <= 0) return 0;
+    for (var i = 0; i < count; i++) {
+      target[targetStart + i] = this[sourceStart + i];
+    }
+    return count;
+  };
+})();
