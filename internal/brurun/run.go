@@ -315,6 +315,43 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		}
 	}
 
+	// GraphQL: the query from body:graphql and the variables from
+	// body:graphql:vars become one JSON document, which is what a GraphQL
+	// endpoint expects.
+	if mode, _ := method.Value("body"); mode == "graphql" {
+		query, ok := r.File.Block("body:graphql")
+		if !ok {
+			return fail(fmt.Errorf("%s: body is graphql but there is no body:graphql block", where))
+		}
+		q, err := col.Interpolate(where, r, query.Text)
+		if err != nil {
+			return fail(err)
+		}
+		doc := map[string]any{"query": strings.TrimSpace(q)}
+		if varsBlock, ok := r.File.Block("body:graphql:vars"); ok {
+			raw, err := col.Interpolate(where, r, varsBlock.Text)
+			if err != nil {
+				return fail(err)
+			}
+			var vars any
+			if err := json.Unmarshal([]byte(raw), &vars); err != nil {
+				return fail(fmt.Errorf("%s: body:graphql:vars is not JSON: %w", where, err))
+			}
+			doc["variables"] = vars
+		}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			return fail(err)
+		}
+		req.Body = string(data)
+		if _, set := req.Headers["content-type"]; !set {
+			req.Headers["content-type"] = "application/json"
+		}
+		if req.Method == "" || req.Method == "GET" {
+			req.Method = "POST"
+		}
+	}
+
 	// Collection-level and folder-level headers apply when the request has none.
 	if ch, ok := func() (map[string]string, bool) { return col.Headers, len(col.Headers) > 0 }(); ok {
 		for k, v := range ch {
@@ -458,6 +495,7 @@ var knownBlocks = map[string]bool{
 	"body": true, "body:json": true, "body:text": true, "body:xml": true,
 	"body:sparql": true, "body:form-urlencoded": true,
 	"body:multipartForm": true, "body:multipart-form": true,
+	"body:graphql": true, "body:graphql:vars": true,
 	"auth": true, "auth:none": true, "auth:bearer": true, "auth:basic": true,
 	"vars": true, "vars:pre-request": true, "vars:post-response": true,
 	"script:pre-request": true, "script:post-response": true,

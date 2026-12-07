@@ -497,27 +497,25 @@ assert {
 	}
 }
 
-// TestUnknownBlockWarns: body:graphql is not read yet, so the run has to say so
+// TestUnknownBlockWarns: body:binary is not read, so the run has to say so
 // instead of pretending the block was part of the request.
 func TestUnknownBlockWarns(t *testing.T) {
 	srv := server(t)
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "gql.bru"), []byte(`meta {
-  name: gql
+	os.WriteFile(filepath.Join(dir, "bin.bru"), []byte(`meta {
+  name: bin
   type: http
   seq: 1
 }
 
 post {
   url: {{host}}/ping
-  body: graphql
+  body: binary
   auth: none
 }
 
-body:graphql {
-  query {
-    ping
-  }
+body:binary {
+  data
 }
 `), 0o644)
 	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"d","type":"collection"}`), 0o644)
@@ -525,7 +523,7 @@ body:graphql {
 	if _, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"host": srv.URL}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), `block "body:graphql" is not supported`) {
+	if !strings.Contains(out.String(), `block "body:binary" is not supported`) {
 		t.Fatalf("no warning about the unused block:\n%s", out.String())
 	}
 }
@@ -876,5 +874,115 @@ func TestMultipartFromScript(t *testing.T) {
 	}
 	if body != "form-data-value" {
 		t.Fatalf("the server saw %q", body)
+	}
+}
+
+// TestGraphQLSendsQueryAndVariables: the two blocks become one JSON body, the
+// method becomes POST, and the variables are typed JSON, not a string.
+func TestGraphQLSendsQueryAndVariables(t *testing.T) {
+	var seen struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	var ctype, method string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/graphql", func(w http.ResponseWriter, r *http.Request) {
+		ctype = r.Header.Get("content-type")
+		method = r.Method
+		json.NewDecoder(r.Body).Decode(&seen)
+		w.Write([]byte(`{"data":{"ping":"pong"}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := newJumpCollection(t, srv.URL)
+	os.WriteFile(filepath.Join(dir, "01-gql.bru"), []byte(`meta {
+  name: gql
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/graphql
+  body: graphql
+  auth: none
+}
+
+body:graphql {
+  query Ping($id: ID!) {
+    ping(id: $id) {
+      pong
+    }
+  }
+}
+
+body:graphql:vars {
+  {
+    "id": "7"
+  }
+}
+
+tests {
+  test("pong", function () { expect(res.getBody().data.ping).to.equal("pong"); });
+}
+`), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("graphql did not pass:\n%s", out.String())
+	}
+	if !strings.Contains(seen.Query, "ping(id: $id)") {
+		t.Fatalf("query %q", seen.Query)
+	}
+	if seen.Variables["id"] != "7" {
+		t.Fatalf("variables %v", seen.Variables)
+	}
+	if !strings.Contains(ctype, "application/json") {
+		t.Fatalf("content-type %q", ctype)
+	}
+	if method != "POST" {
+		t.Fatalf("method %q, want POST", method)
+	}
+}
+
+// TestGraphQLVariablesMustBeJSON: a broken variables block is named, not sent as
+// an empty object.
+func TestGraphQLVariablesMustBeJSON(t *testing.T) {
+	srv := server(t)
+	dir := newJumpCollection(t, srv.URL)
+	os.WriteFile(filepath.Join(dir, "01-gql.bru"), []byte(`meta {
+  name: gql
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/graphql
+  body: graphql
+  auth: none
+}
+
+body:graphql {
+  query Ping { ping }
+}
+
+body:graphql:vars {
+  {id: 7}
+}
+`), 0o644)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("broken variables were accepted")
+	}
+	if !strings.Contains(sum.Requests[0].Error, "not JSON") {
+		t.Fatalf("error %q", sum.Requests[0].Error)
 	}
 }
