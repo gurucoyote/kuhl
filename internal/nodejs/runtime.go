@@ -18,11 +18,12 @@ import (
 
 // DefaultNodeVersion is what the runtime reports as process.version. Scripts
 // and packages choose their code path on it, so it has to look like a Node the
-// package knows. What actually runs is named in process.versions.akmesh.
+// package knows. What actually runs is named in process.versions.kuhl.
 const DefaultNodeVersion = "22.11.0"
 
-// ToolVersion is this program's own version.
-const ToolVersion = "0.1.0"
+// ToolVersion is this runtime's own version, in semantic versioning. It is a
+// variable so a release build can stamp it: -X .../internal/nodejs.ToolVersion.
+var ToolVersion = "0.2.0"
 
 var startTime = time.Now()
 

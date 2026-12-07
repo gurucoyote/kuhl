@@ -3,6 +3,10 @@
 Ein `node`-Lookalike, das JavaScript mit goja ausführt und die Node-APIs in Go
 nachliefert, die ein Agent beim Start erwartet. Prototyp, Kandidat für akmesh.
 
+Aktuelle Version: 0.2.0 (`kuhl -V` meldet `kuhl v0.2.0`). `kuhl -v` meldet
+weiter `v22.11.0`: das ist `process.version`, die Angabe, an der Pakete ihren
+Codepfad wählen; die eigene Version steht in `process.versions.kuhl`.
+
 Die Idee: ein Agent, der node-Code ausführt, bekommt einen Lauf, der sich wie
 node verhält (argv, require, ENOENT, Promises, Exit-Codes), aber kein echtes
 Node ist und keine Shell mitbringt. Genau das ist die Akmesh-Richtung: dem
@@ -22,6 +26,13 @@ Fremdcode an Go, und das Wortspiel zu "cool" ist gewollt.
     go build -o bin/kuhl ./cmd/kuhl
     go test ./...
 
+Die Version steht als Variable im Programm und wird beim Bauen gestempelt, wie
+in akmesh:
+
+    go build -trimpath -ldflags "-s -w -X github.com/gurucoyote/kuhl/internal/nodejs.ToolVersion=0.3.0" -o bin/kuhl ./cmd/kuhl
+
+ohne Stempel meldet der Bau `kuhl v0.2.0`, den Stand im Quelltext.
+
 Die Tests bauen das Binary selbst, führen es aus und prüfen Ausgabe, Fehlerstrom
 und Exit-Code. Fünfzehn der Skripte laufen zusätzlich mit dem echten `node` auf
 dieser Maschine; stdout und Exit-Code müssen gleich sein.
@@ -32,6 +43,7 @@ Kommandozeile:
 
 - `node script.js [args...]`
 - `node -e "<code>"`, `node -p "<code>"`, `node --version`, `node --help`
+- `kuhl -V` / `--kuhl-version`: die eigene Version (`kuhl v0.2.0`)
 - `node -` oder ohne Skript: liest das Programm von stdin
 - `--` beendet die Optionsauswertung
 - unbekannte Option: `node: bad option: --x`, Usage, Exit 9 (wie node)
@@ -335,62 +347,51 @@ TypeScript-Datei mit `enum` und `interface` läuft nach `build` unter beiden
 gleich. Größen: kpm 11,1 MB (11.120.905 Bytes) gestrippt, kuhl 15,7 MB
 (15.712.521 Bytes) gestrippt.
 
-## Warum kein child_process
+## child_process gibt es nur auf Erlaubnis
 
-Ein Skript kann hier nichts starten, und das ist Absicht, nicht Mangel:
+Ein Skript kann hier nichts starten, ausser der Aufrufer erlaubt es ihm. Das ist
+Absicht, und es ist eine Policy, keine fehlende Schicht:
 
-- goja ist eine reine JavaScript-Maschine ohne Prozessbegriff. Es gibt keinen
-  Fork, kein exec, keine Dateideskriptoren für den Kindprozess. "child_process"
-  ist kein fehlendes Modul, das man nachschreiben könnte wie fs; es braucht
-  einen Host, der Prozesse startet.
-- Der Host ist kuhl, und der hat keine Prozess-Schicht: kein os/exec, kein
-  Shell-Zugriff. Genau das ist der Sinn in akmesh - ein Skript bekommt ein
-  Werkzeug, aber nicht das System.
-- Folgen: alles, was einen Helferprozess braucht, fehlt nicht aus Versehen.
-  Playwright ist das klare Beispiel: `require("playwright-core")` bricht schon
-  beim Laden mit `Cannot find module 'child_process'`; die Zeile steht in
-  `server/registry/browserFetcher.js`, also im Modul, das Browser-Downloads
-  verwaltet, nicht erst im Start. Danach fehlen der Reihe nach net, tls, zlib,
-  dns, constants, das globale performance, http2 und `http.Agent` als Klasse.
-  Gemessen und mit Stellen belegt in `docs/child-process-und-playwright.md`.
+- Ohne `--allow-process` gibt es keinen Prozess: `child_process` antwortet mit
+  `ERR_CHILD_PROCESS_BLOCKED` und dem Hinweis, was fehlt. Kein Shell-Zugriff -
+  `exec` und `execSync` bleiben gesperrt, auch mit Erlaubnis.
+- Mit `--allow-process <name|pfad|*>` darf gestartet werden, was da steht. Die
+  Erlaubnis steht in der Kommandozeile, damit sie in einer Prozessliste und in
+  einer CI-Datei sichtbar ist.
+- `spawn`, `spawnSync`, `execFile` und `fork` sind gebaut; `fork` hat einen
+  echten Kanal (Deskriptor 3, JSON-Zeilen, `process.send` in beiden Riechern),
+  weil Playwright seinen Browser-Download out-of-process fährt.
+- `stdio: "inherit"` hängt am elterlichen Strom: ohne das bleibt die Ausgabe
+  des Kindes unsichtbar und sein Fehler unerklärlich.
 
-Wege herum, in der Reihenfolge, in der sie tragen:
+Playwright läuft damit. `playwright-core` in den Versionen 1.49.1 und 1.65.2
+startet einen Browser, öffnet eine Seite, liest und schliesst sie
+(TestPlaywrightLaunchesChromium, TestPlaywright165LaunchesChromium), und sein
+eigener Installer lädt und entpackt Chromium (siehe Abschnitt weiter oben). Was
+beim Laden einer gebündelten Bibliothek sonst noch fehlt, steht in
+`docs/playwright-kompat-schicht.md` und `docs/async-generators.md`.
 
-1. Die Arbeit im Host tun, nicht im Skript. kuhl reicht eine Go-Funktion ins
-   JS; http ist so gebaut. Für einen Browser heißt das: CDP sprechen, also
-   WebSocket plus JSON, was kein Kindprozess braucht. chen und roderik machen
-   das bereits in Go.
-2. Ein eigenes, enges Werkzeug statt child_process: eine Funktion
-   `browser.*` oder `system.spawn(cmd, args)` mit fester Liste erlaubter
-   Programme, die der Host prüft. Ein solches Loch ist eine Policy-Entscheidung
-   und gehört zu akmesh, nicht in den Shim.
-3. Playwright-Skripte unverändert laufen lassen: es geht, ist aber ein eigener
-   Bau. Gemessen (docs/child-process-und-playwright.md): der Start von Chromium
-   läuft über Pipes, braucht also kein net und kein ws - aber child_process,
-   readline, `process.on`/`kill` und die Lade-Gestalt von net/tls/zlib/dns/
-   constants/http2. worker_threads wird nicht gebraucht. Die Voraussetzung ist
-   eine Live-Brücke (Goroutine -> Loop), die kuhl heute nicht hat. Schichten,
-   Reihenfolge und Abnahmekriterien: `docs/playwright-kompat-schicht.md`.
+Die Alternative bleibt für Fälle ohne Prozess: die Arbeit im Host tun und eine
+Go-Funktion ins JS reichen, wie `http` es tut. Für einen Browser heisst das CDP
+sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
 
 ## Was absichtlich fehlt
 
-- `child_process`: kein Shell-Zugriff, das ist der Punkt des Ganzen. Am
-  2026-12-07 entschieden, dass dieses Feld für eine
-  Playwright-Kompatibilitätsschicht geöffnet wird, aber nur per Opt-in mit
-  Programmliste und ohne Shell; Entwurf in
-  `docs/playwright-kompat-schicht.md`, gebaut ist davon noch nichts.
-- Netz: kein `net`, `dgram`, kein eigener Server; `http`/`https` gibt es nur
-  als Client
-- `worker_threads`, `cluster`, `vm`, Inspector/Debugger
+- Prozesse ohne Erlaubnis, und `exec`/`execSync` auch mit: kein Shell-Zugriff,
+  das ist der Punkt des Ganzen (siehe oben).
+- Netz: `net`/`tls`/`dns`/`http2` sind Lade-Gestalten ohne Verbindung, kein
+  `dgram`, kein eigener Server; `http`/`https` gibt es nur als Client.
+- `worker_threads`, `cluster`
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
-- `openSync`/`readSync`/`writeSync` (Streams lesen über `readFileSync`)
+- Web-APIs über das hinaus, was Playwright braucht (kein `fetch`, kein
+  `WebSocket`-Client; `URL`, `Headers`, `Event` und `EventTarget` gibt es)
 
 Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
 Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
 einem Node-Ersatz.
 
 Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
-Politik): querystring, util/types, zlib, readline, `stream/promises`.
+Politik): querystring, util/types.
 
 ## Plattformen und CI
 
@@ -439,7 +440,7 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 - Stacktraces im goja-Format (`at f (datei:zeile:spalte)`), kein Source-Mapping.
   Die Zeilennummer stimmt, weil das Modul ohne Zeilenversatz geklammert wird.
 - `process.version` behauptet `v22.11.0`. Das ist Absicht: Pakete wählen danach
-  ihren Codepfad. Die Wahrheit steht in `process.versions.akmesh`.
+  ihren Codepfad. Die Wahrheit steht in `process.versions.kuhl`.
 - Kein REPL: ohne Skript und mit Terminal am stdin kommt eine Meldung plus
   Usage, Exit 9.
 - `assert` und `events` sind nachgebaut, nicht Node-Kopien: `assert` vergleicht

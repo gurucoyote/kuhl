@@ -26,11 +26,12 @@ type Options = nodejs.Options
 func Run(opts Options) int { return nodejs.Run(opts) }
 
 // DefaultNodeVersion is what process.version reports; the truth is in
-// process.versions.akmesh.
+// process.versions.kuhl.
 const DefaultNodeVersion = nodejs.DefaultNodeVersion
 
-// ToolVersion is this runtime's own version.
-const ToolVersion = nodejs.ToolVersion
+// ToolVersion is this runtime's own version. A release build stamps
+// nodejs.ToolVersion, and this copy is taken after that, at init.
+var ToolVersion = nodejs.ToolVersion
 
 // Command is the node command line: flags, script, stdin, exit code. name is
 // what the error lines and the usage text call the program; empty means
@@ -67,7 +68,13 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 			}
 			i = len(args)
 		case a == "-v" || a == "--version":
+			// What a script sees as process.version, not this program's own
+			// version - packages pick their code path on it. The tool's version
+			// is asked for separately, the way akmesh answers `akmesh v0.2.0`.
 			fmt.Fprintln(stdout, "v"+nodejs.DefaultNodeVersion)
+			return 0
+		case a == "--kuhl-version" || a == "-V":
+			fmt.Fprintf(stdout, "%s v%s\n", name, nodejs.ToolVersion)
 			return 0
 		case a == "-h" || a == "--help":
 			usage(stdout, name)
@@ -193,7 +200,8 @@ func usage(w io.Writer, name string) {
 Options:
   -e, --eval <code>    evaluate the code and exit
   -p, --print <code>   evaluate the code, print the result, exit
-  -v, --version        print the version this runtime reports
+  -v, --version        print the version this runtime reports (process.version)
+  -V, --kuhl-version   print this program's own version
   -h, --help           print this help
   --allow-process <n>  let scripts start the program <n> (path, name or *);
                        repeatable. Without it child_process loads but every

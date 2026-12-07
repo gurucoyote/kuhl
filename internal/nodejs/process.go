@@ -95,10 +95,10 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 
 	versions := rt.NewObject()
 	// The Node version is a claim, not a fact: packages choose their code path
-	// on it. process.versions.akmesh names what is actually running.
+	// on it. process.versions.kuhl names what is actually running.
 	_ = versions.Set("node", nodeVersion)
 	_ = versions.Set("v8", "")
-	_ = versions.Set("akmesh", toolVersion)
+	_ = versions.Set("kuhl", toolVersion)
 	_ = versions.Set("goja", "")
 	_ = obj.Set("versions", versions)
 	_ = obj.Set("version", "v"+nodeVersion)

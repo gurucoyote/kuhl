@@ -103,6 +103,30 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+// TestToolVersion: the runtime reports a Node version for the packages, and its
+// own version separately. Two questions, two answers - a script that reads
+// process.version must not suddenly get a semantic version of this program.
+func TestToolVersion(t *testing.T) {
+	const want = "0.2.0"
+	r := run(t, testdata, "-V")
+	if strings.TrimSpace(r.stdout) != "kuhl v"+want || r.code != 0 {
+		t.Fatalf("-V got %q code %d", r.stdout, r.code)
+	}
+	r = run(t, testdata, "--kuhl-version")
+	if strings.TrimSpace(r.stdout) != "kuhl v"+want || r.code != 0 {
+		t.Fatalf("--kuhl-version got %q code %d", r.stdout, r.code)
+	}
+	r = run(t, testdata, "-e", `console.log(process.versions.kuhl)`)
+	if strings.TrimSpace(r.stdout) != want || r.code != 0 {
+		t.Fatalf("process.versions.kuhl got %q code %d", r.stdout, r.code)
+	}
+	// And the Node claim stays what packages expect.
+	r = run(t, testdata, "-v")
+	if strings.TrimSpace(r.stdout) != "v22.11.0" {
+		t.Fatalf("-v got %q", r.stdout)
+	}
+}
+
 func TestPrint(t *testing.T) {
 	r := run(t, testdata, "-p", "1+2")
 	if r.stdout != "3\n" {
