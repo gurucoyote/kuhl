@@ -4,6 +4,11 @@ Stand: 2026-12-07. Nur Entwurf, kein Code. Belege aus der Messung in
 `docs/child-process-und-playwright.md`; dort steht auch, wie die Modulliste
 ermittelt wurde.
 
+Tickets (bd, Präfix `kuhl`): Epic `kuhl-5iv`, dazu L1 `kuhl-5iv.1`, L2
+`kuhl-5iv.2`, L3 `kuhl-5iv.3`, L4 `kuhl-5iv.4`, L5 `kuhl-5iv.5`, L6
+`kuhl-5iv.6`, L7 `kuhl-5iv.7`. Die Reihenfolge steht als Abhängigkeit im
+Tracker: L1 zuerst, L2 darauf, L3/L4/L5 auf L2, L6 und L7 auf L5.
+
 ## Ziel
 
 Ein Skript, das unverändert gegen `playwright-core` geschrieben ist, läuft unter
