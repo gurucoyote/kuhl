@@ -191,8 +191,11 @@ type childStream struct {
 
 	mu     sync.Mutex
 	paused bool
-	done   bool
-	buf    [][]byte
+	// obj is the JS object, kept so the end of the stream can be mirrored onto
+	// readable/readableEnded, which a caller may ask at any time.
+	obj  *goja.Object
+	done bool
+	buf  [][]byte
 	// collect, when set, also keeps a copy of everything for execFile's callback.
 	collect *bytes.Buffer
 }
@@ -200,6 +203,16 @@ type childStream struct {
 // attach puts the JS surface of a stream on an object.
 func (st *childStream) attach(rt *goja.Runtime) *goja.Object {
 	obj := rt.NewObject()
+	// Playwright asks `if (!pipeRead.readable) onclose()` the moment it sets the
+	// handler. A stream that does not answer readable is closed before the first
+	// byte, and the browser start dies with "Target page ... has been closed".
+	_ = obj.Set("readable", st.readable)
+	_ = obj.Set("writable", st.writable)
+	_ = obj.Set("destroyed", false)
+	_ = obj.Set("readableEnded", false)
+	st.mu.Lock()
+	st.obj = obj
+	st.mu.Unlock()
 	listen := func(once bool) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
 			if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
@@ -342,8 +355,16 @@ func (st *childStream) deliverClose() {
 		return
 	}
 	st.done = true
+	obj := st.obj
 	st.mu.Unlock()
-	st.host.Go(func(rt *goja.Runtime) { emitEvent(rt, st.events, "close") })
+	st.host.Go(func(rt *goja.Runtime) {
+		// The stream is over: readable and readableEnded say so, then close runs.
+		if obj != nil {
+			_ = obj.Set("readable", false)
+			_ = obj.Set("readableEnded", true)
+		}
+		emitEvent(rt, st.events, "close")
+	})
 }
 
 // finish reports a write error as an error event, once.

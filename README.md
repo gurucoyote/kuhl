@@ -121,6 +121,12 @@ fs/promises, http, https, net, tls, zlib, dns, constants, http2, module,
 async_hooks, readline, child_process, os, path, path/posix, process, stream,
 string_decoder, timers, tty, url, util.
 
+Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
+aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test
+(TestPlaywrightLaunchesChromium). Gemessen mit Version 1.49.1; neuere Versionen
+enthalten async generators, die goja nicht parst - der Weg dazu (esbuild auf
+es2017) steht in docs/async-generators.md.
+
 Davon sind net, tls, zlib, dns, constants und http2 Gestalten, keine
 Umsetzungen: die Klassen und Namen, die eine gebuendelte Bibliothek beim Laden
 liest, und jede Arbeit (Verbinden, Komprimieren, Aufloesen) wirft mit einem

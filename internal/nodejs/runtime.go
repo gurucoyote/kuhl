@@ -127,6 +127,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 
 	buffer.Enable(vm)
 	enableBufferUtf16le(vm)
+	enableBufferSearch(vm)
 	url.Enable(vm)
 
 	// The state comes first: process.on needs the live host to deliver a signal.

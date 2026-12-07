@@ -79,6 +79,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		s.rt = vm
 		buffer.Enable(vm)
 		enableBufferUtf16le(vm)
+		enableBufferSearch(vm)
 		url.Enable(vm)
 
 		setState(vm, s.live, opts.AllowProcesses)
