@@ -295,3 +295,43 @@ func TestStorePermissions(t *testing.T) {
 		t.Fatalf("removing the stored version: %v", err)
 	}
 }
+
+// TestLockRefusesTraversalName: a package name is a path under node_modules,
+// and Materialize removes that path before writing. A lock file that names
+// "../../important" must be refused before anything outside the project is
+// touched. The tarball is served and its checksum is correct, so the refusal
+// can only come from the name check and not from an earlier error.
+func TestLockRefusesTraversalName(t *testing.T) {
+	srv, tarball := fixture(t, map[string]string{"index.js": "module.exports = 1;\n"})
+	defer srv.Close()
+
+	root := t.TempDir()
+	proj := filepath.Join(root, "proj")
+	outside := filepath.Join(root, "important")
+	for _, d := range []string{proj, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"lockfileVersion":1,"packages":{"../../important":{"version":"1.0.0",` +
+		`"resolved":"` + srv.URL + `/foo/-/foo-1.0.0.tgz","integrity":"` + integrityOf(tarball) + `"}}}`
+	if err := os.WriteFile(filepath.Join(proj, LockName), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errw := streams(t)
+	o := &Options{Dir: proj, Registry: srv.URL, Store: filepath.Join(root, "store"), AllowHost: "127.0.0.1:1"}
+	o.AllowHost = strings.TrimPrefix(srv.URL, "http://")
+	if code := runInstall(o, true, out, errw); code == 0 {
+		t.Fatalf("install accepted a lock with a traversal name; stderr: %s", contents(t, errw))
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a directory outside the project was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(proj, "node_modules")); !os.IsNotExist(err) {
+		t.Fatalf("node_modules exists although the lock was refused: %v", err)
+	}
+}

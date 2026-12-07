@@ -68,7 +68,14 @@ func installLock(o *Options, lock *Lock, stdout, stderr *os.File) int {
 				return fail(stderr, fmt.Errorf("%s: %w", name, err))
 			}
 		}
-		dest := filepath.Join(o.Dir, "node_modules", filepath.FromSlash(name))
+		// The name was checked in ReadLock; this second check is the one that
+		// holds if a caller ever builds a Lock in memory and skips ReadLock.
+		nmRoot := filepath.Join(o.Dir, "node_modules")
+		dest := filepath.Join(nmRoot, filepath.FromSlash(name))
+		if rel, err := filepath.Rel(nmRoot, dest); err != nil || rel == "." || rel == ".." ||
+			strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return fail(stderr, fmt.Errorf("%s: invalid package path", name))
+		}
 		if err := store.Materialize(hexSum, dest); err != nil {
 			return fail(stderr, fmt.Errorf("%s: %w", name, err))
 		}

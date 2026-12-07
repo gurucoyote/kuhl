@@ -6,9 +6,11 @@ package kpm
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // LockName is the file kpm writes and reads.
@@ -54,6 +56,15 @@ func ReadLock(dir string) (*Lock, error) {
 	if l.LockfileVersion == 0 {
 		return nil, errBadLockVersion
 	}
+	// A name from this file becomes a directory under node_modules, and
+	// Materialize removes that directory before writing. One entry like
+	// "../../ziel" would therefore delete files outside the project, so the
+	// names are checked before anything is used.
+	for name := range l.Packages {
+		if !ValidPackageName(name) {
+			return nil, fmt.Errorf("kuhl.lock contains invalid package name %q", name)
+		}
+	}
 	return &l, nil
 }
 
@@ -77,6 +88,28 @@ func (l *Lock) WriteLock(dir string) error {
 
 // Names returns the package names, sorted.
 func (l *Lock) Names() []string { return sortedKeys(l.Packages) }
+
+// ValidPackageName reports whether name is a safe npm package name ("foo" or
+// "@scope/foo") that cannot leave node_modules when used as a path.
+func ValidPackageName(name string) bool {
+	if name == "" || strings.ContainsAny(name, "\\\x00") {
+		return false
+	}
+	parts := strings.Split(name, "/")
+	if strings.HasPrefix(name, "@") {
+		if len(parts) != 2 || len(parts[0]) < 2 || parts[1] == "" {
+			return false
+		}
+	} else if len(parts) != 1 {
+		return false
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	return true
+}
 
 // Dependencies returns a name's dependency map, never nil, sorted by key.
 func (l *Lock) Dependencies(name string) map[string]string {
