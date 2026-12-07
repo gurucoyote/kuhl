@@ -28,6 +28,9 @@ type processState struct {
 	stdin  *os.File
 	stdout *os.File
 	stderr *os.File
+	// exitCode is process.exitCode. It lives in Go because the event loop
+	// outlives execute: a timer may set it long after the script body is done.
+	exitCode int
 }
 
 var activeProcess *processState
@@ -50,7 +53,12 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("pid", os.Getpid())
 	_ = obj.Set("ppid", os.Getppid())
 	_ = obj.Set("title", "node")
-	_ = obj.Set("exitCode", 0)
+	_ = obj.DefineAccessorProperty("exitCode",
+		rt.ToValue(func(goja.FunctionCall) goja.Value { return rt.ToValue(p.exitCode) }),
+		rt.ToValue(func(call goja.FunctionCall) goja.Value {
+			p.exitCode = int(call.Argument(0).ToInteger())
+			return goja.Undefined()
+		}), goja.FLAG_FALSE, goja.FLAG_TRUE)
 
 	versions := rt.NewObject()
 	// The Node version is a claim, not a fact: packages choose their code path
@@ -71,7 +79,8 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 		return goja.Undefined()
 	})
 	_ = obj.Set("exit", func(call goja.FunctionCall) goja.Value {
-		code := 0
+		// process.exit() without an argument uses exitCode, as Node does.
+		code := p.exitCode
 		if len(call.Arguments) > 0 && !goja.IsUndefined(call.Arguments[0]) {
 			code = int(call.Arguments[0].ToInteger())
 		}

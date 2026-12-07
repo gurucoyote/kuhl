@@ -312,6 +312,25 @@ func TestProcessExitStopsScript(t *testing.T) {
 	}
 }
 
+// A script that leaves through a timer or callback is the normal shape of a CLI
+// tool; its exit code has to survive the event loop.
+func TestExitFromTimer(t *testing.T) {
+	r := run(t, testdata, "exit_async.js")
+	if r.code != 3 {
+		t.Fatalf("process.exit(3) from a timer: exit code %d, want 3", r.code)
+	}
+	if !strings.Contains(r.stdout, "timer") {
+		t.Fatalf("the timer did not run: %q", r.stdout)
+	}
+}
+
+func TestExitCodeSetFromTimer(t *testing.T) {
+	r := run(t, testdata, "exitcode_async.js")
+	if r.code != 4 {
+		t.Fatalf("process.exitCode set in a timer: exit code %d, want 4", r.code)
+	}
+}
+
 func TestExitCodeField(t *testing.T) {
 	r := run(t, testdata, "exitcode.js")
 	if r.code != 4 {
@@ -412,6 +431,8 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "async.js"},
 		{testdata, "exit.js"},
 		{testdata, "exitcode.js"},
+		{testdata, "exit_async.js"},
+		{testdata, "exitcode_async.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {

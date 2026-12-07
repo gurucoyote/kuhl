@@ -64,23 +64,35 @@ func Run(opts Options) (code int) {
 	registry := require.NewRegistry()
 	loop := eventloop.NewEventLoop(eventloop.WithRegistry(registry))
 
+	var proc *processState
 	defer func() {
 		if r := recover(); r != nil {
+			// process.exit from a timer or promise callback unwinds through the
+			// event loop rather than through execute, so the signal is caught
+			// here too - otherwise a correct exit(0) became exit code 1.
+			if sig, ok := r.(exitSignal); ok {
+				code = sig.code
+				return
+			}
 			report(opts.Stderr, nil, r)
 			code = 1
 		}
 	}()
 
 	loop.Run(func(vm *goja.Runtime) {
-		code = execute(vm, loop, opts)
+		code, proc = execute(vm, loop, opts)
 	})
 	// Cancel whatever timers are still pending: a script that exited or threw
 	// must not keep the process alive.
 	loop.Terminate()
+	// exitCode set by a timer is only known now; a failure keeps its code.
+	if code == 0 && proc != nil {
+		code = proc.exitCode
+	}
 	return code
 }
 
-func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code int) {
+func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code int, proc *processState) {
 	filename := opts.Filename
 	dir := cwd()
 	if !strings.HasPrefix(filename, "[") {
@@ -91,7 +103,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	buffer.Enable(vm)
 	url.Enable(vm)
 
-	proc := installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
+	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 	installGlobals(vm)
 
 	// Our own registry handle is only used to reach the core modules; the
@@ -113,7 +125,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	prog, err := goja.Compile(filename, opts.Source, false)
 	if err != nil {
 		report(opts.Stderr, vm, err)
-		return 1
+		return 1, nil
 	}
 
 	func() {
@@ -137,12 +149,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 		}
 	}()
 
-	if code == 0 {
-		if v := proc.obj.Get("exitCode"); v != nil && !goja.IsUndefined(v) {
-			code = int(v.ToInteger())
-		}
-	}
-	return code
+	return code, proc
 }
 
 // report prints an abort reason the way Node does: the stack for an Error,
