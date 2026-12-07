@@ -134,6 +134,44 @@ func TestInstallFromLock(t *testing.T) {
 	if code := Main(args, out2, errw2); code != 0 {
 		t.Fatalf("offline install exit %d: %s", code, contents(t, errw2))
 	}
+	// The second run takes everything from the store; the summary has to say so.
+	if got := contents(t, out2); !strings.Contains(got, "(0 downloaded, 1 from the store)") {
+		t.Fatalf("second install reported %q, want 1 from the store", strings.TrimSpace(got))
+	}
+}
+
+// TestUnknownOptionExitsTwo: an option kpm does not know must stop the run.
+// Printing a warning and carrying on runs something the caller did not ask for.
+func TestUnknownOptionExitsTwo(t *testing.T) {
+	out, errw := streams(t)
+	if code := Main([]string{"install", "--nope"}, out, errw); code != 2 {
+		t.Fatalf("exit %d, want 2 (stderr %q)", code, contents(t, errw))
+	}
+	if !strings.Contains(contents(t, errw), "unknown option") {
+		t.Fatalf("stderr %q, want an unknown option message", contents(t, errw))
+	}
+}
+
+// TestBuildDirFlag: "--dir" names the project for every command, build too.
+// parseBuild used to hand the option to the parser one argument at a time, so
+// the value after --dir was dropped and build looked in the wrong place.
+func TestBuildDirFlag(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "export const answer: number = 42;\n"
+	if err := os.WriteFile(filepath.Join(dir, "src", "a.ts"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errw := streams(t)
+	code := Main([]string{"build", "--dir", dir, "--src", "src", "--out", "out"}, out, errw)
+	if code != 0 {
+		t.Fatalf("build exit %d: %s", code, contents(t, errw))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out", "a.js")); err != nil {
+		t.Fatalf("build did not write into --dir: %v (stdout %q)", err, contents(t, out))
+	}
 }
 
 // TestIntegrityMismatchStops: a tarball that does not match the published

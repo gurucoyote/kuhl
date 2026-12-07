@@ -79,7 +79,7 @@ function inspect(value, options) {
     if (t === 'symbol') return String(v);
     if (t === 'function') return v.name ? '[Function: ' + v.name + ']' : '[Function (anonymous)]';
     if (seen.indexOf(v) >= 0) return '[Circular]';
-    if (level > depth && depth >= 0 && !Array.isArray(v)) return Array.isArray(v) ? '[Array]' : '[Object]';
+    if (level > depth && depth >= 0 && !Array.isArray(v)) return '[Object]';
     seen.push(v);
     var result;
     if (Buffer.isBuffer(v)) {
@@ -146,7 +146,6 @@ function promisify(fn) {
       fn.apply(self, args);
     });
   };
-  if (fn[promisify.custom]) wrapped[promisify.custom] = fn[promisify.custom];
   return wrapped;
 }
 promisify.custom = Symbol.for('nodejs.util.promisify.custom');

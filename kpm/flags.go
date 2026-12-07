@@ -14,6 +14,7 @@ type flags struct {
 	errw *os.File
 	out  *os.File
 	help bool // --help was given; the caller answers with exit code 0
+	bad  bool // an option was not understood; the caller answers with exit code 2
 }
 
 func newFlags(cmd string, errw, out *os.File) *flags { return &flags{cmd: cmd, errw: errw, out: out} }
@@ -51,7 +52,10 @@ func (f *flags) parse(o *Options, args []string) []string {
 		case strings.HasPrefix(a, "--store="):
 			o.Store = strings.TrimPrefix(a, "--store=")
 		case strings.HasPrefix(a, "-"):
+			// An option that is not understood is an error, not a warning: the
+			// run would otherwise do something other than what was asked.
 			fmt.Fprintf(f.errw, "kpm: unknown option %q for %s\n", a, f.cmd)
+			f.bad = true
 		default:
 			rest = append(rest, a)
 		}
@@ -74,6 +78,7 @@ type buildFlags struct {
 
 func (f *flags) parseBuild(o *Options, args []string) buildFlags {
 	b := buildFlags{Src: "."}
+	var rest []string
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case a == "--src":
@@ -95,8 +100,13 @@ func (f *flags) parseBuild(o *Options, args []string) buildFlags {
 		case strings.HasPrefix(a, "--out="):
 			b.Out = strings.TrimPrefix(a, "--out=")
 		default:
-			f.parse(o, []string{a})
+			// Collect the rest and parse it in one piece: parse() reads the
+			// value after --dir, which a one-element call could never see.
+			rest = append(rest, a)
 		}
+	}
+	if len(rest) > 0 {
+		f.parse(o, rest)
 	}
 	return b
 }

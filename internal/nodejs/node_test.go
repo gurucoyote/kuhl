@@ -134,8 +134,6 @@ func TestArgv(t *testing.T) {
 
 func TestFSRoundTrip(t *testing.T) {
 	r := run(t, testdata, "fs_roundtrip.js")
-	want := "hällo|zweite\ntrue false 12\n.a.txt\nfalse\n12" // size 12: 7 + 7 bytes, umlaut is 2 bytes
-	_ = want
 	if r.code != 0 {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}

@@ -146,14 +146,24 @@ func (cr *clientRequest) applyURL(raw string) {
 	}
 }
 
+// definedValue reads an option and treats null like an absent one: Node
+// ignores { port: null }, while o.Get would hand back the string "null".
+func definedValue(o *goja.Object, key string) goja.Value {
+	v := o.Get(key)
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	return v
+}
+
 func (cr *clientRequest) applyOptions(o *goja.Object) {
 	rt := cr.rt
-	if v := o.Get("protocol"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "protocol"); v != nil {
 		cr.opts.scheme = strings.TrimSuffix(v.String(), ":")
 	}
-	if v := o.Get("hostname"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "hostname"); v != nil {
 		cr.opts.host = v.String()
-	} else if v := o.Get("host"); v != nil && !goja.IsUndefined(v) {
+	} else if v := definedValue(o, "host"); v != nil {
 		h := v.String()
 		if strings.Contains(h, ":") && !strings.HasPrefix(h, "[") {
 			if host, port, err := net.SplitHostPort(h); err == nil {
@@ -165,25 +175,25 @@ func (cr *clientRequest) applyOptions(o *goja.Object) {
 			cr.opts.host = h
 		}
 	}
-	if v := o.Get("port"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "port"); v != nil {
 		cr.opts.port = v.String()
 	}
-	if v := o.Get("path"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "path"); v != nil {
 		cr.opts.path = v.String()
 	}
-	if v := o.Get("method"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "method"); v != nil {
 		cr.opts.method = strings.ToUpper(v.String())
 	}
-	if v := o.Get("auth"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "auth"); v != nil {
 		cr.opts.auth = v.String()
 	}
-	if v := o.Get("timeout"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "timeout"); v != nil {
 		cr.opts.timeout = time.Duration(v.ToInteger()) * time.Millisecond
 	}
-	if v := o.Get("rejectUnauthorized"); v != nil && !goja.IsUndefined(v) {
+	if v := definedValue(o, "rejectUnauthorized"); v != nil {
 		cr.opts.insecure = !v.ToBoolean()
 	}
-	if hv := o.Get("headers"); hv != nil && !goja.IsUndefined(hv) {
+	if hv := definedValue(o, "headers"); hv != nil {
 		if ho := argObject(rt, hv); ho != nil {
 			for _, k := range ho.Keys() {
 				cr.setHeader(k, ho.Get(k).String())
@@ -328,9 +338,11 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 	if cr.bytes > 0 && req.Header.Get("Content-Length") == "" {
 		req.ContentLength = cr.bytes
 	}
-	transport := &http.Transport{
-		Proxy:           nil,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: cr.opts.insecure},
+	transport := transportFor(cr.rt, cr.opts.insecure)
+	if cr.opts.insecure {
+		// A private transport per request: its TLS setting must not leak into
+		// the shared one, so its idle connection is closed with the request.
+		defer transport.CloseIdleConnections()
 	}
 	client := &http.Client{Transport: transport}
 	// Node does not follow redirects on request(); neither do we.
@@ -365,6 +377,29 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 	bodyBytes := append([]byte(nil), buf.Bytes()...)
 	return newResponse(cr.rt, status, statusText, headerValues, raw, bodyBytes), nil
 }
+
+// transportFor returns the request transport of one runtime. A fresh
+// http.Transport per request was never closed, and each one kept its idle
+// connection and its goroutine alive for the whole process.
+func transportFor(rt *goja.Runtime, insecure bool) *http.Transport {
+	if !insecure {
+		if v := rt.Get(httpTransportKey); v != nil {
+			if t, ok := v.Export().(*http.Transport); ok {
+				return t
+			}
+		}
+	}
+	t := &http.Transport{
+		Proxy:           nil,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure},
+	}
+	if !insecure {
+		_ = rt.Set(httpTransportKey, rt.ToValue(t))
+	}
+	return t
+}
+
+const httpTransportKey = "__kuhlHttpTransport"
 
 func splitAuth(auth string) (string, string) {
 	if before, after, ok := strings.Cut(auth, ":"); ok {
@@ -452,7 +487,9 @@ func (r *clientResponse) serveLate(name string, fn goja.Callable) {
 	switch name {
 	case "data":
 		if len(r.body) > 0 {
-			_, _ = fn(goja.Undefined(), r.chunk())
+			if _, err := fn(goja.Undefined(), r.chunk()); err != nil {
+				panic(err)
+			}
 		}
 	case "end":
 		if _, err := fn(goja.Undefined()); err != nil {

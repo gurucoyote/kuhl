@@ -85,6 +85,9 @@ func Main(args []string, stdout, stderr *os.File) int {
 	case "install", "i":
 		fs := newFlags("install", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.bad {
+			return 2
+		}
 		if fs.help {
 			return 0
 		}
@@ -95,6 +98,9 @@ func Main(args []string, stdout, stderr *os.File) int {
 	case "ci":
 		fs := newFlags("ci", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.bad {
+			return 2
+		}
 		if fs.help {
 			return 0
 		}
@@ -105,6 +111,9 @@ func Main(args []string, stdout, stderr *os.File) int {
 	case "add":
 		fs := newFlags("add", stderr, stdout)
 		specs := fs.parseAdd(opts, rest)
+		if fs.bad {
+			return 2
+		}
 		if fs.help {
 			return 0
 		}
@@ -119,6 +128,9 @@ func Main(args []string, stdout, stderr *os.File) int {
 	case "verify":
 		fs := newFlags("verify", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.bad {
+			return 2
+		}
 		if fs.help {
 			return 0
 		}
@@ -129,6 +141,9 @@ func Main(args []string, stdout, stderr *os.File) int {
 	case "list", "ls":
 		fs := newFlags("list", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.bad {
+			return 2
+		}
 		if fs.help {
 			return 0
 		}
@@ -139,6 +154,9 @@ func Main(args []string, stdout, stderr *os.File) int {
 	case "build":
 		fs := newFlags("build", stderr, stdout)
 		b := fs.parseBuild(opts, rest)
+		if fs.bad {
+			return 2
+		}
 		if fs.help {
 			return 0
 		}

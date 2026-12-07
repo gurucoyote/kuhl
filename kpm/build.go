@@ -228,11 +228,10 @@ func convertPackage(dir string) (bool, error) {
 			src = filepath.Join(dir, t)
 		}
 	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
+	// Only the presence matters here; transformFile reads the file itself.
+	if _, err := os.Stat(src); err != nil {
 		return false, fmt.Errorf("no entry file: %w", err)
 	}
-	_ = raw
 	rel := filepath.Join(".kpm-cjs", strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))+".cjs")
 	out := filepath.Join(dir, rel)
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {

@@ -44,7 +44,12 @@ func installLock(o *Options, lock *Lock, stdout, stderr *os.File) int {
 		if err != nil {
 			return fail(stderr, fmt.Errorf("%s: %w", name, err))
 		}
-		if !store.Has(hexSum) {
+		if store.Has(hexSum) {
+			// Already unpacked in the store: nothing to fetch, nothing to
+			// unpack. Leaving this out made a second install report
+			// "0 from the store" for every package.
+			cached++
+		} else {
 			data, err := store.LoadTarball(hexSum)
 			if err != nil {
 				data, err = client.FetchTarball(pkg.Resolved, o.AllowHost)
@@ -110,7 +115,9 @@ func runAdd(o *Options, specs []string, stdout, stderr *os.File) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	resolved.WriteLock(o.Dir)
+	if err := resolved.WriteLock(o.Dir); err != nil {
+		return fail(stderr, err)
+	}
 	fmt.Fprintf(stdout, "kpm: %s has %d packages\n", LockName, len(resolved.Packages))
 	return installLock(o, resolved, stdout, stderr)
 }
