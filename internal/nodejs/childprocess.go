@@ -38,14 +38,29 @@ func init() {
 			if err != nil {
 				panic(rt.NewGoError(err))
 			}
-			return child
+			return child.obj
 		})
 		_ = exports.Set("execFile", func(call goja.FunctionCall) goja.Value {
 			child, err := spawnChild(rt, call)
 			if err != nil {
 				panic(rt.NewGoError(err))
 			}
-			return child
+			// execFile may carry a callback: collecting the output and calling it
+			// is what separates execFile from spawn. A callback that is ignored
+			// would leave a script waiting for an answer that never comes.
+			if cb := trailingCallback(call); cb != nil {
+				child.onDone(func(rt *goja.Runtime, code int) {
+					args := []goja.Value{goja.Null(), rt.ToValue(child.collectedStdout.String()), rt.ToValue(child.collectedStderr.String())}
+					if code != 0 {
+						errObj := rt.NewObject()
+						_ = errObj.Set("message", fmt.Sprintf("Command failed: exit code %d", code))
+						_ = errObj.Set("code", code)
+						args[0] = errObj
+					}
+					_, _ = cb(goja.Undefined(), args...)
+				})
+			}
+			return child.obj
 		})
 		_ = exports.Set("spawnSync", func(call goja.FunctionCall) goja.Value {
 			out, err := spawnChildSync(rt, call, false)
@@ -178,6 +193,8 @@ type childStream struct {
 	paused bool
 	done   bool
 	buf    [][]byte
+	// collect, when set, also keeps a copy of everything for execFile's callback.
+	collect *bytes.Buffer
 }
 
 // attach puts the JS surface of a stream on an object.
@@ -289,6 +306,9 @@ func (st *childStream) readLoop(r io.Reader) {
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
+			if st.collect != nil {
+				st.collect.Write(chunk)
+			}
 			st.deliverData(chunk)
 		}
 		if err != nil {
@@ -354,6 +374,31 @@ type childProcess struct {
 	done     chan struct{}
 	exitCode int
 	signal   string
+
+	// collectedStdout/Stderr are filled when someone wants the output as a
+	// string (execFile with a callback), not when it is merely streamed.
+	collectedStdout bytes.Buffer
+	collectedStderr bytes.Buffer
+	collect         bool
+	doneFns         []func(*goja.Runtime, int)
+	// obj is the JS side, needed by a caller that wants to return it after the
+	// callbacks were wired.
+	obj *goja.Object
+}
+
+// trailingCallback finds a callback argument at the end of a call.
+func trailingCallback(call goja.FunctionCall) goja.Callable {
+	for i := len(call.Arguments) - 1; i >= 0; i-- {
+		if fn, ok := goja.AssertFunction(call.Arguments[i]); ok {
+			return fn
+		}
+	}
+	return nil
+}
+
+// onDone registers a function to call when the child ended.
+func (c *childProcess) onDone(fn func(*goja.Runtime, int)) {
+	c.doneFns = append(c.doneFns, fn)
 }
 
 // stdioMode reads the stdio option of one descriptor: "pipe", "ignore",
@@ -402,7 +447,7 @@ func envList(rt *goja.Runtime, v goja.Value) []string {
 }
 
 // spawnChild starts a program and returns the JS child object.
-func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*goja.Object, error) {
+func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error) {
 	command := call.Argument(0).String()
 	args := stringList(call.Argument(1))
 	opts := argObject(rt, call.Argument(2))
@@ -480,6 +525,10 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*goja.Object, error) 
 			return nil, err
 		}
 		child.stdout = &childStream{name: "stdout", readable: true, host: state.host, events: &childEvents{}}
+		if trailingCallback(call) != nil {
+			child.collect = true
+			child.stdout.collect = &child.collectedStdout
+		}
 		go child.stdout.readLoop(r)
 	}
 	if mode(2) == "pipe" {
@@ -488,6 +537,9 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*goja.Object, error) 
 			return nil, err
 		}
 		child.stderr = &childStream{name: "stderr", readable: true, host: state.host, events: &childEvents{}}
+		if child.collect {
+			child.stderr.collect = &child.collectedStderr
+		}
 		go child.stderr.readLoop(r)
 	}
 
@@ -534,6 +586,7 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*goja.Object, error) 
 	if state.host != nil {
 		state.host.OnClose(func() { child.killNow() })
 	}
+	child.object(rt, state.host)
 
 	go func() {
 		err := cmd.Wait()
@@ -558,10 +611,13 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*goja.Object, error) 
 		state.host.Go(func(rt *goja.Runtime) {
 			emitEvent(rt, child.events, "exit", code, nilIfEmpty(sig))
 			emitEvent(rt, child.events, "close", code, nilIfEmpty(sig))
+			for _, fn := range child.doneFns {
+				fn(rt, code)
+			}
 		})
 	}()
 
-	return child.object(rt, state.host), nil
+	return child, nil
 }
 
 func nilIfEmpty(s string) any {
@@ -656,6 +712,7 @@ func (c *childProcess) object(rt *goja.Runtime, host *liveHost) *goja.Object {
 		}
 	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 	_ = count
+	c.obj = obj
 	return obj
 }
 
@@ -714,3 +771,7 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	_ = out.Set("elapsed", time.Since(start).Milliseconds())
 	return out, nil
 }
+
+// traceHost is the host a child uses for its events; nil is allowed and makes
+// emit a no-op, which keeps a child that was started outside a run honest.
+func traceHost(h *liveHost) *liveHost { return h }

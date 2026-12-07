@@ -290,3 +290,33 @@ p.on("close", function () {});
 	}
 	t.Fatalf("child %d is still alive after the session closed", pid)
 }
+
+// TestChildExecFileCallback: execFile with a callback hands back the output, and
+// a failing command comes back as an error instead of silence. A callback that
+// is accepted and never called would leave a script waiting.
+func TestChildExecFileCallback(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+cp.execFile(`+"`"+py+"`"+`, ["-c", "print('ef')"], function (err, stdout, stderr) {
+  report("okErr", String(err), "okStdout", String(stdout).trim());
+});
+cp.execFile(`+"`"+py+"`"+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit(2)"], function (err, stdout, stderr) {
+  setTimeout(function () {
+    report("failErr", String(err && err.code), "failStderr", String(stderr).trim());
+  }, 50);
+});
+`)
+	if res.get("okErr") != "null" {
+		t.Fatalf("successful execFile reported err=%q", res.get("okErr"))
+	}
+	if res.get("okStdout") != "ef" {
+		t.Fatalf("stdout %q, want ef", res.get("okStdout"))
+	}
+	if res.get("failErr") != "2" {
+		t.Fatalf("failing execFile reported code %q, want 2", res.get("failErr"))
+	}
+	if res.get("failStderr") != "boom" {
+		t.Fatalf("stderr %q, want boom", res.get("failStderr"))
+	}
+}
