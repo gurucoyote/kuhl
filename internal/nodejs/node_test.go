@@ -297,6 +297,11 @@ func TestTTYDoesNotCloseStdout(t *testing.T) {
 	}
 }
 
+// TestAsyncOrder holds the order a library actually sees: a nextTick callback, a
+// promise and a timer in the order they were registered (node prints
+// "order:tick,promise,timeout" for this script too). It does not prove that
+// nextTick has its own queue ahead of all promises - process.nextTick is built
+// on Promise.resolve().then here, which is documented as an approximation.
 func TestAsyncOrder(t *testing.T) {
 	r := run(t, testdata, "async.js")
 	if r.code != 0 {
@@ -304,7 +309,7 @@ func TestAsyncOrder(t *testing.T) {
 	}
 	got := strings.Split(strings.TrimSpace(r.stdout), "\n")
 	if got[0] != "order:tick,promise,timeout" {
-		t.Fatalf("nextTick before promise before timer: %q", got[0])
+		t.Fatalf("callback order %q, want registration order tick,promise,timeout", got[0])
 	}
 	if got[1] != "read:daten" {
 		t.Fatalf("fs.promises.readFile must settle after the timer, like node: %q", got[1])

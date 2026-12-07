@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha512"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -615,3 +616,44 @@ func TestBuildESMCompatAddsRequire(t *testing.T) {
 			after, contents(t, out))
 	}
 }
+
+// TestResolveGraphRefusesConflict: two roots that cannot share one version of a
+// transitive package must fail with the versions and their origins, never with
+// a silent pick.
+func TestResolveGraphRefusesConflict(t *testing.T) {
+	sum := integrityOf([]byte("x"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/foo":
+			io.WriteString(w, `{"name":"foo","dist-tags":{"latest":"2.0.0"},"versions":{`+
+				`"1.0.0":{"name":"foo","version":"1.0.0","dist":{"tarball":"`+srvURL(r)+`/foo/-/foo-1.0.0.tgz","integrity":"`+sum+`"}},`+
+				`"2.0.0":{"name":"foo","version":"2.0.0","dist":{"tarball":"`+srvURL(r)+`/foo/-/foo-2.0.0.tgz","integrity":"`+sum+`"}}}}`)
+		case "/bar":
+			io.WriteString(w, `{"name":"bar","dist-tags":{"latest":"1.0.0"},"versions":{`+
+				`"1.0.0":{"name":"bar","version":"1.0.0","dependencies":{"foo":"^2.0.0"},`+
+				`"dist":{"tarball":"`+srvURL(r)+`/bar/-/bar-1.0.0.tgz","integrity":"`+sum+`"}}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	_, err := resolveGraph(c, map[string]string{"foo": "^1.0.0", "bar": "^1.0.0"})
+	if err == nil {
+		t.Fatal("two incompatible ranges resolved to one version")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "no single version of \"foo\"") {
+		t.Fatalf("error %q does not name the conflict", msg)
+	}
+	for _, want := range []string{"^1.0.0 (package.json)", "^2.0.0 (bar@1.0.0)"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q does not say who asked for %s", msg, want)
+		}
+	}
+}
+
+// srvURL is the scheme and host of a request, so a fixture can name itself.
+func srvURL(r *http.Request) string { return "http://" + r.Host }

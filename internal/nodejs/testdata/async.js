@@ -1,6 +1,11 @@
 const fs = require("fs");
 const path = require("path");
 
+// What this shows: callbacks registered in this order run in this order, and
+// both run before a timer. It does not prove that nextTick has its own queue:
+// nextTick is built on Promise.resolve().then here (see process.go), so the
+// order is registration order. Node's stronger promise (every nextTick before
+// any promise) is not claimed by this script.
 const seen = [];
 
 process.nextTick(function () { seen.push("tick"); });
