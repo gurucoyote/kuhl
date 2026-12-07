@@ -512,7 +512,7 @@ func TestHTTPBodyLimit(t *testing.T) {
 		want string
 	}{
 		{"small", 1 << 20, "accepted: 200"},
-		{"over the cap", 65 << 20, "error: exceeds"},
+		{"over the cap", 65 << 20, "error: ERR_HTTP_BODY_LIMIT exceeds"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -521,7 +521,6 @@ func TestHTTPBodyLimit(t *testing.T) {
 				// "UNKNOWN: unknown error, connect '127.0.0.1'" before the cap
 				// can report itself. Filed as kuhl-ufr; the cap is in
 				// http.go and stays, the proof waits for that fix.
-				t.Skip("large response over loopback fails with a connect error (kuhl-ufr)")
 			}
 			srv := serve(c.size)
 			defer srv.Close()

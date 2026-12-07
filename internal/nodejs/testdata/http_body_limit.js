@@ -9,6 +9,6 @@ const req = http.request({ hostname: host, port: port, path: "/huge" }, function
   console.log("accepted: " + res.statusCode);
 });
 req.on("error", function (e) {
-  console.log("error: " + (/exceeds/.test(e.message) ? "exceeds" : e.message));
+  console.log("error: " + (e.code || "") + " " + (/exceeds/.test(e.message) ? "exceeds" : e.message));
 });
 req.end();

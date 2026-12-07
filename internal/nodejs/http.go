@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -363,7 +364,7 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 		return nil, err
 	}
 	if n > int64(maxBodyBytes) {
-		return nil, fmt.Errorf("response body exceeds %d bytes", maxBodyBytes)
+		return nil, &bodyLimitError{max: maxBodyBytes}
 	}
 	status, statusText := resp.StatusCode, strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode))
 	statusText = strings.TrimSpace(statusText)
@@ -533,9 +534,26 @@ func (cr *clientRequest) emit(name string, args ...goja.Value) {
 	cr.listen[name] = nil
 }
 
+// bodyLimitError is ours, not the network's: the body was too large. Sending it
+// through nodeErr turned it into "UNKNOWN: unknown error, connect" and hid why.
+type bodyLimitError struct{ max int }
+
+func (e *bodyLimitError) Error() string {
+	return fmt.Sprintf("response body exceeds %d bytes", e.max)
+}
+
 // emitError reports a transport failure the way Node does: as an 'error' event
 // when someone listens, as a thrown error otherwise.
 func (cr *clientRequest) emitError(err error) {
+	var limit *bodyLimitError
+	if errors.As(err, &limit) {
+		obj := newJSError(cr.rt, err.Error(), map[string]any{"code": "ERR_HTTP_BODY_LIMIT"})
+		if len(cr.listen["error"]) == 0 {
+			panic(obj)
+		}
+		cr.emit("error", cr.rt.ToValue(obj))
+		return
+	}
 	if len(cr.listen["error"]) == 0 {
 		throw(cr.rt, err, "connect", cr.opts.host)
 	}
