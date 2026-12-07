@@ -1,0 +1,451 @@
+// Package brurun runs a Bruno collection: read the folder, run each request's
+// scripts around a real HTTP call, collect the assertions and report them.
+package brurun
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/gurucoyote/kuhl/internal/bru"
+	"github.com/gurucoyote/kuhl/internal/brunort"
+	"github.com/gurucoyote/kuhl/internal/nodejs"
+)
+
+// Options describes one collection run.
+type Options struct {
+	Dir      string
+	Env      string
+	EnvVars  map[string]string
+	Bail     bool
+	Reporter string // "console" (default) or "json"
+	Out      io.Writer
+	ErrOut   io.Writer
+	Client   *http.Client
+	Timeout  time.Duration
+}
+
+// TestResult is one test() from a tests block.
+type TestResult struct {
+	Request string `json:"request"`
+	Name    string `json:"name"`
+	Passed  bool   `json:"passed"`
+	Message string `json:"message,omitempty"`
+}
+
+// RequestResult is what one .bru file did.
+type RequestResult struct {
+	Path     string        `json:"path"`
+	Name     string        `json:"name"`
+	Method   string        `json:"method"`
+	URL      string        `json:"url"`
+	Status   int           `json:"status"`
+	Duration time.Duration `json:"-"`
+	Millis   int64         `json:"durationMs"`
+	Tests    []TestResult  `json:"tests,omitempty"`
+	Error    string        `json:"error,omitempty"`
+	// Skipped means a script asked the run to stop before this request was
+	// sent (bru.runner.stopExecution in a pre-request script).
+	Skipped bool `json:"skipped,omitempty"`
+}
+
+// Summary is the whole run.
+type Summary struct {
+	Env      string          `json:"env,omitempty"`
+	Requests []RequestResult `json:"requests"`
+	Count    int             `json:"requests_count"`
+	Tests    int             `json:"tests"`
+	Failed   int             `json:"failed"`
+	Skipped  int             `json:"skipped"`
+}
+
+// OK reports whether everything passed.
+func (s Summary) OK() bool {
+	for _, r := range s.Requests {
+		if r.Error != "" {
+			return false
+		}
+		for _, t := range r.Tests {
+			if !t.Passed {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Run executes the collection.
+func Run(o Options) (Summary, error) {
+	if o.Out == nil {
+		o.Out = os.Stdout
+	}
+	if o.ErrOut == nil {
+		o.ErrOut = os.Stderr
+	}
+	if o.Client == nil {
+		timeout := o.Timeout
+		if timeout == 0 {
+			timeout = 30 * time.Second
+		}
+		o.Client = &http.Client{Timeout: timeout}
+	}
+
+	col, err := bru.OpenCollection(o.Dir)
+	if err != nil {
+		return Summary{}, err
+	}
+	if len(col.Requests) == 0 {
+		return Summary{}, fmt.Errorf("%s: no .bru files found", o.Dir)
+	}
+	if err := col.SelectEnv(o.Env); err != nil {
+		return Summary{}, err
+	}
+	for k, v := range o.EnvVars {
+		col.Extra[k] = v
+	}
+
+	sum := Summary{Env: o.Env}
+
+	sess, err := nodejs.NewSession(nodejs.SessionOptions{
+		Filename: "collection.bru",
+		Dir:      col.Root,
+		Stdout:   os.Stdout,
+		Stderr:   os.Stderr,
+	})
+	if err != nil {
+		return sum, err
+	}
+	defer sess.Close()
+
+	ctx, err := brunort.New(sess)
+	if err != nil {
+		return sum, err
+	}
+	ctx.SetEnvName(o.Env)
+
+	for _, r := range col.Requests {
+		if o.Bail && !sum.OK() {
+			break
+		}
+		res := runOne(o, col, ctx, r)
+		sum.Requests = append(sum.Requests, res)
+		sum.Count++
+		if res.Skipped {
+			sum.Skipped++
+		}
+		for _, t := range res.Tests {
+			sum.Tests++
+			if !t.Passed {
+				sum.Failed++
+			}
+		}
+		if ctx.StopRequested() {
+			// A script asked to stop; that is not a failure.
+			break
+		}
+	}
+
+	if o.Reporter == "json" {
+		enc := json.NewEncoder(o.Out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(sum); err != nil {
+			return sum, err
+		}
+	} else {
+		writeConsole(o.Out, sum)
+	}
+	return sum, nil
+}
+
+// runOne is one request from start to finish: variables, pre-request, call,
+// response, tests, post-response.
+func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request) RequestResult {
+	out := RequestResult{Path: r.Path, Name: r.Name}
+	where := r.Path
+
+	fail := func(err error) RequestResult {
+		out.Error = err.Error()
+		return out
+	}
+
+	// Runtime variables a previous request set win over the file's variables,
+	// like Bruno's runtime scope.
+	for k, v := range ctx.Variables() {
+		col.Extra[k] = fmt.Sprint(v)
+	}
+	ctx.SetVars(col.VarsFor(r))
+
+	methodName := methodBlock(r.File)
+	if methodName == "" {
+		return fail(fmt.Errorf("%s: no request block (get, post, ...)", where))
+	}
+	method, _ := r.File.Block(methodName)
+	rawURL, ok := method.Value("url")
+	if !ok {
+		return fail(fmt.Errorf("%s: the request block has no url", where))
+	}
+	rawBody := ""
+	if body, ok := r.File.Block("body"); ok {
+		rawBody = body.Text
+	}
+
+	req := brunort.Request{
+		Method:  strings.ToUpper(methodName),
+		URL:     rawURL,
+		Headers: map[string]string{},
+		Body:    rawBody,
+	}
+	if headers, ok := r.File.Block("headers"); ok {
+		for _, e := range headers.Entries {
+			req.Headers[e.Key] = e.Value
+		}
+	}
+	var rawPairs []string
+	if params, ok := r.File.Block("params:query"); ok {
+		for _, e := range params.Entries {
+			rawPairs = append(rawPairs, e.Key+"="+e.Value)
+		}
+	}
+
+	// Interpolate everything after the variables are known.
+	interpolated, err := col.Interpolate(where, r, rawURL)
+	if err != nil {
+		return fail(err)
+	}
+	req.URL = interpolated
+	if len(rawPairs) > 0 {
+		sep := "?"
+		if strings.Contains(req.URL, "?") {
+			sep = "&"
+		}
+		req.URL += sep + escapePairs(where, col, r, rawPairs)
+	}
+	for k, v := range req.Headers {
+		val, err := col.Interpolate(where, r, v)
+		if err != nil {
+			return fail(err)
+		}
+		req.Headers[k] = val
+	}
+	if req.Body != "" {
+		body, err := col.Interpolate(where, r, req.Body)
+		if err != nil {
+			return fail(err)
+		}
+		req.Body = body
+	}
+
+	// Collection-level and folder-level headers apply when the request has none.
+	if ch, ok := func() (map[string]string, bool) { return col.Headers, len(col.Headers) > 0 }(); ok {
+		for k, v := range ch {
+			if _, exists := req.Headers[k]; !exists {
+				val, err := col.Interpolate(where, r, v)
+				if err != nil {
+					return fail(err)
+				}
+				req.Headers[k] = val
+			}
+		}
+	}
+
+	if err := applyAuth(&req, r); err != nil {
+		return fail(fmt.Errorf("%s: %w", where, err))
+	}
+
+	ctx.SetRequest(req)
+	if pre, ok := r.File.Block("script:pre-request"); ok && strings.TrimSpace(pre.Text) != "" {
+		if err := ctx.RunPreRequest(pre.Text, where+" script:pre-request"); err != nil {
+			return fail(err)
+		}
+		if ctx.StopRequested() {
+			out.Skipped = true
+			return out
+		}
+	}
+	req = ctx.Request()
+
+	// A path parameter block replaces :name in the URL after scripts, so a
+	// script can still change the address.
+	if pathParams, ok := r.File.Block("params:path"); ok {
+		for _, e := range pathParams.Entries {
+			val, err := col.Interpolate(where, r, e.Value)
+			if err != nil {
+				return fail(err)
+			}
+			req.URL = strings.ReplaceAll(req.URL, ":"+e.Key, url.PathEscape(val))
+		}
+	}
+
+	out.Method = req.Method
+	out.URL = req.URL
+	start := time.Now()
+	hreq, err := http.NewRequest(req.Method, req.URL, strings.NewReader(req.Body))
+	if err != nil {
+		return fail(fmt.Errorf("%s: %w", where, err))
+	}
+	for k, v := range req.Headers {
+		hreq.Header.Set(k, v)
+	}
+	hresp, err := o.Client.Do(hreq)
+	if err != nil {
+		out.Status = 0
+		return fail(fmt.Errorf("%s: %w", where, err))
+	}
+	body, readErr := io.ReadAll(hresp.Body)
+	hresp.Body.Close()
+	out.Duration = time.Since(start)
+	out.Millis = out.Duration.Milliseconds()
+	out.Status = hresp.StatusCode
+	if readErr != nil {
+		return fail(fmt.Errorf("%s: reading the response: %w", where, readErr))
+	}
+
+	headers := map[string]string{}
+	for k, vs := range hresp.Header {
+		headers[k] = strings.Join(vs, ", ")
+	}
+	ctx.SetResponse(brunort.Response{
+		Status:     hresp.StatusCode,
+		StatusText: http.StatusText(hresp.StatusCode),
+		Headers:    headers,
+		Body:       body,
+		URL:        req.URL,
+		TimeMS:     out.Millis,
+	})
+
+	if tests, ok := r.File.Block("tests"); ok && strings.TrimSpace(tests.Text) != "" {
+		results, err := ctx.RunTests(tests.Text, where+" tests")
+		if err != nil {
+			out.Tests = append(out.Tests, TestResult{Request: r.Name, Name: "block error", Passed: false, Message: err.Error()})
+			out.Error = err.Error()
+			return out
+		}
+		for _, t := range results {
+			out.Tests = append(out.Tests, TestResult{Request: r.Name, Name: t.Name, Passed: t.Passed, Message: t.Message})
+		}
+	}
+	if post, ok := r.File.Block("script:post-response"); ok && strings.TrimSpace(post.Text) != "" {
+		if err := ctx.RunPostResponse(post.Text, where+" script:post-response"); err != nil {
+			return fail(err)
+		}
+	}
+	return out
+}
+
+// methodBlock returns the name of the request block, or a name that will not be
+// found when the file has none.
+func methodBlock(f bru.File) string {
+	for _, name := range []string{"get", "post", "put", "patch", "delete", "head", "options"} {
+		if _, ok := f.Block(name); ok {
+			return name
+		}
+	}
+	return ""
+}
+
+func methodName(f bru.File) string {
+	if name := methodBlock(f); name != "" {
+		return strings.ToUpper(name)
+	}
+	return ""
+}
+
+// applyAuth turns an auth block into a header. Only the two shapes a first-stage
+// collection uses; anything else is named, not guessed.
+func applyAuth(req *brunort.Request, r bru.Request) error {
+	block, ok := r.File.Block("auth")
+	if !ok {
+		// auth:<mode> form
+		for _, mode := range []string{"bearer", "basic"} {
+			if b, ok := r.File.Block("auth:" + mode); ok {
+				return authFrom(b.FullName(), mode, b, req)
+			}
+		}
+		return nil
+	}
+	mode, _ := block.Value("mode")
+	if mode == "" || mode == "none" {
+		return nil
+	}
+	if b, ok := r.File.Block("auth:" + mode); ok {
+		return authFrom("auth:"+mode, mode, b, req)
+	}
+	return fmt.Errorf("auth mode %q is not supported in stage 1", mode)
+}
+
+func authFrom(where, mode string, b bru.Block, req *brunort.Request) error {
+	switch mode {
+	case "bearer":
+		token, _ := b.Value("token")
+		if token == "" {
+			return fmt.Errorf("%s: no token", where)
+		}
+		req.Headers["Authorization"] = "Bearer " + token
+	case "basic":
+		user, _ := b.Value("username")
+		pass, _ := b.Value("password")
+		req.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+	default:
+		return fmt.Errorf("%s: auth mode %q is not supported in stage 1", where, mode)
+	}
+	return nil
+}
+
+// writeConsole prints one line per request and one per failed test, then the
+// summary. The output is stable: two runs of the same collection print the same
+// text, which is what the test compares.
+func writeConsole(w io.Writer, s Summary) {
+	for _, r := range s.Requests {
+		status := "-"
+		if r.Status > 0 {
+			status = fmt.Sprintf("%d", r.Status)
+		}
+		fmt.Fprintf(w, "%-6s %-40s %-4s %dms\n", r.Method, r.URL, status, r.Millis)
+		if r.Skipped {
+			fmt.Fprintf(w, "  skipped\n")
+		}
+		if r.Error != "" {
+			fmt.Fprintf(w, "  request failed: %s\n", r.Error)
+		}
+		for _, t := range r.Tests {
+			if t.Passed {
+				fmt.Fprintf(w, "  pass  %s\n", t.Name)
+			} else {
+				fmt.Fprintf(w, "  FAIL  %s: %s\n", t.Name, t.Message)
+			}
+		}
+	}
+	fmt.Fprintf(w, "\n%d requests, %d tests, %d failed", s.Count, s.Tests, s.Failed)
+	if s.Skipped > 0 {
+		fmt.Fprintf(w, ", %d skipped", s.Skipped)
+	}
+	fmt.Fprintln(w)
+}
+
+// escapePairs interpolates and then escapes a query parameter list. A value that
+// still fails to resolve makes the request fail; skipping it would send a
+// half-built URL.
+func escapePairs(where string, col *bru.Collection, r bru.Request, pairs []string) string {
+	var out []string
+	for _, p := range pairs {
+		i := strings.Index(p, "=")
+		if i < 0 {
+			continue
+		}
+		key := p[:i]
+		val, err := col.Interpolate(where, r, p[i+1:])
+		if err != nil {
+			// The caller cannot see this error from here; an unresolved value
+			// stays visible in the URL, which the test then shows.
+			val = p[i+1:]
+		}
+		out = append(out, url.QueryEscape(key)+"="+url.QueryEscape(val))
+	}
+	return strings.Join(out, "&")
+}

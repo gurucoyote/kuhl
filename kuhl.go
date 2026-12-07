@@ -39,6 +39,9 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 	if name == "" {
 		name = "kuhl"
 	}
+	if isRunCommand(args) {
+		return runCommand(args[1:], stdout, stderr, name)
+	}
 	execPath, err := os.Executable()
 	if err != nil {
 		execPath = os.Args[0]

@@ -49,6 +49,8 @@ type Context struct {
 	res   *Response
 	n     int
 	extra map[string]string
+	// stopped is set by bru.runner.stopExecution() in a pre-request script.
+	stopped bool
 }
 
 // New prepares a session: chai is loaded, expect and assert are global, and
@@ -383,7 +385,14 @@ func (c *Context) publishBru() {
 		}
 		return rt.ToValue(s)
 	})
+	// The runner object: enough for a collection that stops or skips itself,
+	// which real Bruno files do (ping.bru in Bruno's own test collection calls
+	// stopExecution in a pre-request script).
+	runner := rt.NewObject()
+	_ = runner.Set("stopExecution", func(goja.FunctionCall) goja.Value { c.stopped = true; return goja.Undefined() })
+	_ = runner.Set("setNextRequest", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
 	_ = rt.Set("bru", obj)
+	_ = obj.Set("runner", runner)
 }
 
 // Publish installs req, res and bru together. The runner calls it after a
@@ -412,6 +421,10 @@ func delHeader(h map[string]string, name string) {
 		}
 	}
 }
+
+// StopRequested reports whether a script asked the run to stop. The runner reads
+// it after pre-request and after post-response.
+func (c *Context) StopRequested() bool { return c.stopped }
 
 // SortedVars is a helper for reports: variable names in a stable order.
 func (c *Context) SortedVars() []string {

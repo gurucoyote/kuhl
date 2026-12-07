@@ -139,10 +139,29 @@ JWT-Signatur.
 
 ## API-Testen in der Art von Bruno
 
-`examples/api-runner.js` liest eine Spezifikation und fährt je Anfrage die
-Stadien, die ein API-Test braucht: preRequest, Anfrage, tests, postResponse.
-Der Runner ist nicht Bruno und liest keine .bru-Dateien; die Stadien und der
-Nutzen sind dieselben.
+`kuhl run` führt eine Bruno-Sammlung direkt aus: die Ordnerstruktur mit
+`.bru`-Dateien, `bruno.json`, `environments/`, die Skripte und die Tests.
+
+    kuhl run ./meine-sammlung --env Local
+    kuhl run ./meine-sammlung --env-var host=http://127.0.0.1:8080 --reporter json
+
+Je Anfrage laufen die Stadien, die ein API-Test braucht: `script:pre-request`,
+die Anfrage, `tests` und `script:post-response`. Variablen werden nach Brunos
+Vorrang aufgelöst (Laufzeit vor Request vor Ordner vor Umgebung vor Sammlung),
+`{{$timestamp}}`, `{{$randomInt}}`, `{{$guid}}`, `{{$processEnv NAME}}` und
+`{{process.env.NAME}}` kommen dazu; eine unbekannte Variable bricht ab, statt
+eine Lücke zu lassen. In den Skripten gibt es `req`, `res`, `bru`, `expect` und
+`assert` aus dem eingebetteten chai (4.3.1, gepinnt) sowie `test(name, fn)`.
+Ausgabe: eine Zeile je Anfrage, `pass`/`FAIL` je Test, am Ende die Summe;
+Exit 0 nur, wenn alles grün ist.
+
+Belegt durch `TestRealBrunoFileRuns` (eine unveränderte Datei aus Brunos eigener
+Test-Sammlung läuft gegen einen Stub-Server), `TestRunFailingTest`,
+`TestRunBailStops`, `TestRunJSONReporter`, `TestStopExecutionSkips` und
+`TestRunCommandExitCodes` (Exit 0, 1, 9).
+
+`examples/api-runner.js` bleibt daneben: derselbe Ablauf mit einer
+JSON-Spezifikation, für den Fall, dass keine .bru-Dateien vorliegen.
 
     kuhl examples/api-runner.js examples/api-demo.json
 

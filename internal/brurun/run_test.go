@@ -1,0 +1,351 @@
+package brurun
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// server answers what the fixture collection asks for.
+func server(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"method": r.Method,
+			"trace":  r.Header.Get("x-trace"),
+			"query":  r.URL.RawQuery,
+			"body":   readAll(r),
+		})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func readAll(r *http.Request) string {
+	var b bytes.Buffer
+	b.ReadFrom(r.Body)
+	return b.String()
+}
+
+// collection writes a small collection that uses the parts of Bruno this stage
+// covers: variables, a pre-request script, a body, tests, and a variable that
+// travels from one request to the next.
+func collection(t *testing.T, baseURL string, failing bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("bruno.json", `{"version":"1","name":"demo","type":"collection"}`)
+	write("collection.bru", "vars {\n  host: "+baseURL+"\n  token: none\n}\n")
+	write("environments/Local.bru", "vars {\n  host: "+baseURL+"\n}\n")
+	write("01-ping.bru", `meta {
+  name: ping
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/ping
+  body: none
+  auth: none
+}
+
+tests {
+  test("status is 200", function () { expect(res.status).to.equal(200); });
+  test("body says ok", function () { expect(res.getBody().ok).to.equal(true); });
+}
+`)
+	status := "200"
+	if failing {
+		status = "201"
+	}
+	write("02-create.bru", `meta {
+  name: create
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{host}}/echo?page={{page}}
+  body: json
+  auth: none
+}
+
+headers {
+  content-type: application/json
+}
+
+params:query {
+  q: knoten
+}
+
+body:json {
+  {
+    "hello": "bruno"
+  }
+}
+
+vars:pre-request {
+  page: 2
+}
+
+script:pre-request {
+  req.setHeader("x-trace", "kuhl-1");
+}
+
+tests {
+  test("status is `+status+`", function () { expect(res.status).to.equal(`+status+`); });
+  test("header arrived", function () { expect(res.getBody().trace).to.equal("kuhl-1"); });
+  test("query kept", function () { expect(res.getBody().query).to.include("q=knoten"); });
+  test("body sent", function () { expect(res.getBody().body).to.include("bruno"); });
+}
+
+script:post-response {
+  bru.setVar("token", "t-" + res.status);
+}
+`)
+	write("03-use.bru", `meta {
+  name: use token
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{host}}/echo?token={{token}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("token travelled", function () { expect(res.getBody().query).to.include("token=t-"); });
+}
+`)
+	return dir
+}
+
+// TestRunGreen is the happy path: every request runs, the scripts work, the
+// variable from the second request is visible in the third, and the exit
+// summary counts.
+func TestRunGreen(t *testing.T) {
+	srv := server(t)
+	dir := collection(t, srv.URL, false)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Env: "Local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("run failed: %s\n%s", out.String(), dump(sum))
+	}
+	if sum.Count != 3 {
+		t.Fatalf("%d requests, want 3", sum.Count)
+	}
+	if sum.Tests != 7 {
+		t.Fatalf("%d tests, want 7", sum.Tests)
+	}
+	if sum.Failed != 0 {
+		t.Fatalf("%d failed", sum.Failed)
+	}
+	text := out.String()
+	for _, want := range []string{"GET", "/ping", "pass  status is 200", "pass  token travelled"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("output lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestRunFailingTest: a wrong assertion is red, the message names the test, and
+// the remaining requests still run.
+func TestRunFailingTest(t *testing.T) {
+	srv := server(t)
+	dir := collection(t, srv.URL, true)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Env: "Local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("a failing assertion was reported as a green run")
+	}
+	if sum.Failed != 1 {
+		t.Fatalf("%d failed, want 1", sum.Failed)
+	}
+	if sum.Count != 3 {
+		t.Fatalf("%d requests, want all three to have run", sum.Count)
+	}
+	text := out.String()
+	if !strings.Contains(text, "FAIL  status is 201: expected 200 to equal 201") {
+		t.Fatalf("the failure is not named with its message:\n%s", text)
+	}
+}
+
+// TestRunBailStops: --bail stops after the first failing request.
+func TestRunBailStops(t *testing.T) {
+	srv := server(t)
+	dir := collection(t, srv.URL, true)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Env: "Local", Bail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Count >= 3 {
+		t.Fatalf("%d requests ran despite --bail", sum.Count)
+	}
+}
+
+// TestRunEnvVarWins: --env-var beats the environment and the collection.
+func TestRunEnvVarWins(t *testing.T) {
+	srv := server(t)
+	dir := collection(t, srv.URL, false)
+	var out bytes.Buffer
+	// The timeout is short because this test is about precedence, not about how
+	// long an unreachable host takes.
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Env: "Local", Timeout: 300 * time.Millisecond,
+		EnvVars: map[string]string{"host": "http://127.0.0.1:1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("the run reached the server although --env-var pointed elsewhere")
+	}
+	if !strings.Contains(out.String(), "request failed") {
+		t.Fatalf("no request error reported:\n%s", out.String())
+	}
+}
+
+// TestRunJSONReporter: the JSON reporter carries the same numbers as the
+// console, and two runs report the same content (no clock in the payload).
+func TestRunJSONReporter(t *testing.T) {
+	srv := server(t)
+	dir := collection(t, srv.URL, false)
+	var first, second bytes.Buffer
+	if _, err := Run(Options{Dir: dir, Out: &first, ErrOut: &first, Env: "Local", Reporter: "json"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(Options{Dir: dir, Out: &second, ErrOut: &second, Env: "Local", Reporter: "json"}); err != nil {
+		t.Fatal(err)
+	}
+	var a, b Summary
+	if err := json.Unmarshal(first.Bytes(), &a); err != nil {
+		t.Fatalf("report is not JSON: %v\n%s", err, first.String())
+	}
+	if err := json.Unmarshal(second.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if a.Count != 3 || a.Tests != 7 || a.Failed != 0 {
+		t.Fatalf("json summary %+v", a)
+	}
+	strip := func(s Summary) string {
+		for i := range s.Requests {
+			s.Requests[i].Millis = 0
+		}
+		raw, _ := json.Marshal(s)
+		return string(raw)
+	}
+	if strip(a) != strip(b) {
+		t.Fatalf("two runs differ:\n%s\n%s", strip(a), strip(b))
+	}
+}
+
+// TestRunRefusesUnknownEnv: a wrong environment name stops before any request.
+func TestRunRefusesUnknownEnv(t *testing.T) {
+	srv := server(t)
+	dir := collection(t, srv.URL, false)
+	var out bytes.Buffer
+	_, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Env: "Prod"})
+	if err == nil {
+		t.Fatal("an unknown environment was accepted")
+	}
+	if !strings.Contains(err.Error(), "Local") {
+		t.Fatalf("error %q does not list what exists", err)
+	}
+}
+
+func dump(s Summary) string {
+	raw, _ := json.MarshalIndent(s, "", "  ")
+	return string(raw)
+}
+
+// TestRealBrunoFileRuns takes a file written by Bruno itself (echo json, from
+// usebruno/bruno) and runs it against a stub server: auth block, body, tests
+// with to.eql and a pre-request script have to work as written.
+func TestRealBrunoFileRuns(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/echo/json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.Write([]byte(`{"hello":"bruno"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "bru", "testdata", "real", "echo-json.bru"))
+	if err != nil {
+		t.Fatalf("the real fixture is missing: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "echo-json.bru"), src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"real","type":"collection"}`), 0o644)
+	os.MkdirAll(filepath.Join(dir, "environments"), 0o755)
+	os.WriteFile(filepath.Join(dir, "environments", "Local.bru"),
+		[]byte("vars {\n  host: "+srv.URL+"\n}\n"), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Env: "Local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("a real Bruno file did not pass:\n%s", out.String())
+	}
+	if sum.Count != 1 || sum.Tests != 1 {
+		t.Fatalf("summary %+v", sum)
+	}
+}
+
+// TestStopExecutionSkips: ping.bru from the same collection calls
+// bru.runner.stopExecution() in its pre-request script; the request must not be
+// sent and the run must not be red.
+func TestStopExecutionSkips(t *testing.T) {
+	srv := server(t)
+	dir := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "bru", "testdata", "real", "ping.bru"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "ping.bru"), src, 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"stop","type":"collection"}`), 0o644)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out,
+		EnvVars: map[string]string{"host": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("stopExecution made the run red:\n%s", out.String())
+	}
+	if sum.Skipped != 1 {
+		t.Fatalf("%d skipped, want 1:\n%s", sum.Skipped, out.String())
+	}
+}

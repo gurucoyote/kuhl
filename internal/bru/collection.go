@@ -24,6 +24,9 @@ type Collection struct {
 	Vars map[string]string
 	// Envs maps an environment name to its variables (environments/*.bru).
 	Envs map[string]map[string]string
+	// Headers are the collection-level headers from collection.bru; a request's
+	// own header of the same name wins.
+	Headers map[string]string
 	// FolderVars maps a folder (relative, slashes) to its variables from
 	// folder.bru. They sit between environment and request variables.
 	FolderVars map[string]map[string]string
@@ -52,7 +55,7 @@ func OpenCollection(dir string) (*Collection, error) {
 		return nil, err
 	}
 	c := &Collection{Root: abs, Vars: map[string]string{}, Envs: map[string]map[string]string{},
-		FolderVars: map[string]map[string]string{}, Extra: map[string]string{}}
+		FolderVars: map[string]map[string]string{}, Extra: map[string]string{}, Headers: map[string]string{}}
 
 	if raw, err := os.ReadFile(filepath.Join(abs, "bruno.json")); err == nil {
 		var meta struct {
@@ -74,6 +77,11 @@ func OpenCollection(dir string) (*Collection, error) {
 				for _, e := range b.Entries {
 					c.Vars[e.Key] = e.Value
 				}
+			}
+		}
+		if h, ok := f.Block("headers"); ok {
+			for _, e := range h.Entries {
+				c.Headers[e.Key] = e.Value
 			}
 		}
 	} else if !os.IsNotExist(err) {
