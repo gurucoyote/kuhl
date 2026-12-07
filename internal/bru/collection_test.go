@@ -89,20 +89,37 @@ func TestPrecedence(t *testing.T) {
 	}
 }
 
-// TestUnknownVariableStops: an unknown name is an error naming the file and the
-// name, never an empty string in a URL.
-func TestUnknownVariableStops(t *testing.T) {
+// TestUnknownVariableStaysAndIsReported: Bruno leaves a name nobody defines in
+// the text; asserts.bru depends on it (its body carries "{{foobar}}"). The
+// placeholder stays, and the collection remembers the name so the run can say
+// it instead of pretending everything resolved.
+func TestUnknownVariableStaysAndIsReported(t *testing.T) {
 	c, err := OpenCollection(shop)
 	if err != nil {
 		t.Fatal(err)
 	}
 	broken := findRequest(t, c, "broken-var.bru")
-	_, err = c.Interpolate("broken-var.bru", broken, "{{nope}}/x")
-	if err == nil {
-		t.Fatal("an unknown variable was replaced with nothing")
+	got, err := c.Interpolate("broken-var.bru", broken, "{{nope}}/x")
+	if err != nil {
+		t.Fatalf("an undefined name stopped the run: %v", err)
 	}
-	if !strings.Contains(err.Error(), "broken-var.bru") || !strings.Contains(err.Error(), "nope") {
-		t.Fatalf("error %q does not name file and variable", err)
+	if got != "{{nope}}/x" {
+		t.Fatalf("interpolated to %q, want the placeholder untouched", got)
+	}
+	found := false
+	for _, name := range c.Undefined() {
+		if name == "nope" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the undefined name is not reported: %v", c.Undefined())
+	}
+
+	// A missing process environment variable is a different thing: the request
+	// would go to the wrong place, so it stays an error.
+	if _, err := c.Interpolate("broken-var.bru", broken, "{{$processEnv KUHL_SURELY_UNSET}}"); err == nil {
+		t.Fatal("a missing process environment variable was accepted")
 	}
 }
 

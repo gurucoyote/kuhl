@@ -2,6 +2,7 @@ package bru
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,9 @@ type Collection struct {
 	// Headers are the collection-level headers from collection.bru; a request's
 	// own header of the same name wins.
 	Headers map[string]string
+	// missing collects names that no scope defines; they stay in the text, as
+	// Bruno does, and the runner reports them.
+	missing map[string]bool
 	// FolderVars maps a folder (relative, slashes) to its variables from
 	// folder.bru. They sit between environment and request variables.
 	FolderVars map[string]map[string]string
@@ -55,7 +59,8 @@ func OpenCollection(dir string) (*Collection, error) {
 		return nil, err
 	}
 	c := &Collection{Root: abs, Vars: map[string]string{}, Envs: map[string]map[string]string{},
-		FolderVars: map[string]map[string]string{}, Extra: map[string]string{}, Headers: map[string]string{}}
+		FolderVars: map[string]map[string]string{}, Extra: map[string]string{},
+		Headers: map[string]string{}, missing: map[string]bool{}}
 
 	if raw, err := os.ReadFile(filepath.Join(abs, "bruno.json")); err == nil {
 		var meta struct {
@@ -280,15 +285,29 @@ func (c *Collection) VarsFor(r Request) map[string]string {
 	return out
 }
 
-// Interpolate replaces {{name}} with its value and reports an unknown name
-// instead of leaving an empty string behind. A variable may itself contain
-// {{...}}, which is resolved, up to a small depth to stop a cycle.
-func (c *Collection) Interpolate(where string, r Request, s string) (string, error) {
-	vars := c.VarsFor(r)
-	return interpolate(where, vars, s, 0)
+// Undefined lists the names that interpolation could not define, sorted so a
+// report reads the same on every run. They stay in the text, the way Bruno
+// leaves them.
+func (c *Collection) Undefined() []string {
+	out := make([]string, 0, len(c.missing))
+	for k := range c.missing {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
-func interpolate(where string, vars map[string]string, s string, depth int) (string, error) {
+// Interpolate replaces {{name}} with its value. A name that no scope defines
+// stays as written and is remembered in Undefined(); only a missing process
+// environment variable is an error, because that silently changes the address.
+// A variable may itself contain {{...}}, which is resolved, up to a small depth
+// to stop a cycle.
+func (c *Collection) Interpolate(where string, r Request, s string) (string, error) {
+	vars := c.VarsFor(r)
+	return interpolate(where, vars, s, 0, c.missing)
+}
+
+func interpolate(where string, vars map[string]string, s string, depth int, missing map[string]bool) (string, error) {
 	if depth > 5 {
 		return "", fmt.Errorf("%s: variable expansion does not settle (cycle?)", where)
 	}
@@ -299,11 +318,19 @@ func interpolate(where string, vars map[string]string, s string, depth int) (str
 		}
 		inner := strings.TrimSpace(m[2 : len(m)-2])
 		val, err := resolve(where, vars, inner)
+		if errors.Is(err, errUndefined) {
+			// Left as written, and remembered so the runner can say which name
+			// was not defined.
+			if missing != nil {
+				missing[inner] = true
+			}
+			return m
+		}
 		if err != nil {
 			firstErr = err
 			return m
 		}
-		val, err = interpolate(where, vars, val, depth+1)
+		val, err = interpolate(where, vars, val, depth+1, missing)
 		if err != nil {
 			firstErr = err
 			return m
@@ -315,6 +342,11 @@ func interpolate(where string, vars map[string]string, s string, depth int) (str
 	}
 	return out, nil
 }
+
+// errUndefined marks a name that is simply not defined. Bruno leaves such a
+// placeholder in the text instead of failing, and asserts.bru in Bruno's own
+// collection relies on that: its body contains "{{foobar}}" as content.
+var errUndefined = errors.New("undefined variable")
 
 // resolve answers one name: a dynamic variable, a process environment variable
 // or a plain collection variable.
@@ -348,7 +380,7 @@ func resolve(where string, vars map[string]string, name string) (string, error) 
 	}
 	val, ok := vars[name]
 	if !ok {
-		return "", fmt.Errorf("%s: unknown variable %q", where, name)
+		return "", fmt.Errorf("%w: %s", errUndefined, name)
 	}
 	return val, nil
 }

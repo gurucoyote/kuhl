@@ -319,7 +319,8 @@ func TestRealBrunoFileRuns(t *testing.T) {
 	if !sum.OK() {
 		t.Fatalf("a real Bruno file did not pass:\n%s", out.String())
 	}
-	if sum.Count != 1 || sum.Tests != 1 {
+	// Two: the tests block and the assert block of the same file, both read.
+	if sum.Count != 1 || sum.Tests != 2 {
 		t.Fatalf("summary %+v", sum)
 	}
 }
@@ -347,5 +348,182 @@ func TestStopExecutionSkips(t *testing.T) {
 	}
 	if sum.Skipped != 1 {
 		t.Fatalf("%d skipped, want 1:\n%s", sum.Skipped, out.String())
+	}
+}
+
+// TestAssertsFromBrunosFile runs asserts.bru unchanged against a stub server
+// that answers with the JSON the file expects. Every line is a check, so the
+// count is what the file has, and none may fail.
+func TestAssertsFromBrunosFile(t *testing.T) {
+	// The request sends {"type":...,"contentJSON":{...}}; the echo endpoint
+	// answers with the JSON content itself, which is what res.body is.
+	answer := `{` +
+		`"string":"foo",` +
+		`"stringWithSQuotes":"'foo'",` +
+		`"stringWithDQuotes":"\"foo\"",` +
+		`"number":123,` +
+		`"numberAsString":"123",` +
+		`"numberAsStringWithSQuotes":"'123'",` +
+		`"numberAsStringWithDQuotes":"\"123\"",` +
+		`"numberAsStringWithLeadingZero":"0123",` +
+		`"numberBig":9007199254740992000,` +
+		`"numberBigAsString":"9007199254740991999",` +
+		`"null":null,` +
+		`"nullAsString":"null",` +
+		`"nullAsStringWithSQuotes":"'null'",` +
+		`"nullAsStringWithDQuotes":"\"null\"",` +
+		`"true":true,` +
+		`"trueAsString":"true",` +
+		`"trueAsStringWithSQuotes":"'true'",` +
+		`"trueAsStringWithDQuotes":"\"true\"",` +
+		`"false":false,` +
+		`"falseAsString":"false",` +
+		`"falseAsStringWithSQuotes":"'false'",` +
+		`"falseAsStringWithDQuotes":"\"false\"",` +
+		`"stringWithCurlyBraces":"{foo}",` +
+		`"stringWithDoubleCurlyBraces":"{{foobar}}"` +
+		`}`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/echo/custom", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.Write([]byte(answer))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	src, err := os.ReadFile(filepath.Join("..", "bru", "testdata", "real", "asserts.bru"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "asserts.bru"), src, 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"a","type":"collection"}`), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out,
+		EnvVars: map[string]string{"httpfaker": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("asserts.bru did not pass:\n%s", out.String())
+	}
+	if sum.Tests != 28 {
+		t.Fatalf("%d checks, want the 28 lines of the file:\n%s", sum.Tests, out.String())
+	}
+}
+
+// TestAssertLineFails names the line that was wrong, with file and operator.
+func TestAssertLineFails(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"created"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bad.bru"), []byte(`meta {
+  name: bad assert
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/x
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.status: eq created
+  res.body.status: eq deleted
+}
+`), 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"b","type":"collection"}`), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"host": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatalf("a wrong assert line was green:\n%s", out.String())
+	}
+	if sum.Failed != 1 || sum.Tests != 3 {
+		t.Fatalf("summary %+v", sum)
+	}
+	if !strings.Contains(out.String(), "FAIL  res.body.status eq deleted") {
+		t.Fatalf("the failing line is not named:\n%s", out.String())
+	}
+}
+
+// TestUnknownAssertOperatorIsAnError: an operator nobody implements must not be
+// skipped, because that would hide a check.
+func TestUnknownAssertOperatorIsAnError(t *testing.T) {
+	srv := server(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "typo.bru"), []byte(`meta {
+  name: typo
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/ping
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: equals 200
+}
+`), 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"c","type":"collection"}`), 0o644)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"host": srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.OK() {
+		t.Fatal("an unknown operator passed")
+	}
+	text := sum.Requests[0].Error
+	if !strings.Contains(text, "equals") || !strings.Contains(text, "not supported") {
+		t.Fatalf("error %q does not name the operator", text)
+	}
+}
+
+// TestUnknownBlockWarns: body:graphql is not read yet, so the run has to say so
+// instead of pretending the block was part of the request.
+func TestUnknownBlockWarns(t *testing.T) {
+	srv := server(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "gql.bru"), []byte(`meta {
+  name: gql
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/ping
+  body: graphql
+  auth: none
+}
+
+body:graphql {
+  query {
+    ping
+  }
+}
+`), 0o644)
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"d","type":"collection"}`), 0o644)
+	var out bytes.Buffer
+	if _, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, EnvVars: map[string]string{"host": srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `block "body:graphql" is not supported`) {
+		t.Fatalf("no warning about the unused block:\n%s", out.String())
 	}
 }

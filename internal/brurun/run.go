@@ -53,6 +53,9 @@ type RequestResult struct {
 	// Skipped means a script asked the run to stop before this request was
 	// sent (bru.runner.stopExecution in a pre-request script).
 	Skipped bool `json:"skipped,omitempty"`
+	// Warnings names blocks that were not used. A block nobody reads is a
+	// check that never ran, so it is said out loud instead of ignored.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Summary is the whole run.
@@ -60,6 +63,7 @@ type Summary struct {
 	Env      string          `json:"env,omitempty"`
 	Requests []RequestResult `json:"requests"`
 	Count    int             `json:"requests_count"`
+	Warnings []string        `json:"warnings,omitempty"`
 	Tests    int             `json:"tests"`
 	Failed   int             `json:"failed"`
 	Skipped  int             `json:"skipped"`
@@ -151,6 +155,10 @@ func Run(o Options) (Summary, error) {
 		}
 	}
 
+	if names := col.Undefined(); len(names) > 0 {
+		sum.Warnings = append(sum.Warnings, fmt.Sprintf("undefined variables left as text: %s", strings.Join(names, ", ")))
+	}
+
 	if o.Reporter == "json" {
 		enc := json.NewEncoder(o.Out)
 		enc.SetIndent("", "  ")
@@ -172,6 +180,12 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 	fail := func(err error) RequestResult {
 		out.Error = err.Error()
 		return out
+	}
+
+	for _, b := range r.File.Blocks {
+		if name := b.FullName(); !knownBlocks[name] {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("block %q is not supported, it was not used", name))
+		}
 	}
 
 	// Runtime variables a previous request set win over the file's variables,
@@ -330,12 +344,39 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 			out.Tests = append(out.Tests, TestResult{Request: r.Name, Name: t.Name, Passed: t.Passed, Message: t.Message})
 		}
 	}
+	if as, ok := r.File.Block("assert"); ok && len(as.Entries) > 0 {
+		results, err := ctx.RunAsserts(as, where)
+		if err != nil {
+			out.Tests = append(out.Tests, TestResult{Request: r.Name, Name: "assert", Passed: false, Message: err.Error()})
+			out.Error = err.Error()
+			return out
+		}
+		for _, t := range results {
+			out.Tests = append(out.Tests, TestResult{Request: r.Name, Name: t.Name, Passed: t.Passed, Message: t.Message})
+		}
+	}
 	if post, ok := r.File.Block("script:post-response"); ok && strings.TrimSpace(post.Text) != "" {
 		if err := ctx.RunPostResponse(post.Text, where+" script:post-response"); err != nil {
 			return fail(err)
 		}
 	}
 	return out
+}
+
+// knownBlocks lists what the runner reads or deliberately ignores. Everything
+// else is reported, because a silently skipped block looks like a passing
+// check.
+var knownBlocks = map[string]bool{
+	"meta": true, "docs": true, "settings": true,
+	"get": true, "post": true, "put": true, "patch": true, "delete": true,
+	"head": true, "options": true,
+	"headers": true, "params:query": true, "params:path": true,
+	"body": true, "body:json": true, "body:text": true, "body:xml": true,
+	"body:sparql": true, "body:form-urlencoded": true,
+	"auth": true, "auth:none": true, "auth:bearer": true, "auth:basic": true,
+	"vars": true, "vars:pre-request": true, "vars:post-response": true,
+	"script:pre-request": true, "script:post-response": true,
+	"tests": true, "assert": true,
 }
 
 // methodBlock returns the name of the request block, or a name that will not be
@@ -407,6 +448,9 @@ func writeConsole(w io.Writer, s Summary) {
 			status = fmt.Sprintf("%d", r.Status)
 		}
 		fmt.Fprintf(w, "%-6s %-40s %-4s %dms\n", r.Method, r.URL, status, r.Millis)
+		for _, warn := range r.Warnings {
+			fmt.Fprintf(w, "  warning: %s\n", warn)
+		}
 		if r.Skipped {
 			fmt.Fprintf(w, "  skipped\n")
 		}
@@ -420,6 +464,9 @@ func writeConsole(w io.Writer, s Summary) {
 				fmt.Fprintf(w, "  FAIL  %s: %s\n", t.Name, t.Message)
 			}
 		}
+	}
+	for _, warn := range s.Warnings {
+		fmt.Fprintf(w, "warning: %s\n", warn)
 	}
 	fmt.Fprintf(w, "\n%d requests, %d tests, %d failed", s.Count, s.Tests, s.Failed)
 	if s.Skipped > 0 {
