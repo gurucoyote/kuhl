@@ -26,7 +26,7 @@ var coreModules = map[string]bool{
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
 	"stream": true, "util": true, "readline": true, "module": true,
-	"async_hooks": true,
+	"async_hooks": true, "stream/promises": true,
 	// The shapes a bundled library loads; the work they would do is refused.
 	"net": true, "tls": true, "zlib": true, "dns": true, "constants": true, "http2": true,
 	// form-data: what a Bruno script uses to build a multipart body
@@ -247,6 +247,16 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 		})
 		m.coreSeen[name] = obj
 		return obj, true
+	}
+	// stream/promises lives in a file without a slash (jsmodules is flat); the
+	// module name keeps Node's spelling.
+	if name == "stream/promises" {
+		if src, ok := embeddedModule("stream_promises"); ok {
+			if v, err := m.runModule("node:internal/stream/promises", "internal/stream/promises.js", "internal", []byte(src)); err == nil {
+				m.coreSeen[name] = v
+				return v, true
+			}
+		}
 	}
 	if src, ok := embeddedModule(name); ok {
 		if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {

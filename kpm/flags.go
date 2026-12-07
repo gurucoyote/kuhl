@@ -110,3 +110,47 @@ func (f *flags) parseBuild(o *Options, args []string) buildFlags {
 	}
 	return b
 }
+
+// transpileFlags is what kpm transpile needs: where from, where to, and which
+// language level the runtime can parse.
+type transpileFlags struct {
+	Src    string
+	Out    string
+	Target string
+}
+
+func (f *flags) parseTranspile(o *Options, args []string) transpileFlags {
+	tf := transpileFlags{Src: "."}
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--src":
+			if i+1 < len(args) {
+				tf.Src = args[i+1]
+				i++
+			}
+		case a == "--out":
+			if i+1 < len(args) {
+				tf.Out = args[i+1]
+				i++
+			}
+		case a == "--target":
+			if i+1 < len(args) {
+				tf.Target = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--src="):
+			tf.Src = strings.TrimPrefix(a, "--src=")
+		case strings.HasPrefix(a, "--out="):
+			tf.Out = strings.TrimPrefix(a, "--out=")
+		case strings.HasPrefix(a, "--target="):
+			tf.Target = strings.TrimPrefix(a, "--target=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) > 0 {
+		f.parse(o, rest)
+	}
+	return tf
+}

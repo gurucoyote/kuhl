@@ -104,6 +104,32 @@ Nichts, worauf ein Plan warten sollte.
   ein anderer, kleinerer Fall und dort geloest, weil die eine Stelle nur in einem
   Fehlerzweig steht.
 
+## Fortschreibung 7.12.: der Weg ist gebaut, und die Kette geht weiter
+
+`kpm transpile --src <dir> --out <dir> [--target es2017]` kopiert ein Paket und
+schreibt dabei sein JavaScript herunter (Quelle wird nur gelesen, Ziel muss neu
+oder leer sein, nie im Quellbaum liegen - dort haengen die harten Links in den
+Store). Gemessen an playwright-core 1.65.2: 116 Dateien, 31 umgeschrieben,
+1,4 Sekunden. Der Parserfehler ist damit weg.
+
+Danach kommen zwei weitere Stellen, beide gemessen, beide KEINE Parserfrage:
+
+1. esbuild macht die Prototyp-Probe sinnlos. Aus
+   `Object.getPrototypeOf(Object.getPrototypeOf(async function*(){}).prototype)`
+   wird eine normale Funktion, und `Object.getPrototypeOf(undefined)` wirft
+   ("Cannot convert undefined or null to object"). Der Wert war
+   AsyncGenerator.prototype - in goja gibt es den nicht, weil es keine async
+   generators gibt.
+2. `Event is not defined`, danach `globalThis.Headers` (bzw. Request/Response/
+   AbortController): Playwright 1.65 setzt die WHATWG-Web-API voraus, die Node
+   18+ global stellt. In kuhl fehlen Headers, Request, Response, Blob und
+   AbortController; URL und URLSearchParams sind da.
+
+Ergebnis: die Sprachgrenze (async generators) ist mit dem Befehl geloest, die
+1.65-Ladung braucht zusaetzlich die Web-API. Beides gehoert nicht in einen
+Textersatz am Bundle: Punkt 1 ist nur ein Symptom derselben fehlenden Faehigkeit,
+und Punkt 2 ist ein eigener Baustein (eigenes Ticket).
+
 ## Nachtrag: was beim Transpilieren zu pruefen ist
 
 - Die Transformierte Datei muss dieselbe Modulform behalten (CommonJS). esbuild
