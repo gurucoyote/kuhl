@@ -18,6 +18,7 @@ Runs every .bru file in the collection, in meta.seq order.
   --reporter console    one line per request and test (default)
   --reporter json       machine-readable summary
   --bail                stop after the first failure
+  --data <file.csv>     run the collection once per row, columns are variables
 `
 
 // isRunCommand reports whether the argument list starts a collection run. A file
@@ -81,6 +82,13 @@ func runCommand(args []string, stdout, stderr *os.File, name string) int {
 				return 9
 			}
 			opts.Reporter = v
+			i++
+		case a == "--data":
+			v, ok := need(i, a)
+			if !ok {
+				return 9
+			}
+			opts.Data = v
 			i++
 		case a == "--bail":
 			opts.Bail = true

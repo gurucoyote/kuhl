@@ -30,6 +30,9 @@ type Options struct {
 	ErrOut   io.Writer
 	Client   *http.Client
 	Timeout  time.Duration
+	// Data is a CSV file whose columns become variables; the collection runs
+	// once per row.
+	Data string
 }
 
 // TestResult is one test() from a tests block.
@@ -67,10 +70,11 @@ type Summary struct {
 	Warnings []string        `json:"warnings,omitempty"`
 	// TypeError is a broken collection (a jump to a name that does not exist,
 	// a circle), not a failed test.
-	TypeError string `json:"error,omitempty"`
-	Tests     int    `json:"tests"`
-	Failed    int    `json:"failed"`
-	Skipped   int    `json:"skipped"`
+	TypeError  string `json:"error,omitempty"`
+	Tests      int    `json:"tests"`
+	Failed     int    `json:"failed"`
+	Skipped    int    `json:"skipped"`
+	Iterations int    `json:"iterations,omitempty"`
 }
 
 // OK reports whether everything passed.
@@ -91,10 +95,75 @@ func (s Summary) OK() bool {
 	return true
 }
 
-// Run executes the collection.
+// Run executes the collection. With Data set, the whole collection runs once per
+// CSV row; each row's columns become variables for that run.
 func Run(o Options) (Summary, error) {
 	if o.Out == nil {
 		o.Out = os.Stdout
+	}
+	if o.ErrOut == nil {
+		o.ErrOut = os.Stderr
+	}
+	if o.Data == "" {
+		sum, err := runOnce(o)
+		if err != nil {
+			return sum, err
+		}
+		writeReport(o, sum)
+		return sum, nil
+	}
+
+	rows, err := readCSV(o.Data)
+	if err != nil {
+		return Summary{}, err
+	}
+	total := Summary{Env: o.Env, Iterations: len(rows)}
+	for _, row := range rows {
+		one := o
+		one.Data = ""
+		one.EnvVars = map[string]string{}
+		for k, v := range o.EnvVars {
+			one.EnvVars[k] = v
+		}
+		for k, v := range row {
+			one.EnvVars[k] = v
+		}
+		sum, err := runOnce(one)
+		if err != nil {
+			return total, err
+		}
+		total.Requests = append(total.Requests, sum.Requests...)
+		total.Count += sum.Count
+		total.Tests += sum.Tests
+		total.Failed += sum.Failed
+		total.Skipped += sum.Skipped
+		total.Warnings = append(total.Warnings, sum.Warnings...)
+		if sum.TypeError != "" && total.TypeError == "" {
+			total.TypeError = sum.TypeError
+		}
+		if o.Bail && !total.OK() {
+			break
+		}
+	}
+	writeReport(o, total)
+	return total, nil
+}
+
+// writeReport prints the summary once, after every iteration.
+func writeReport(o Options, sum Summary) {
+	if o.Reporter == "json" {
+		enc := json.NewEncoder(o.Out)
+		enc.SetIndent("", "  ")
+		enc.Encode(sum)
+		return
+	}
+	writeConsole(o.Out, sum)
+}
+
+// runOnce is one walk over the collection with one set of variables.
+func runOnce(o Options) (Summary, error) {
+	if o.ErrOut == nil {
+		o.ErrOut = os.Stderr
 	}
 	if o.ErrOut == nil {
 		o.ErrOut = os.Stderr
@@ -194,15 +263,6 @@ func Run(o Options) (Summary, error) {
 		sum.Warnings = append(sum.Warnings, fmt.Sprintf("undefined variables left as text: %s", strings.Join(names, ", ")))
 	}
 
-	if o.Reporter == "json" {
-		enc := json.NewEncoder(o.Out)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(sum); err != nil {
-			return sum, err
-		}
-	} else {
-		writeConsole(o.Out, sum)
-	}
 	return sum, nil
 }
 

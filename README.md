@@ -155,10 +155,26 @@ eine Lücke zu lassen. In den Skripten gibt es `req`, `res`, `bru`, `expect` und
 Ausgabe: eine Zeile je Anfrage, `pass`/`FAIL` je Test, am Ende die Summe;
 Exit 0 nur, wenn alles grün ist.
 
-Belegt durch `TestRealBrunoFileRuns` (eine unveränderte Datei aus Brunos eigener
-Test-Sammlung läuft gegen einen Stub-Server), `TestRunFailingTest`,
-`TestRunBailStops`, `TestRunJSONReporter`, `TestStopExecutionSkips` und
-`TestRunCommandExitCodes` (Exit 0, 1, 9).
+Gelesen werden außerdem:
+
+- `assert`-Blöcke, jede Zeile als Prüfung, mit denselben Chai-Mitteln wie `test`
+- `body:multipartForm` mit Dateien als `@pfad` relativ zur .bru-Datei, und
+  `require("form-data")` mit `req.setBody(form)` aus einem Skript
+- `body:graphql` mit `body:graphql:vars`
+- `bru.runner.setNextRequest`, `skipRequest`, `stopExecution`
+- Cookies: ein Jar über den ganzen Lauf, damit Login und Folgerequest passen
+- `--data datei.csv`: eine Zeile, ein Lauf, die Spalten sind Variablen
+
+Ein Block, den kuhl nicht liest, wird mit Namen gemeldet; ein `assert`, den er
+nicht prüfen kann, ist ein Fehler. Lieber laut als falsch grün.
+
+Belegt durch `TestRealBrunoFileRuns` (unveränderte Dateien aus Brunos eigener
+Test-Sammlung laufen gegen Stub-Server), `TestAssertsFromBrunosFile` (alle 28
+Zeilen), `TestMultipartFromScript`, `TestSetNextRequestJumps`,
+`TestCookiesTravel` mit Gegenprobe, `TestGraphQLSendsQueryAndVariables`,
+`TestDataRunsPerRow`, `TestRunFailingTest`, `TestRunBailStops`,
+`TestRunJSONReporter`, `TestStopExecutionSkips` und `TestRunCommandExitCodes`
+(Exit 0, 1, 9).
 
 `examples/api-runner.js` bleibt daneben: derselbe Ablauf mit einer
 JSON-Spezifikation, für den Fall, dass keine .bru-Dateien vorliegen.

@@ -986,3 +986,80 @@ body:graphql:vars {
 		t.Fatalf("error %q", sum.Requests[0].Error)
 	}
 }
+
+// TestDataRunsPerRow: two CSV rows mean two runs, and the column is a variable
+// in each one.
+func TestDataRunsPerRow(t *testing.T) {
+	var paths []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Write([]byte(`{"ok":true}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	dir := newJumpCollection(t, srv.URL)
+	os.WriteFile(filepath.Join(dir, "01-user.bru"), []byte(`meta {
+  name: user
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/user/{{name}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("200", function () { expect(res.status).to.equal(200); });
+}
+`), 0o644)
+	dataPath := filepath.Join(dir, "users.csv")
+	os.WriteFile(dataPath, []byte("name,role\nknoten,admin\nsalto,guest\n"), 0o644)
+
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Data: dataPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("data run failed:\n%s", out.String())
+	}
+	if sum.Iterations != 2 || sum.Count != 2 || sum.Tests != 2 {
+		t.Fatalf("summary %+v", sum)
+	}
+	if strings.Join(paths, " ") != "/user/knoten /user/salto" {
+		t.Fatalf("paths %v", paths)
+	}
+}
+
+// TestDataBadShapeIsNamed: a row with the wrong number of columns is named with
+// its line, not silently shifted.
+func TestDataBadShapeIsNamed(t *testing.T) {
+	srv := server(t)
+	dir := newJumpCollection(t, srv.URL)
+	os.WriteFile(filepath.Join(dir, "01-x.bru"), []byte(`meta {
+  name: x
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{host}}/ping
+  body: none
+  auth: none
+}
+`), 0o644)
+	dataPath := filepath.Join(dir, "bad.csv")
+	os.WriteFile(dataPath, []byte("name,role\na\n"), 0o644)
+	var out bytes.Buffer
+	_, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Data: dataPath})
+	if err == nil {
+		t.Fatal("a short row was accepted")
+	}
+	if !strings.Contains(err.Error(), "bad.csv:2") {
+		t.Fatalf("error %q does not name file and line", err)
+	}
+}
