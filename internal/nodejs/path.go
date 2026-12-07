@@ -73,8 +73,8 @@ func fillPosix(rt *goja.Runtime, exports *goja.Object) {
 	})
 
 	exports.Set("relative", func(call goja.FunctionCall) goja.Value {
-		from := absPath(arg(call, 0).String())
-		to := absPath(arg(call, 1).String())
+		from := posixAbs(arg(call, 0).String())
+		to := posixAbs(arg(call, 1).String())
 		rel, err := relPath(from, to)
 		if err != nil {
 			return rt.ToValue("")
@@ -110,10 +110,21 @@ func fillPosix(rt *goja.Runtime, exports *goja.Object) {
 		if o == nil {
 			panic(rt.NewTypeError("Path must be an object"))
 		}
-		dir := o.Get("dir").String()
-		base := o.Get("base").String()
+		dir := propString(o, "dir")
+		if dir == "" {
+			// Node derives dir from root when dir is absent, keeping the
+			// trailing separator of root.
+			if root := propString(o, "root"); root != "" {
+				if strings.HasSuffix(root, "/") {
+					dir = root
+				} else {
+					dir = root + "/"
+				}
+			}
+		}
+		base := propString(o, "base")
 		if base == "" {
-			base = o.Get("name").String() + o.Get("ext").String()
+			base = propString(o, "name") + propString(o, "ext")
 		}
 		if dir != "" && base != "" {
 			return rt.ToValue(path.Join(dir, base))
@@ -144,6 +155,17 @@ func resolvePath(parts []string) string {
 		}
 	}
 	return path.Clean(cwd() + "/" + resolved)
+}
+
+// posixAbs resolves a path the way path.posix does: against the process
+// working directory, with forward slashes, independent of the host separator.
+// filepath.Abs is the wrong tool here - on Windows it answers with backslashes
+// inside a module that promises POSIX paths.
+func posixAbs(p string) string {
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	return path.Clean(cwd() + "/" + p)
 }
 
 // relPath is filepath.Rel without pulling the OS separator into the answer.

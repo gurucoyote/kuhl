@@ -237,3 +237,17 @@ func argEncoding(call goja.FunctionCall, i int) string {
 	}
 	return v.String()
 }
+
+// propString reads an object property as a string, treating a missing property
+// as "". goja's Object.Get returns nil for a property that is not there, and
+// calling String() on it is a Go panic, not a JS error.
+func propString(o *goja.Object, name string) string {
+	if o == nil {
+		return ""
+	}
+	v := o.Get(name)
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return ""
+	}
+	return v.String()
+}
