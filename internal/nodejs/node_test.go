@@ -936,3 +936,30 @@ func TestESMOnlyPackageMessage(t *testing.T) {
 		t.Fatalf("stdout %q, want %q", r.stdout, want)
 	}
 }
+
+// TestChaiMatchers pins what the embedded chai offers. The expected text is
+// what node prints for the same script with chai 4.3.1, so a changed matcher or
+// a different chai shows up as a diff, not as a passed test.
+func TestChaiMatchers(t *testing.T) {
+	r := run(t, testdata, "chai_matchers.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	want := `pass equal
+pass deep equal
+pass property with value
+pass be true
+pass include
+pass length
+pass be a
+pass nested property
+pass one of
+pass empty
+pass members
+message expected 200 to equal 404
+pass assert style
+`
+	if r.stdout != want {
+		t.Fatalf("chai output changed:\n got %q\nwant %q", r.stdout, want)
+	}
+}
