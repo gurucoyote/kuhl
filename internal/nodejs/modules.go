@@ -24,7 +24,7 @@ var coreModules = map[string]bool{
 	"assert": true,
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
-	"stream": true, "util": true,
+	"stream": true, "util": true, "readline": true,
 	// form-data: what a Bruno script uses to build a multipart body
 	"form-data": true,
 	// chai is pinned (4.3.1) for the Bruno-style runner: a test script asserts
