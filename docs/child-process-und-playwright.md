@@ -157,10 +157,13 @@ Loch, das `AGENTS.md` ausschließt.
   einen Weg, aus einer Goroutine Ereignisse in die Loop zu legen, und ein Test
   beweist, dass ein Timer während des Wartens weiterläuft. Sie nützt auch für
   net und für alles andere Asynchrone; ohne sie ist jede Live-API ein Sonderfall.
-- Danach child_process, aber als Policy: nur mit `Options.AllowProcess` und
+- Danach child_process, aber als Policy: nur mit `Options.AllowProcesses` und
   einer Liste, ohne Shell. Default bleibt zu, wie heute.
-- Wenn nur ein Browser gebraucht wird und nicht die Playwright-API: A. Das ist
-  keine Ausrede, sondern der Stand, den chen und roderik schon benutzen.
+
+Entschieden am 2026-12-07: die Playwright-Kompatibilitätsschicht wird gebaut,
+der Entwurf mit Schichten L1 bis L7 liegt in `docs/playwright-kompat-schicht.md`.
+Der eigene CDP-Weg (`internal/browser/cdp`, chen, roderik) bleibt daneben
+bestehen und ist weiter der billigere Weg, wenn nur ein Browser gebraucht wird.
 
 Was ich nicht getan habe: einen echten Playwright-Start implementiert. Die
 Aufwandsangaben sind aus der gemessenen Modulliste und den Aufrufstellen

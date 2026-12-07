@@ -299,11 +299,16 @@ Wege herum, in der Reihenfolge, in der sie tragen:
    läuft über Pipes, braucht also kein net und kein ws - aber child_process,
    readline, `process.on`/`kill` und die Lade-Gestalt von net/tls/zlib/dns/
    constants/http2. worker_threads wird nicht gebraucht. Die Voraussetzung ist
-   eine Live-Brücke (Goroutine -> Loop), die kuhl heute nicht hat.
+   eine Live-Brücke (Goroutine -> Loop), die kuhl heute nicht hat. Schichten,
+   Reihenfolge und Abnahmekriterien: `docs/playwright-kompat-schicht.md`.
 
 ## Was absichtlich fehlt
 
-- `child_process`: kein Shell-Zugriff, das ist der Punkt des Ganzen
+- `child_process`: kein Shell-Zugriff, das ist der Punkt des Ganzen. Am
+  2026-12-07 entschieden, dass dieses Feld für eine
+  Playwright-Kompatibilitätsschicht geöffnet wird, aber nur per Opt-in mit
+  Programmliste und ohne Shell; Entwurf in
+  `docs/playwright-kompat-schicht.md`, gebaut ist davon noch nichts.
 - Netz: kein `net`, `dgram`, kein eigener Server; `http`/`https` gibt es nur
   als Client
 - `worker_threads`, `cluster`, `vm`, Inspector/Debugger
