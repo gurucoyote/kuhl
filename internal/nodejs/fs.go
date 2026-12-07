@@ -1,6 +1,7 @@
 package nodejs
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,6 +106,11 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 
 	exports.Set("unlinkSync", func(call goja.FunctionCall) goja.Value {
 		p := arg(call, 0).String()
+		// os.Remove deletes an empty directory too; Node's unlink refuses it.
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+			panic(newJSError(rt, fmt.Sprintf("EISDIR: illegal operation on a directory, unlink '%s'", p),
+				map[string]any{"code": "EISDIR", "syscall": "unlink", "path": p}))
+		}
 		if err := os.Remove(p); err != nil {
 			throw(rt, err, "unlink", p)
 		}
@@ -117,6 +123,11 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		if argOptionBool(rt, arg(call, 1), "recursive") {
 			err = os.RemoveAll(p)
 		} else {
+			// os.Remove deletes a file as well; Node's rmdir refuses it.
+			if fi, statErr := os.Lstat(p); statErr == nil && !fi.IsDir() {
+				panic(newJSError(rt, fmt.Sprintf("ENOTDIR: not a directory, rmdir '%s'", p),
+					map[string]any{"code": "ENOTDIR", "syscall": "rmdir", "path": p}))
+			}
 			err = os.Remove(p)
 		}
 		if err != nil {
@@ -431,11 +442,12 @@ func stats(rt *goja.Runtime, fi os.FileInfo) *goja.Object {
 	o := rt.NewObject()
 	_ = o.Set("size", fi.Size())
 	_ = o.Set("mode", uint32(fi.Mode().Perm()))
-	_ = o.Set("mtime", rt.ToValue(fi.ModTime()))
+	// These are Date objects in Node: code calls mtime.getTime().
+	_ = o.Set("mtime", jsDate(rt, fi.ModTime()))
 	_ = o.Set("mtimeMs", float64(fi.ModTime().UnixNano())/1e6)
-	_ = o.Set("atime", rt.ToValue(time.Now()))
-	_ = o.Set("ctime", rt.ToValue(fi.ModTime()))
-	_ = o.Set("birthtime", rt.ToValue(fi.ModTime()))
+	_ = o.Set("atime", jsDate(rt, time.Now()))
+	_ = o.Set("ctime", jsDate(rt, fi.ModTime()))
+	_ = o.Set("birthtime", jsDate(rt, fi.ModTime()))
 	isDir, isLink := fi.IsDir(), fi.Mode()&os.ModeSymlink != 0
 	_ = o.Set("isFile", func() bool { return fi.Mode().IsRegular() })
 	_ = o.Set("isDirectory", func() bool { return isDir })
@@ -448,13 +460,9 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// realPath resolves symlinks the way Node does. A path that does not exist yet
-// is not an error for the caller's purposes, so it comes back absolute and
-// cleaned instead of failing.
+// realPath resolves symlinks the way Node does: a path that does not exist is
+// an error (ENOENT), not an absolute string. Silently answering with a cleaned
+// path made existsSync()-style checks look true for paths that are not there.
 func realPath(p string) (string, error) {
-	abs := absPath(p)
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		return r, nil
-	}
-	return filepath.Clean(abs), nil
+	return filepath.EvalSymlinks(absPath(p))
 }

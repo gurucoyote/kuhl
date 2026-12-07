@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
@@ -250,4 +251,24 @@ func propString(o *goja.Object, name string) string {
 		return ""
 	}
 	return v.String()
+}
+
+// jsDate builds a real JavaScript Date from a Go time. rt.ToValue(time.Time)
+// yields an opaque object without getTime(), which breaks every script that
+// reads a timestamp the way Node shows it.
+func jsDate(rt *goja.Runtime, t time.Time) goja.Value {
+	ctor := rt.Get("Date")
+	if ctor == nil || goja.IsUndefined(ctor) {
+		return rt.ToValue(t)
+	}
+	// Date has to be called with new; a plain call answers a string.
+	construct, ok := goja.AssertConstructor(ctor)
+	if !ok {
+		return rt.ToValue(t)
+	}
+	v, err := construct(nil, rt.ToValue(float64(t.UnixNano())/1e6))
+	if err != nil {
+		return rt.ToValue(t)
+	}
+	return v
 }
