@@ -110,7 +110,10 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 
 	exports.Set("randomBytes", func(call goja.FunctionCall) goja.Value {
 		n := int(arg(call, 0).ToInteger())
-		if n < 0 {
+		// Node caps the size too; without a cap one call can allocate the
+		// whole memory of the host.
+		const maxRandomBytes = 64 << 20
+		if n < 0 || n > maxRandomBytes {
 			panic(newJSError(rt, "The value of \"size\" is out of range.", map[string]any{"code": "ERR_OUT_OF_RANGE"}))
 		}
 		b := make([]byte, n)

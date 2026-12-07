@@ -219,6 +219,12 @@ func (c *wsConn) readFrame() (bool, byte, []byte, error) {
 			return false, 0, nil, err
 		}
 	}
+	// The length comes off the wire: a hostile or broken peer must not be able
+	// to make this process allocate an arbitrary buffer.
+	const maxFrameBytes = 64 << 20
+	if n < 0 || n > maxFrameBytes {
+		return false, 0, nil, fmt.Errorf("websocket frame of %d bytes is out of range", n)
+	}
 	payload := make([]byte, n)
 	if _, err := io.ReadFull(c.br, payload); err != nil {
 		return false, 0, nil, err

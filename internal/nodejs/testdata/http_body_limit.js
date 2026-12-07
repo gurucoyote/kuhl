@@ -1,0 +1,14 @@
+// A response body is untrusted input; the runtime must refuse one that is too
+// large instead of reading it into memory.
+const http = require("http");
+
+const host = process.env.HOST;
+const port = Number(process.env.PORT);
+
+const req = http.request({ hostname: host, port: port, path: "/huge" }, function (res) {
+  console.log("accepted: " + res.statusCode);
+});
+req.on("error", function (e) {
+  console.log("error: " + (/exceeds/.test(e.message) ? "exceeds" : e.message));
+});
+req.end();

@@ -38,6 +38,9 @@ type Options struct {
 	Stdin  *os.File
 	Stdout *os.File
 	Stderr *os.File
+	// Timeout stops a script that runs too long (a loop that never ends, a
+	// request that hangs). Zero means no limit.
+	Timeout time.Duration
 }
 
 // Run executes one script and returns the exit code the process should have.
@@ -79,9 +82,20 @@ func Run(opts Options) (code int) {
 		}
 	}()
 
+	var timer *time.Timer
 	loop.Run(func(vm *goja.Runtime) {
+		if opts.Timeout > 0 {
+			// Interrupt is the only way out of a script that holds the thread:
+			// the event loop cannot run a job while the program is in a loop.
+			timer = time.AfterFunc(opts.Timeout, func() {
+				vm.Interrupt("execution timed out")
+			})
+		}
 		code, proc = execute(vm, loop, opts)
 	})
+	if timer != nil {
+		timer.Stop()
+	}
 	// Cancel whatever timers are still pending: a script that exited or threw
 	// must not keep the process alive.
 	loop.Terminate()

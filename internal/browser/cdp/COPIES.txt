@@ -9,7 +9,7 @@
 # was edited without being copied to the other repository.
 #
 # Copy with scripts/cdp-sync.sh (pull, push or check; the other repository
-# is suntoad, a sibling checkout).
+# is suntoad).
 
-sha256  ws.go       b3f5a68211dce11d0a606dcf9b8d0edd3b9ef35d2f8902df919d4b23cd3a92ec
+sha256  ws.go       b26615955ca3b7c4253943abd5fdb0521db8fc4db4c185fd262c4ee88d2657de
 sha256  client.go   57852d001ee74185352d4a129de3ac4f7d89c76d0d84ae03f0b7268a573d6b67

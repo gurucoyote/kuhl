@@ -276,6 +276,10 @@ func (cr *clientRequest) end(_ goja.Value) {
 }
 
 // do performs the exchange.
+// httpMaxBodyBytes caps what one response may pull into memory. A variable, so
+// a test can lower it instead of streaming 64 MiB.
+var httpMaxBodyBytes = 64 << 20
+
 func (cr *clientRequest) do() (*clientResponse, error) {
 	port := cr.opts.port
 	if port == "" {
@@ -338,9 +342,16 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	// A response body is untrusted input: a server can stream gigabytes and
+	// take the host down with it. The cap is a variable so a test can lower it.
+	maxBodyBytes := httpMaxBodyBytes
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, resp.Body); err != nil {
+	n, err := io.Copy(&buf, io.LimitReader(resp.Body, int64(maxBodyBytes)+1))
+	if err != nil {
 		return nil, err
+	}
+	if n > int64(maxBodyBytes) {
+		return nil, fmt.Errorf("response body exceeds %d bytes", maxBodyBytes)
 	}
 	status, statusText := resp.StatusCode, strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode))
 	statusText = strings.TrimSpace(statusText)
