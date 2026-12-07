@@ -31,6 +31,8 @@ type processState struct {
 	// exitCode is process.exitCode. It lives in Go because the event loop
 	// outlives execute: a timer may set it long after the script body is done.
 	exitCode int
+	// sig holds the signal and exit handlers (process_signals.go).
+	sig *signalSet
 }
 
 func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion string, stdin, stdout, stderr *os.File) *processState {
@@ -51,6 +53,39 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("pid", os.Getpid())
 	_ = obj.Set("ppid", os.Getppid())
 	_ = obj.Set("title", "node")
+	listen := func(once bool) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
+				p.addHandler(call.Argument(0).String(), fn, once)
+			}
+			return obj
+		}
+	}
+	_ = obj.Set("on", listen(false))
+	_ = obj.Set("once", listen(true))
+	_ = obj.Set("off", func(call goja.FunctionCall) goja.Value {
+		if name := call.Argument(0).String(); name != "" {
+			set := p.signals()
+			set.mu.Lock()
+			// Without listener identity the safe answer is to drop every handler
+			// for that name: Playwright registers one per signal.
+			delete(set.handlers, name)
+			set.mu.Unlock()
+		}
+		return obj
+	})
+	_ = obj.Set("removeListener", obj.Get("off"))
+	_ = obj.Set("kill", func(call goja.FunctionCall) goja.Value {
+		pid := int(call.Argument(0).ToInteger())
+		name := "SIGTERM"
+		if v := call.Argument(1); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			name = v.String()
+		}
+		if err := killProcess(pid, name); err != nil {
+			panic(rt.NewGoError(err))
+		}
+		return rt.ToValue(true)
+	})
 	_ = obj.DefineAccessorProperty("exitCode",
 		rt.ToValue(func(goja.FunctionCall) goja.Value { return rt.ToValue(p.exitCode) }),
 		rt.ToValue(func(call goja.FunctionCall) goja.Value {

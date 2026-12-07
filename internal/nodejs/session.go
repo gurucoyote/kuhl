@@ -28,6 +28,8 @@ type Session struct {
 	opts SessionOptions
 	// blocks counts the scripts run, so a filename can be told apart.
 	blocks int
+	// proc is the process object of this session, for exit handlers.
+	proc *processState
 	// live carries goroutine events into the loop and holds the cleanups.
 	live *liveHost
 	// closed is atomic: a feed goroutine reads it while the owner closes.
@@ -79,8 +81,9 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		enableBufferUtf16le(vm)
 		url.Enable(vm)
 
+		setState(vm, s.live, opts.AllowProcesses)
 		proc := installProcess(vm, opts.Argv, DefaultNodeVersion, ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
-		_ = proc
+		s.proc = proc
 		installGlobals(vm)
 
 		coreRegistry := require.NewRegistry()
@@ -89,7 +92,6 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		reqVal := modules.requireFor(opts.Dir)
 		_ = vm.Set("require", reqVal)
 		_ = vm.Set("global", vm.GlobalObject())
-		setState(vm, s.live, opts.AllowProcesses)
 		_ = vm.Set("__filename", opts.Filename)
 		_ = vm.Set("__dirname", opts.Dir)
 		_ = vm.Set("module", vm.NewObject())
@@ -140,6 +142,10 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 				// process.exit inside a block ends the session's block, not the
 				// host: the caller decides what an exit means for a run.
 				if sig, ok := r.(exitSignal); ok {
+					// process.exit runs the exit handlers before it ends the run.
+					if s.proc != nil {
+						s.proc.emitExit(sig.code)
+					}
 					value = vm.ToValue(sig.code)
 					runErr = nil
 					s.loop.StopNoWait()

@@ -100,6 +100,12 @@ func Run(opts Options) (code int) {
 	if timer != nil {
 		timer.Stop()
 	}
+	// process.on("exit") runs while the loop can still deliver it: Playwright
+	// closes its browser there. A handler that schedules work is the script's
+	// own problem, the same as in Node.
+	if proc != nil {
+		loop.Run(func(vm *goja.Runtime) { proc.emitExit(code) })
+	}
 	// Children first: a browser that outlives its script is a leak the next run
 	// inherits. Then cancel the timers a script left behind.
 	host.close()
@@ -123,9 +129,10 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 	enableBufferUtf16le(vm)
 	url.Enable(vm)
 
+	// The state comes first: process.on needs the live host to deliver a signal.
+	setState(vm, host, opts.AllowProcesses)
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 	installGlobals(vm)
-	setState(vm, host, opts.AllowProcesses)
 
 	// Our own registry handle is only used to reach the core modules; the
 	// file-relative loader below replaces the global require().
