@@ -543,6 +543,18 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		return "pipe"
 	}
 
+	// "inherit" hands the real descriptor to the child, as node does: a script
+	// that asks for it wants the output where its own output goes.
+	if mode(0) == "inherit" {
+		cmd.Stdin = os.Stdin
+	}
+	if mode(1) == "inherit" {
+		cmd.Stdout = os.Stdout
+	}
+	if mode(2) == "inherit" {
+		cmd.Stderr = os.Stderr
+	}
+
 	if mode(0) == "pipe" {
 		w, err := cmd.StdinPipe()
 		if err != nil {

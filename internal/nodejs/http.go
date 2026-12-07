@@ -10,13 +10,16 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
+	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
 )
 
@@ -294,16 +297,17 @@ func (cr *clientRequest) end(_ goja.Value) {
 		cr.emitError(err)
 		return
 	}
+	resp.onRequestError = cr.emitError
 	obj := resp.object()
 	if cb := cr.opts.callback; cb != nil {
 		if _, err := cb(goja.Undefined(), obj); err != nil {
 			panic(err)
 		}
-		resp.flush()
+		resp.stream()
 		return
 	}
 	cr.emit("response", obj)
-	resp.flush()
+	resp.stream()
 }
 
 // do performs the exchange.
@@ -343,9 +347,22 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 	}
 	ctx := context.Background()
 	var cancel context.CancelFunc
+	var headerTimer *time.Timer
 	if cr.opts.timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, cr.opts.timeout)
-		defer cancel()
+		// A timeout in node means "the connection went quiet", not "the whole
+		// exchange may not take longer". Here it guards the wait for the response
+		// header; the body gets the same rule in stream(), restarted on every
+		// chunk. A total limit would cut every large download at the timeout.
+		ctx, cancel = context.WithCancel(ctx)
+		headerTimer = time.AfterFunc(cr.opts.timeout, cancel)
+	}
+	handedOff := false
+	if cancel != nil {
+		defer func() {
+			if !handedOff {
+				cancel()
+			}
+		}()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), body)
 	if err != nil {
@@ -374,18 +391,9 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	// A response body is untrusted input: a server can stream gigabytes and
-	// take the host down with it. The cap is a variable so a test can lower it.
-	maxBodyBytes := httpMaxBodyBytes
-	var buf bytes.Buffer
-	n, err := io.Copy(&buf, io.LimitReader(resp.Body, int64(maxBodyBytes)+1))
-	if err != nil {
-		return nil, err
-	}
-	if n > int64(maxBodyBytes) {
-		return nil, &bodyLimitError{max: maxBodyBytes}
-	}
+	// A response body is untrusted input: a server can stream gigabytes and take
+	// the host down with it. The body is streamed, and the cap is counted while
+	// it arrives (httpMaxBodyBytes) - a variable so a test can lower it.
 	status, statusText := resp.StatusCode, strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode))
 	statusText = strings.TrimSpace(statusText)
 	headerValues := map[string][]string(resp.Header)
@@ -395,8 +403,11 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 			raw = append(raw, k, v)
 		}
 	}
-	bodyBytes := append([]byte(nil), buf.Bytes()...)
-	return newResponse(cr.rt, status, statusText, headerValues, raw, bodyBytes), nil
+	if headerTimer != nil {
+		headerTimer.Stop()
+	}
+	handedOff = true
+	return newResponse(cr.rt, status, statusText, headerValues, raw, resp.Body, cancel, cr.opts.timeout), nil
 }
 
 // transportFor returns the request transport of one runtime. A fresh
@@ -437,14 +448,130 @@ type clientResponse struct {
 	text    string
 	headers map[string][]string
 	raw     []string
-	body    []byte
+	body    io.ReadCloser
 	enc     string
 	listen  map[string][]goja.Callable
 	emitted bool
+	obj     *goja.Object
+	host    *liveHost
+	closed  bool
+	// cancel ends the request context; it is called once the body is over, so a
+	// timeout covers what it says it covers.
+	cancel context.CancelFunc
+	// idleTimeout is how long the body may stay silent before the request is
+	// abandoned - node's timeout rule, not a limit on the whole download.
+	idleTimeout time.Duration
+	// onRequestError reports a body that had to be abandoned to the request too:
+	// a script that only listens there has to learn about it, and that is where
+	// kuhl's body cap has always spoken.
+	onRequestError func(error)
+	// consumed says the body goes into a file (a pipe). Then the size cap does
+	// not apply: the bytes never sit in memory, which is the only thing the cap
+	// guards. A data listener does not count - a script that collects chunks is
+	// still holding them, and that is what the cap is for.
+	consumed atomic.Bool
 }
 
-func newResponse(rt *goja.Runtime, status int, text string, headers map[string][]string, raw []string, body []byte) *clientResponse {
-	return &clientResponse{rt: rt, status: status, text: text, headers: headers, raw: raw, body: body, listen: map[string][]goja.Callable{}}
+func newResponse(rt *goja.Runtime, status int, text string, headers map[string][]string, raw []string, body io.ReadCloser, cancel context.CancelFunc, timeout time.Duration) *clientResponse {
+	state := stateOf(rt)
+	r := &clientResponse{rt: rt, status: status, text: text, headers: headers, raw: raw, body: body, listen: map[string][]goja.Callable{}, cancel: cancel, idleTimeout: timeout}
+	if state != nil {
+		r.host = state.host
+	}
+	return r
+}
+
+var debugHTTPStream = os.Getenv("KUHL_DEBUG_STREAM") != ""
+
+// stream reads the body and emits it in chunks, the way a response arrives. The
+// read happens off the loop goroutine; every chunk is handed back with host.Go,
+// so a listener attached right after get() is already there when the first chunk
+// comes. A keep interval holds the loop open until the body is done - without it
+// goja would end the program between two chunks.
+func (r *clientResponse) stream() {
+	if r.body == nil {
+		if r.host != nil {
+			r.host.Go(func(rt *goja.Runtime) { r.finish() })
+		}
+		return
+	}
+	var idle *time.Timer
+	if r.idleTimeout > 0 && r.cancel != nil {
+		idle = time.AfterFunc(r.idleTimeout, r.cancel)
+	}
+	var keep *eventloop.Interval
+	if r.host != nil {
+		keep = r.host.loop.SetInterval(func(*goja.Runtime) {}, 200*time.Millisecond)
+	}
+	go func() {
+		defer func() {
+			if idle != nil {
+				idle.Stop()
+			}
+			_ = r.body.Close()
+			if keep != nil && r.host != nil {
+				r.host.loop.ClearInterval(keep)
+			}
+			if r.host != nil {
+				r.host.Go(func(rt *goja.Runtime) { r.finish() })
+			}
+		}()
+		buf := make([]byte, 64<<10)
+		var total int64
+		for {
+			n, err := r.body.Read(buf)
+			if idle != nil {
+				idle.Reset(r.idleTimeout)
+			}
+			if debugHTTPStream {
+				fmt.Fprintf(os.Stderr, "stream: n=%d err=%v\n", n, err)
+			}
+			if n > 0 {
+				total += int64(n)
+				if total > int64(httpMaxBodyBytes) && !r.consumed.Load() {
+					if r.host != nil {
+						r.host.Go(func(rt *goja.Runtime) {
+							err := &bodyLimitError{max: httpMaxBodyBytes}
+							r.emitTo("error", rt.NewGoError(err))
+							if r.onRequestError != nil {
+								r.onRequestError(err)
+							}
+						})
+					}
+					return
+				}
+				chunk := append([]byte(nil), buf[:n]...)
+				if r.host != nil {
+					r.host.Go(func(rt *goja.Runtime) { r.emitTo("data", r.chunkOf(chunk)) })
+				}
+			}
+			if err != nil {
+				// A broken body is an error, not an end: a truncated download that
+				// reports "end" would look like a complete file.
+				if err != io.EOF && r.host != nil {
+					e := err
+					r.host.Go(func(rt *goja.Runtime) {
+						r.emitTo("error", rt.NewGoError(e))
+					})
+				}
+				return
+			}
+		}
+	}()
+}
+
+// finish emits end (and close) once, after the last chunk.
+func (r *clientResponse) finish() {
+	if r.closed {
+		return
+	}
+	r.closed = true
+	r.emitTo("end")
+	r.emitTo("close")
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
 }
 
 func (r *clientResponse) emitTo(name string, args ...goja.Value) {
@@ -453,7 +580,11 @@ func (r *clientResponse) emitTo(name string, args ...goja.Value) {
 			panic(err)
 		}
 	}
-	r.listen[name] = nil
+	// data is not a one-time event: every chunk goes to the same listeners, and
+	// clearing them after the first one is how a download lost all but 3 KB.
+	if name != "data" {
+		r.listen[name] = nil
+	}
 }
 
 func (r *clientResponse) object() goja.Value {
@@ -474,6 +605,7 @@ func (r *clientResponse) object() goja.Value {
 	_ = obj.Set("headers", hdr)
 	_ = obj.Set("rawHeaders", rt.ToValue(r.raw))
 	_ = obj.Set("complete", true)
+	r.obj = obj
 
 	on := func(call goja.FunctionCall) goja.Value {
 		name := arg(call, 0).String()
@@ -496,6 +628,35 @@ func (r *clientResponse) object() goja.Value {
 		r.enc = arg(call, 0).String()
 		return obj
 	})
+	// pipe is what a download needs: the body goes into a writable while it
+	// arrives, so a 170 MB archive never sits in memory.
+	_ = obj.Set("pipe", func(call goja.FunctionCall) goja.Value {
+		dest := call.Argument(0)
+		destObj, ok := dest.(*goja.Object)
+		if !ok {
+			return dest
+		}
+		r.consumed.Store(true)
+		write, _ := goja.AssertFunction(destObj.Get("write"))
+		end, _ := goja.AssertFunction(destObj.Get("end"))
+		if fn, ok := goja.AssertFunction(r.rt.ToValue(func(call goja.FunctionCall) goja.Value {
+			if write != nil {
+				_, _ = write(destObj, call.Argument(0))
+			}
+			return goja.Undefined()
+		})); ok {
+			r.listen["data"] = append(r.listen["data"], fn)
+		}
+		if fn, ok := goja.AssertFunction(r.rt.ToValue(func(call goja.FunctionCall) goja.Value {
+			if end != nil {
+				_, _ = end(destObj)
+			}
+			return goja.Undefined()
+		})); ok {
+			r.listen["end"] = append(r.listen["end"], fn)
+		}
+		return dest
+	})
 	_ = obj.Set("pause", func(call goja.FunctionCall) goja.Value { return obj })
 	_ = obj.Set("resume", func(call goja.FunctionCall) goja.Value { return obj })
 	_ = obj.Set("destroy", func(call goja.FunctionCall) goja.Value { return goja.Undefined() })
@@ -505,45 +666,29 @@ func (r *clientResponse) object() goja.Value {
 // serveLate hands the events to a listener that was attached after the body had
 // already been read.
 func (r *clientResponse) serveLate(name string, fn goja.Callable) {
-	switch name {
-	case "data":
-		if len(r.body) > 0 {
-			if _, err := fn(goja.Undefined(), r.chunk()); err != nil {
-				panic(err)
-			}
-		}
-	case "end":
-		if _, err := fn(goja.Undefined()); err != nil {
-			panic(err)
-		}
-	case "close":
-		if _, err := fn(goja.Undefined()); err != nil {
-			panic(err)
-		}
-	}
+	// Streaming broke the old "the whole body is already here" shortcut: a
+	// listener that comes after the fact sees what is left of the stream, which
+	// for data means nothing once end was emitted. Saying that is better than
+	// replaying a body that is no longer in memory.
+	_ = fn
 }
 
 func (r *clientResponse) chunk() goja.Value {
+	return buffer.WrapBytes(r.rt, []byte{})
+}
+
+func (r *clientResponse) chunkOf(b []byte) goja.Value {
 	if r.enc != "" {
-		if s, ok := encodeString(r.body, r.enc); ok {
+		if s, ok := encodeString(b, r.enc); ok {
 			return r.rt.ToValue(s)
 		}
 	}
-	return buffer.WrapBytes(r.rt, r.body)
+	return buffer.WrapBytes(r.rt, b)
 }
 
 // flush emits data, end and close in order, once.
-func (r *clientResponse) flush() {
-	if r.emitted {
-		return
-	}
-	r.emitted = true
-	if len(r.body) > 0 {
-		r.emitTo("data", r.chunk())
-	}
-	r.emitTo("end")
-	r.emitTo("close")
-}
+// flush is gone: the body is no longer a buffer that gets replayed. stream()
+// sends the chunks as they arrive and finish() says when the body is over.
 
 func (cr *clientRequest) emit(name string, args ...goja.Value) {
 	for _, fn := range cr.listen[name] {

@@ -604,27 +604,68 @@ function createReadStream(path, options) {
   return stream;
 }
 
+// createWriteStream keeps one descriptor open and writes each chunk to it. The
+// earlier shape wrote the first chunk with writeFileSync and every later one with
+// appendFileSync: that reopens the file per chunk, which for a 169 MB archive is
+// thousands of open/write/close cycles. close() closes the descriptor, because a
+// downloader asks for exactly that before it trusts the file.
 function createWriteStream(path, options) {
   options = options || {};
   var fs = require('fs');
-  var first = true;
+  var fd = null;
+  var closed = false;
+  var endedByFinish = false;
+
+  function ensureOpen() {
+    if (fd === null) {
+      fd = fs.openSync(path, options.flags || 'w', options.mode);
+    }
+    return fd;
+  }
+
   var stream = new Writable({
     highWaterMark: options.highWaterMark,
     write: function (chunk, encoding, cb) {
       try {
-        if (first) {
-          fs.writeFileSync(path, chunk, options.encoding || undefined);
-          first = false;
-        } else {
-          fs.appendFileSync(path, chunk, options.encoding || undefined);
-        }
+        var enc = typeof encoding === 'string' ? encoding : (options.encoding || undefined);
+        fs.writeSync(ensureOpen(), chunk, 0, chunk.length, null, enc);
+        cb();
+      } catch (e) {
+        cb(e);
+      }
+    },
+    final: function (cb) {
+      try {
+        if (fd !== null) { fs.fsyncSync(fd); }
         cb();
       } catch (e) {
         cb(e);
       }
     }
   });
+
   stream.path = path;
+  stream.fd = null;
+  stream.bytesWritten = 0;
+  stream.close = function (cb) {
+    if (closed) {
+      if (typeof cb === 'function') process.nextTick(cb);
+      return;
+    }
+    closed = true;
+    try {
+      if (fd !== null) { fs.closeSync(fd); fd = null; }
+    } catch (e) {
+      if (typeof cb === 'function') { process.nextTick(function () { cb(e); }); }
+      return;
+    }
+    if (typeof cb === 'function') process.nextTick(cb);
+    // After end() the writable emits close itself; emitting again here made every
+    // download report its close twice.
+    if (!endedByFinish) { stream.emit('close'); }
+  };
+  stream.destroy = function () { try { stream.close(); } catch (e) { /* already gone */ } };
+  stream.on('finish', function () { endedByFinish = true; stream.close(); });
   return stream;
 }
 

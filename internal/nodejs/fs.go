@@ -2,11 +2,14 @@ package nodejs
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
@@ -346,6 +349,203 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// to them, so there is one implementation of Readable/Writable in the
 	// runtime. require() is the global one, set before any script runs.
 	exports.Set("createReadStream", streamFactory(rt, "createReadStream"))
+	// File descriptors: a writer that keeps one open is the shape a download
+	// needs, and writeFileSync per chunk reopens the file every time.
+	exports.Set("openSync", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		flags := "r"
+		if v := arg(call, 1); presentArg(v) {
+			flags = v.String()
+		}
+		mode := os.FileMode(0o666)
+		if v := arg(call, 2); presentArg(v) {
+			mode = os.FileMode(v.ToInteger())
+		}
+		f, err := os.OpenFile(p, openFlags(flags), mode)
+		if err != nil {
+			throw(rt, err, "open", p)
+		}
+		fd, err := registerFD(f)
+		if err != nil {
+			_ = f.Close()
+			throw(rt, err, "open", p)
+		}
+		return rt.ToValue(fd)
+	})
+
+	exports.Set("writeSync", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		data, off, length, pos, err := writeArgs(rt, call)
+		if err != nil {
+			panic(rt.NewTypeError(err.Error()))
+		}
+		f := lookupFD(fd)
+		if f == nil {
+			panic(rt.NewTypeError("EBADF: bad file descriptor " + strconv.Itoa(fd)))
+		}
+		if off > len(data) || off+length > len(data) {
+			panic(rt.NewTypeError("The value of \"offset\" is out of range"))
+		}
+		// A negative position means "where the descriptor stands", which is what
+		// an append or a plain write does; WriteAt(-1) is simply an error.
+		var n int
+		var werr error
+		if pos < 0 {
+			n, werr = f.Write(data[off : off+length])
+		} else {
+			n, werr = f.WriteAt(data[off:off+length], pos)
+		}
+		if werr != nil {
+			throw(rt, werr, "write", f.Name())
+		}
+		return rt.ToValue(n)
+	})
+
+	// open, read and close in their callback shape: yauzl (the zip reader
+	// playwright bundles) opens the archive, reads it in pieces and closes it that
+	// way, and an extract without them is an extract that never starts.
+	exports.Set("open", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		flags := "r"
+		if v := arg(call, 1); presentArg(v) {
+			flags = v.String()
+		}
+		mode := os.FileMode(0o666)
+		cb := firstCallable(call.Arguments[1:])
+		if v := arg(call, 2); presentArg(v) {
+			if _, isNum := v.Export().(float64); isNum {
+				mode = os.FileMode(v.ToInteger())
+			}
+		}
+		cb = firstCallable(call.Arguments[1:])
+		f, err := os.OpenFile(p, openFlags(flags), mode)
+		if err != nil {
+			callbackError(rt, cb, err)
+			return goja.Undefined()
+		}
+		fd, err := registerFD(f)
+		if err != nil {
+			_ = f.Close()
+			callbackError(rt, cb, err)
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null(), rt.ToValue(fd))
+		return goja.Undefined()
+	})
+
+	exports.Set("read", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		bufVal := arg(call, 1)
+		off := int(arg(call, 2).ToInteger())
+		length := int(arg(call, 3).ToInteger())
+		pos := int64(-1)
+		if n, ok := numberArg(arg(call, 4)); ok {
+			pos = n
+		}
+		cb := firstCallable(call.Arguments[5:])
+		f := lookupFD(fd)
+		if f == nil {
+			callbackError(rt, cb, fmt.Errorf("EBADF: bad file descriptor %d", fd))
+			return goja.Undefined()
+		}
+		raw := bytesOf(rt, bufVal)
+		if off < 0 || off+length > len(raw) {
+			callbackError(rt, cb, fmt.Errorf("The value of \"offset\" is out of range"))
+			return goja.Undefined()
+		}
+		slice := raw[off : off+length]
+		var n int
+		var err error
+		if pos < 0 {
+			n, err = f.Read(slice)
+		} else {
+			n, err = f.ReadAt(slice, pos)
+		}
+		// Copy what came back into the caller's buffer.
+		copy(raw[off:off+length], slice)
+		if err != nil && err != io.EOF {
+			callbackError(rt, cb, err)
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null(), rt.ToValue(n), bufVal)
+		return goja.Undefined()
+	})
+
+	// fstat answers for an open descriptor, which is how yauzl asks about the
+	// archive it just opened.
+	exports.Set("fstatSync", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		f := lookupFD(fd)
+		if f == nil {
+			panic(rt.NewTypeError("EBADF: bad file descriptor " + strconv.Itoa(fd)))
+		}
+		fi, err := f.Stat()
+		if err != nil {
+			throw(rt, err, "fstat", f.Name())
+		}
+		return stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint"))
+	})
+
+	exports.Set("fstat", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		opts := arg(call, 1)
+		cb := firstCallable(call.Arguments[1:])
+		f := lookupFD(fd)
+		if f == nil {
+			callbackError(rt, cb, fmt.Errorf("EBADF: bad file descriptor %d", fd))
+			return goja.Undefined()
+		}
+		fi, err := f.Stat()
+		if err != nil {
+			callbackError(rt, cb, err)
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null(), stats(rt, fi, argOptionBool(rt, opts, "bigint")))
+		return goja.Undefined()
+	})
+
+	exports.Set("close", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		cb := firstCallable(call.Arguments[1:])
+		f := lookupFD(fd)
+		if f == nil {
+			callbackError(rt, cb, fmt.Errorf("EBADF: bad file descriptor %d", fd))
+			return goja.Undefined()
+		}
+		unregisterFD(fd)
+		if err := f.Close(); err != nil {
+			callbackError(rt, cb, err)
+			return goja.Undefined()
+		}
+		callbackLater(rt, cb, goja.Null())
+		return goja.Undefined()
+	})
+
+	exports.Set("closeSync", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		f := lookupFD(fd)
+		if f == nil {
+			panic(rt.NewTypeError("EBADF: bad file descriptor " + strconv.Itoa(fd)))
+		}
+		unregisterFD(fd)
+		if err := f.Close(); err != nil {
+			throw(rt, err, "close", f.Name())
+		}
+		return goja.Undefined()
+	})
+
+	exports.Set("fsyncSync", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		f := lookupFD(fd)
+		if f == nil {
+			panic(rt.NewTypeError("EBADF: bad file descriptor " + strconv.Itoa(fd)))
+		}
+		if err := f.Sync(); err != nil {
+			throw(rt, err, "fsync", f.Name())
+		}
+		return goja.Undefined()
+	})
+
 	exports.Set("createWriteStream", streamFactory(rt, "createWriteStream"))
 
 	constants := rt.NewObject()
@@ -357,6 +557,137 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	_ = exports.Set("constants", constants)
 
 	definePromises(rt, exports)
+}
+
+// fds maps the numbers scripts get from openSync to the file they name. Node
+// hands out small integers; the same here, counted from 10 and reused.
+var (
+	fdMu    sync.Mutex
+	fdTable = map[int]*os.File{}
+	fdNext  = 10
+)
+
+func registerFD(f *os.File) (int, error) {
+	fdMu.Lock()
+	defer fdMu.Unlock()
+	for {
+		fd := fdNext
+		fdNext++
+		if fdNext > 1<<20 {
+			fdNext = 10
+		}
+		if _, used := fdTable[fd]; used {
+			continue
+		}
+		fdTable[fd] = f
+		return fd, nil
+	}
+}
+
+func lookupFD(fd int) *os.File {
+	fdMu.Lock()
+	defer fdMu.Unlock()
+	return fdTable[fd]
+}
+
+func unregisterFD(fd int) {
+	fdMu.Lock()
+	defer fdMu.Unlock()
+	delete(fdTable, fd)
+}
+
+// callbackError hands an error to the callback the node way: it is the first
+// argument, and nothing follows it.
+func callbackError(rt *goja.Runtime, cb goja.Value, err error) {
+	if cb == nil || goja.IsUndefined(cb) {
+		return
+	}
+	callbackLater(rt, cb, rt.ToValue(nodeErr(rt, err, "", "")))
+}
+
+// firstCallable picks the first function among the arguments, which is where a
+// callback sits no matter how many optional arguments came before it.
+func firstCallable(args []goja.Value) goja.Value {
+	for _, a := range args {
+		if _, ok := goja.AssertFunction(a); ok {
+			return a
+		}
+	}
+	return goja.Undefined()
+}
+
+// numberArg reads a JS number. goja exports whole numbers as int64 and fractional
+// ones as float64; checking only one of the two silently ignored the other, which
+// is how every read position became "the start of the file".
+func numberArg(v goja.Value) (int64, bool) {
+	if !presentArg(v) {
+		return 0, false
+	}
+	switch n := v.Export().(type) {
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	}
+	return 0, false
+}
+
+// presentArg says whether an argument was given at all.
+func presentArg(v goja.Value) bool {
+	return v != nil && !goja.IsUndefined(v) && !goja.IsNull(v)
+}
+
+// openFlags turns node's flag string into the Go flag bits.
+func openFlags(flags string) int {
+	switch flags {
+	case "r":
+		return os.O_RDONLY
+	case "r+":
+		return os.O_RDWR
+	case "w":
+		return os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	case "w+":
+		return os.O_RDWR | os.O_CREATE | os.O_TRUNC
+	case "a":
+		return os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	case "a+":
+		return os.O_RDWR | os.O_CREATE | os.O_APPEND
+	case "wx", "xw":
+		return os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	case "ax":
+		return os.O_WRONLY | os.O_CREATE | os.O_APPEND | os.O_EXCL
+	}
+	return os.O_RDONLY
+}
+
+// writeArgs reads both shapes node accepts: (fd, buffer, offset, length,
+// position) and (fd, string, position, encoding).
+func writeArgs(rt *goja.Runtime, call goja.FunctionCall) (data []byte, off, length int, pos int64, err error) {
+	value := arg(call, 1)
+	pos = -1
+	if s, ok := value.Export().(string); ok {
+		data = []byte(s)
+		if n, ok := numberArg(arg(call, 2)); ok {
+			pos = n
+		}
+		return data, 0, len(data), pos, nil
+	}
+	data = bytesOf(rt, value)
+	if v := arg(call, 2); presentArg(v) {
+		off = int(v.ToInteger())
+	}
+	length = len(data)
+	if v := arg(call, 3); presentArg(v) {
+		length = int(v.ToInteger())
+	} else {
+		length = len(data) - off
+	}
+	if n, ok := numberArg(arg(call, 4)); ok {
+		pos = n
+	}
+	return data, off, length, pos, nil
 }
 
 // RequireFSPromises makes require("fs/promises") answer with fs.promises.

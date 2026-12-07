@@ -20,15 +20,17 @@ var coreModules = map[string]bool{
 	"path": true, "path/posix": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
-	"buffer": true, "url": true,
+	"buffer": true,
 	"errors": true, "eventloop": true, "goutil": true,
 	"assert": true,
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
 	"stream": true, "util": true, "readline": true, "module": true,
 	"async_hooks": true, "stream/promises": true, "inspector": true, "vm": true,
+	"url":  true,
+	"zlib": true,
 	// The shapes a bundled library loads; the work they would do is refused.
-	"net": true, "tls": true, "zlib": true, "dns": true, "constants": true, "http2": true,
+	"net": true, "tls": true, "dns": true, "constants": true, "http2": true,
 	// form-data: what a Bruno script uses to build a multipart body
 	"form-data": true,
 	// chai is pinned (4.3.1) for the Bruno-style runner: a test script asserts

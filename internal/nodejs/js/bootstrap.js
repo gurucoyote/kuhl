@@ -98,3 +98,30 @@
     return origFrom.call(Buffer, value, encoding, length);
   };
 })();
+
+// readUInt64LE and compare: yauzl reads the zip64 fields with the first and a
+// library that sorts buffers uses the second. goja_nodejs has neither.
+(function () {
+  if (typeof Buffer !== 'function' || !Buffer.prototype) return;
+  var proto = Buffer.prototype;
+  if (typeof proto.readUInt64LE !== 'function') {
+    proto.readUInt64LE = function readUInt64LE(offset) {
+      offset = offset >>> 0;
+      var lo = proto.readUInt32LE.call(this, offset);
+      var hi = proto.readUInt32LE.call(this, offset + 4);
+      // Beyond 2^53 the value is not exact as a number; that is where a zip
+      // archive stops being readable by this method, and node has the same limit.
+      return hi * 4294967296 + lo;
+    };
+  }
+  if (typeof proto.readBigUInt64LE !== 'function') {
+    proto.readBigUInt64LE = function readBigUInt64LE(offset) {
+      return BigInt(proto.readUInt64LE.call(this, offset));
+    };
+  }
+  if (typeof proto.compare !== 'function') {
+    proto.compare = function compare(target) {
+      return Buffer.compare(this, target);
+    };
+  }
+})();
