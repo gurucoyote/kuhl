@@ -7,6 +7,7 @@
 package kuhl
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -145,12 +146,18 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 	})
 }
 
-// printWrapper turns -p "<expr>" into code that prints the value the way a
-// terminal user expects: strings bare, everything else as JSON.
-func printWrapper(expr string) string {
+// printWrapper turns -p "<code>" into code that prints the value of the last
+// expression, the way node -p does: the argument is a script, not an
+// expression, so "1+1; 2+2" answers 4 and a declaration may come first.
+// eval() in a function scope gives exactly that completion value and keeps
+// its declarations out of the global object.
+func printWrapper(code string) string {
+	quoted, err := json.Marshal(code)
+	if err != nil {
+		quoted = []byte(`""`)
+	}
 	return `(function () {
-  var v = (` + expr + `
-);
+  var v = eval(` + string(quoted) + `);
   if (typeof v === "string") { process.stdout.write(v + "\n"); return; }
   if (typeof v === "undefined") { process.stdout.write("undefined\n"); return; }
   try { process.stdout.write(JSON.stringify(v) + "\n"); }
