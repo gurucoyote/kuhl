@@ -57,6 +57,22 @@ func CheckIntegrity(data []byte, integrity string) error {
 
 // Extract unpacks a package tarball into dir. npm tarballs wrap everything in
 // a top-level "package/" directory; that part is stripped.
+// escapesPackage reports whether a tar entry name can leave the package
+// directory. ".." only counts as a whole segment: foo..bar.js is a legal name,
+// and the old substring check refused it.
+func escapesPackage(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || filepath.IsAbs(name) ||
+		strings.Contains(name, ":") || strings.Contains(name, "\x00") {
+		return true
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 func Extract(data []byte, dir string) error {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -86,7 +102,11 @@ func Extract(data []byte, dir string) error {
 		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("tarball entry %q is not a regular file: links are refused", hdr.Name)
 		}
-		if filepath.IsAbs(name) || strings.Contains(name, "..") {
+		// A tar path uses forward slashes, but archives built on Windows carry
+		// backslashes; they are separators there, so they are normalized before
+		// the check instead of being treated as part of a file name.
+		name = strings.ReplaceAll(name, "\\", "/")
+		if escapesPackage(name) {
 			return fmt.Errorf("tarball entry %q escapes the package directory", hdr.Name)
 		}
 		if hdr.Size > maxFileSize {

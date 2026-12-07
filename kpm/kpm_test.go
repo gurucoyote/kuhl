@@ -394,3 +394,45 @@ func TestHelpReturnsInsteadOfExiting(t *testing.T) {
 		t.Fatalf("kpm list --help returned %d, want 0", code)
 	}
 }
+
+// TestExtractAcceptsDotsInNames: ".." is only an escape as a whole path
+// segment. A file called foo..bar.js is legal and used to be refused.
+func TestExtractAcceptsDotsInNames(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("x")
+	_ = tw.WriteHeader(&tar.Header{Name: "package/foo..bar.js", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(body)
+	_ = tw.WriteHeader(&tar.Header{Name: "package/sub/..hidden/x.js", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(body)
+	tw.Close()
+	gz.Close()
+
+	dir := t.TempDir()
+	if err := Extract(buf.Bytes(), dir); err != nil {
+		t.Fatalf("legal names were refused: %v", err)
+	}
+	for _, want := range []string{"foo..bar.js", filepath.Join("sub", "..hidden", "x.js")} {
+		if _, err := os.Stat(filepath.Join(dir, want)); err != nil {
+			t.Errorf("%s missing after extract: %v", want, err)
+		}
+	}
+}
+
+// TestExtractRefusesBackslashEscape: a Windows-built archive can carry
+// backslashes, and "..\\evil" is an escape on Windows even though it is a
+// harmless file name on Linux.
+func TestExtractRefusesBackslashEscape(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("x")
+	_ = tw.WriteHeader(&tar.Header{Name: "package/..\\evil.js", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(body)
+	tw.Close()
+	gz.Close()
+	if err := Extract(buf.Bytes(), t.TempDir()); err == nil {
+		t.Fatal("extract accepted a backslash escape")
+	}
+}

@@ -167,12 +167,27 @@ func pickCondition(m map[string]any) (string, bool) {
 	return "", false
 }
 
+// targetInside reports whether an "exports" target stays inside the package.
+// A target like "../outside.js" is not a file to load: Node refuses it with
+// ERR_INVALID_PACKAGE_TARGET, and joining it would leave the package silently.
+func targetInside(root, target string) bool {
+	if target == "" || filepath.IsAbs(target) || strings.HasPrefix(target, "/") {
+		return false
+	}
+	p := filepath.Join(root, target)
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return !filepath.IsAbs(rel)
+}
+
 // resolvePackageDir maps a subpath inside one package directory to a file,
 // honouring "exports" first and falling back to the file/directory rules.
 func resolvePackageDir(root string, sub string) (string, bool) {
 	pkg, ok := readPackageJSON(filepath.Join(root, "package.json"))
 	if ok && pkg.Exports != nil {
-		if target, ok := resolveExports(pkg.Exports, sub); ok {
+		if target, ok := resolveExports(pkg.Exports, sub); ok && targetInside(root, target) {
 			p := filepath.Join(root, target)
 			if found, ok := resolveAsFileOrDirectory(p); ok {
 				return found, true

@@ -120,8 +120,12 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 			// A package that lists "exports" answers only for the paths it
 			// names; loading the file anyway hides the package's boundary.
 			if pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json")); ok && pkg.Exports != nil {
-				if _, exported := resolveExports(pkg.Exports, sub); !exported {
+				target, exported := resolveExports(pkg.Exports, sub)
+				if !exported {
 					return nil, &notExportedError{pkg: pkgName, sub: sub}
+				}
+				if !targetInside(pkgDir, target) {
+					return nil, &invalidTargetError{pkg: pkgName, sub: sub, target: target}
 				}
 			}
 			return nil, errModuleNotFound
@@ -135,6 +139,13 @@ type notExportedError struct{ pkg, sub string }
 
 func (e *notExportedError) Error() string {
 	return "package subpath '" + e.sub + "' is not defined by \"exports\" in " + e.pkg
+}
+
+// invalidTargetError marks an "exports" target that points out of the package.
+type invalidTargetError struct{ pkg, sub, target string }
+
+func (e *invalidTargetError) Error() string {
+	return "invalid exports target '" + e.target + "' for '" + e.sub + "' in " + e.pkg
 }
 
 // esmOnlyError marks a package that has no CommonJS entry at all.
@@ -366,6 +377,14 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
 			return newJSError(rt, cause.Error(), map[string]any{"code": "ERR_MODULE_SYNTAX"})
 		}
+	}
+	if e, ok := cause.(*invalidTargetError); ok {
+		text := "Cannot require '" + id + "': package '" + e.pkg + "' has an invalid \"exports\" target '" +
+			e.target + "' (it points outside the package)."
+		return newJSError(rt, text, map[string]any{
+			"code":         "ERR_INVALID_PACKAGE_TARGET",
+			"requireStack": []string{},
+		})
 	}
 	if e, ok := cause.(*notExportedError); ok {
 		text := "Cannot require '" + id + "': package '" + e.pkg + "' does not export '" + e.sub +

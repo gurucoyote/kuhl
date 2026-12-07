@@ -545,7 +545,7 @@ func TestRequireExportsAndNodePath(t *testing.T) {
 	dir := filepath.Join(testdata, "np")
 	env := []string{"NODE_PATH=" + dir, "WORKDIR=" + workdir}
 	r := runEnv(t, dir, env, "require_exports.js")
-	want := "pkg: root-ok\npkg/other: ERR_PACKAGE_PATH_NOT_EXPORTED\n"
+	want := "pkg: root-ok\npkg/other: ERR_PACKAGE_PATH_NOT_EXPORTED\nevil: refused ERR_INVALID_PACKAGE_TARGET\n"
 	if r.stdout != want {
 		t.Fatalf("stdout %q, want %q (stderr %q)", r.stdout, want, r.stderr)
 	}

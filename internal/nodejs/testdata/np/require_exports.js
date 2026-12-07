@@ -10,3 +10,10 @@ try {
 } catch (e) {
   console.log("pkg/other: " + (e.code || e.message));
 }
+
+// An exports target that points out of the package is not a file to load.
+try {
+  console.log("evil:", require("evil"));
+} catch (e) {
+  console.log("evil: refused " + (e.code || ""));
+}
