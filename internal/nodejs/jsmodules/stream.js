@@ -528,13 +528,19 @@ Transform.prototype._write = function (chunk, encoding, cb) {
 
 Transform.prototype._read = function () {};
 
-// end() closes the writable side; for a Transform the readable side ends
-// with it, otherwise a piped consumer would wait for an end that never comes.
-Transform.prototype.end = function (chunk, encoding, cb) {
-  var result = Writable.prototype.end.call(this, chunk, encoding, cb);
-  var state = this._readableState;
-  if (state && !state.ended) this.push(null);
-  return result;
+// flush() belongs to the end of the stream: its output is pushed after the
+// last chunk and only then does the readable side end. It has to run from
+// _final, because end() can be called while a transform is still running.
+Transform.prototype._final = function (cb) {
+  var self = this;
+  function done(err, data) {
+    if (err) return cb(err);
+    if (data !== null && data !== undefined) self.push(data);
+    self.push(null);
+    cb();
+  }
+  if (typeof this._flushFn === "function") this._flushFn.call(this, done);
+  else done();
 };
 
 // ---------------------------------------------------------------- PassThrough
@@ -551,7 +557,23 @@ function createReadStream(path, options) {
   options = options || {};
   var hwm = options.highWaterMark || 64 * 1024;
   var fs = require('fs');
-  var data = fs.readFileSync(path);
+  // Node answers a missing file with an "error" event on the returned stream,
+  // not with a throw: callers attach the listener after the call.
+  var data = null;
+  var readErr = null;
+  try {
+    data = fs.readFileSync(path);
+  } catch (e) {
+    readErr = e;
+  }
+  if (readErr) {
+    var failed = new Readable({ read: function () {} });
+    failed.path = path;
+    // Node reports the open failure after the current tick's work, not
+    // between it; a timer keeps that order for listeners attached right after.
+    setTimeout(function () { failed.emit("error", readErr); }, 0);
+    return failed;
+  }
   var start = options.start || 0;
   var end = options.end === undefined ? data.length : options.end + 1;
   data = data.subarray(start, end);
