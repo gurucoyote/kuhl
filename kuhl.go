@@ -195,6 +195,9 @@ Options:
   -p, --print <code>   evaluate the code, print the result, exit
   -v, --version        print the version this runtime reports
   -h, --help           print this help
+  --allow-process <n>  let scripts start the program <n> (path, name or *);
+                       repeatable. Without it child_process loads but every
+                       start is refused. Playwright needs the browser path.
 
 The script runs as a CommonJS module: require(), module, exports, __filename
 and __dirname are available. Without a script, %s reads the program from
