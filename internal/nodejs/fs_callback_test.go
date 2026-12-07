@@ -1,6 +1,9 @@
 package nodejs_test
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 // TestFsCallbackForms: node answers the same fs work in three shapes, and a
 // library picks whichever it was written against. playwright's installer calls
@@ -30,7 +33,8 @@ setTimeout(function () {
 // carry BigInt values, not Numbers. playwright's installer locks its directory
 // with stat and bigint and stops silently before it downloads anything.
 func TestFsStatBigInt(t *testing.T) {
-	t.Skip("known gap, tracked as kuhl-5iv.9: playwright install stops silently at its directory lock")
+	// Fixed: playwright's installer locks its directory with stat and bigint, and
+	// with Number there the lock never settled.
 	r := run(t, t.TempDir(), "-e", `
 require("fs").promises.stat("/tmp", { bigint: true }).then(function (s) {
   console.log(typeof s.size, typeof s.mtimeMs);
@@ -39,4 +43,34 @@ require("fs").promises.stat("/tmp", { bigint: true }).then(function (s) {
 	if want := "bigint bigint\n"; r.stdout != want {
 		t.Fatalf("stat with bigint gave %q, want %q", r.stdout, want)
 	}
+}
+
+// TestFsUtimes: the lock that playwright's installer takes touches the mtime of
+// its lock directory. Without utimes the lock awaited a callback that could
+// never come, and the whole install went quiet with exit 0.
+func TestFsUtimes(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/touched"
+	if err := osWriteFile(file, "x", 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, dir, "-e", `
+var fs = require("fs");
+var when = new Date(1600000000000);
+fs.utimesSync("touched", when, when);
+console.log("mtime:" + Math.round(fs.statSync("touched").mtimeMs));
+fs.utimes("touched", when, when, function (e) { console.log("cb:" + (e === null)); });
+fs.promises.utimes("touched", when, when).then(function () { console.log("promise:ok"); });
+fs.utimes("missing", when, when, function (e) { console.log("missing:" + (e && e.code)); });
+`)
+	// missing comes before the async answers: the ENOENT callback of a missing
+	// path is ready first, as in node.
+	want := "mtime:1600000000000\nmissing:ENOENT\ncb:true\npromise:ok\n"
+	if r.stdout != want {
+		t.Fatalf("utimes\n  got  %q\n  want %q\n  stderr %q", r.stdout, want, r.stderr)
+	}
+}
+
+func osWriteFile(path, content string, mode uint32) error {
+	return os.WriteFile(path, []byte(content), os.FileMode(mode))
 }

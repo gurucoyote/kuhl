@@ -181,6 +181,9 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	}())
 
 	p.obj = obj
+	// A forked child speaks over descriptor 3 (NODE_CHANNEL_FD): process.send and
+	// "message" come from there.
+	installChildIPC(rt, p)
 	_ = rt.Set("process", obj)
 	// The state hangs on the runtime, not in a package variable: two kuhl.Run
 	// calls in one host are two runtimes, and a global made tty and

@@ -2,6 +2,8 @@ package nodejs
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -195,7 +197,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		if err != nil {
 			throw(rt, err, "stat", p)
 		}
-		return stats(rt, fi)
+		return stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint"))
 	})
 
 	exports.Set("lstatSync", func(call goja.FunctionCall) goja.Value {
@@ -204,7 +206,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		if err != nil {
 			throw(rt, err, "lstat", p)
 		}
-		return stats(rt, fi)
+		return stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint"))
 	})
 
 	exports.Set("realpathSync", func(call goja.FunctionCall) goja.Value {
@@ -214,6 +216,22 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			throw(rt, err, "realpath", p)
 		}
 		return rt.ToValue(real)
+	})
+
+	// utimes sets the access and modification time. Playwright's installer takes
+	// a directory lock that touches the lock's mtime; without this name the lock
+	// awaited a callback that could never come, and the whole install went quiet.
+	exports.Set("utimesSync", func(call goja.FunctionCall) goja.Value {
+		p := arg(call, 0).String()
+		atime, okA := jsTime(arg(call, 1))
+		mtime, okM := jsTime(arg(call, 2))
+		if !okA || !okM {
+			panic(rt.NewTypeError("The \"atime\" and \"mtime\" arguments must be a Date or a number"))
+		}
+		if err := os.Chtimes(p, atime, mtime); err != nil {
+			throw(rt, err, "utime", p)
+		}
+		return goja.Undefined()
 	})
 
 	exports.Set("readlinkSync", func(call goja.FunctionCall) goja.Value {
@@ -286,7 +304,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			callbackLater(rt, cb, nodeErrObj(rt, err, "stat", p), goja.Undefined())
 			return goja.Undefined()
 		}
-		callbackLater(rt, cb, goja.Null(), stats(rt, fi))
+		callbackLater(rt, cb, goja.Null(), stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint")))
 		return goja.Undefined()
 	})
 
@@ -298,7 +316,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			callbackLater(rt, cb, nodeErrObj(rt, err, "lstat", p), goja.Undefined())
 			return goja.Undefined()
 		}
-		callbackLater(rt, cb, goja.Null(), stats(rt, fi))
+		callbackLater(rt, cb, goja.Null(), stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint")))
 		return goja.Undefined()
 	})
 
@@ -370,7 +388,7 @@ var __wrapPromise = function (fn) {
 var __p = __nodeExports;
 __p.promises = {};
 ['readFile','writeFile','appendFile','readdir','stat','lstat','mkdir','mkdtemp','rm',
- 'unlink','rmdir','rename','copyFile','realpath','readlink','chmod','access'
+ 'unlink','rmdir','rename','copyFile','realpath','readlink','chmod','access','utimes'
 ].forEach(function (name) {
   __p.promises[name] = __wrapPromise(__p[name + 'Sync']);
 });
@@ -380,7 +398,7 @@ __p.promises.constants = __p.constants;
 // it exists because libraries call fs.realpath(path, cb) and would otherwise
 // find the name missing (playwright's installer does exactly that).
 ['readFile','writeFile','appendFile','readdir','stat','lstat','mkdir','mkdtemp','rm',
- 'unlink','rmdir','rename','copyFile','realpath','readlink','chmod','access'
+ 'unlink','rmdir','rename','copyFile','realpath','readlink','chmod','access','utimes'
 ].forEach(function (name) {
   if (typeof __p[name] === 'function') return;
   __p[name] = function () {
@@ -475,21 +493,65 @@ func dirent(rt *goja.Runtime, name string, isDir, isLink bool) *goja.Object {
 	return o
 }
 
-func stats(rt *goja.Runtime, fi os.FileInfo) *goja.Object {
+// stats builds the object fs.stat answers with. With bigint the numbers are
+// BigInt values, as in node - playwright's installer takes a directory lock that
+// reads size and mtimeMs as BigInt, and with Number there the lock never settles.
+func stats(rt *goja.Runtime, fi os.FileInfo, bigint bool) *goja.Object {
 	o := rt.NewObject()
-	_ = o.Set("size", fi.Size())
-	_ = o.Set("mode", uint32(fi.Mode().Perm()))
+	setNum(o, "size", bigint, fi.Size())
+	setNum(o, "mode", bigint, int64(uint32(fi.Mode().Perm())))
 	// These are Date objects in Node: code calls mtime.getTime().
 	_ = o.Set("mtime", jsDate(rt, fi.ModTime()))
-	_ = o.Set("mtimeMs", float64(fi.ModTime().UnixNano())/1e6)
+	setNumFloat(o, "mtimeMs", bigint, float64(fi.ModTime().UnixNano())/1e6)
 	_ = o.Set("atime", jsDate(rt, time.Now()))
 	_ = o.Set("ctime", jsDate(rt, fi.ModTime()))
 	_ = o.Set("birthtime", jsDate(rt, fi.ModTime()))
+	setNumFloat(o, "atimeMs", bigint, float64(time.Now().UnixNano())/1e6)
+	setNumFloat(o, "ctimeMs", bigint, float64(fi.ModTime().UnixNano())/1e6)
+	setNumFloat(o, "birthtimeMs", bigint, float64(fi.ModTime().UnixNano())/1e6)
+	statExtras(rt, o, fi, bigint)
 	isDir, isLink := fi.IsDir(), fi.Mode()&os.ModeSymlink != 0
 	_ = o.Set("isFile", func() bool { return fi.Mode().IsRegular() })
 	_ = o.Set("isDirectory", func() bool { return isDir })
 	_ = o.Set("isSymbolicLink", func() bool { return isLink })
 	return o
+}
+
+// setNum writes a whole number as Number, or as BigInt when bigint is asked for.
+// jsTime reads a Date or a number of seconds, the two shapes node accepts for a
+// timestamp.
+func jsTime(v goja.Value) (time.Time, bool) {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return time.Time{}, false
+	}
+	switch x := v.Export().(type) {
+	case time.Time:
+		return x, true
+	case float64:
+		sec := int64(x)
+		return time.Unix(sec, int64((x-float64(sec))*1e9)), true
+	case int64:
+		return time.Unix(x, 0), true
+	}
+	return time.Time{}, false
+}
+
+func setNum(o *goja.Object, name string, bigint bool, v int64) {
+	if bigint {
+		_ = o.Set(name, big.NewInt(v))
+		return
+	}
+	_ = o.Set(name, v)
+}
+
+// setNumFloat rounds a millisecond value the way node does and writes it in the
+// requested shape.
+func setNumFloat(o *goja.Object, name string, bigint bool, v float64) {
+	if bigint {
+		_ = o.Set(name, big.NewInt(int64(math.Round(v))))
+		return
+	}
+	_ = o.Set(name, v)
 }
 
 func isDir(p string) bool {

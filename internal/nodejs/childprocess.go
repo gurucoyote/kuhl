@@ -40,6 +40,15 @@ func init() {
 			}
 			return child.obj
 		})
+		_ = exports.Set("fork", func(call goja.FunctionCall) goja.Value {
+			// fork keeps its permission rule: the program is kuhl itself, and that
+			// path has to be allowed like any other.
+			child, err := forkChild(rt, call)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			return child.obj
+		})
 		_ = exports.Set("execFile", func(call goja.FunctionCall) goja.Value {
 			child, err := spawnChild(rt, call)
 			if err != nil {
@@ -76,8 +85,9 @@ func init() {
 			}
 			return out
 		})
-		// A script that asks for a shell gets the policy, not a shell.
-		for _, name := range []string{"exec", "execSync", "fork"} {
+		// A script that asks for a shell gets the policy, not a shell. fork is not
+		// in this list: it has a real channel now (ipc.go).
+		for _, name := range []string{"exec", "execSync"} {
 			name := name
 			_ = exports.Set(name, func(goja.FunctionCall) goja.Value {
 				panic(rt.NewGoError(fmt.Errorf(
@@ -391,6 +401,8 @@ type childProcess struct {
 	stdout *childStream
 	stderr *childStream
 	extra  []*childStream
+	// ipc is the fork channel: messages instead of bytes.
+	ipc *ipcChannel
 
 	done     chan struct{}
 	exitCode int
@@ -469,9 +481,13 @@ func envList(rt *goja.Runtime, v goja.Value) []string {
 
 // spawnChild starts a program and returns the JS child object.
 func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error) {
-	command := call.Argument(0).String()
-	args := stringList(call.Argument(1))
-	opts := argObject(rt, call.Argument(2))
+	return spawnChildFrom(rt, call, call.Argument(0).String(), stringList(call.Argument(1)), argObject(rt, call.Argument(2)), false)
+}
+
+// spawnChildFrom is spawn with the command already read. fork uses it: the
+// program is process.execPath, the arguments begin with the module, and the
+// first extra descriptor carries the channel instead of a byte stream.
+func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, args []string, opts *goja.Object, forked bool) (*childProcess, error) {
 
 	// The shell check comes first: a script that asked for a shell must learn
 	// that, not that the program is not allowed.
@@ -520,6 +536,10 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error)
 		if i < len(stdio) {
 			return stdioMode(stdio[i])
 		}
+		// fork always gets a channel on descriptor 3, as in node.
+		if forked && i == 3 {
+			return "ipc"
+		}
 		return "pipe"
 	}
 
@@ -567,11 +587,12 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error)
 	// Descriptors 3 and up are Playwright's CDP channel. They exist only on Unix;
 	// the helper says so instead of pretending.
 	extraCount := 0
-	for i := 3; i < len(stdio); i++ {
-		if mode(i) == "pipe" {
+	for i := 3; i < len(stdio) || (forked && i == 3); i++ {
+		if m := mode(i); m == "pipe" || m == "ipc" {
 			extraCount++
 		}
 	}
+	var ipcFile *os.File
 	if extraCount > 0 {
 		pairs, err := socketPairs(extraCount)
 		if err != nil {
@@ -585,14 +606,39 @@ func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error)
 				host: state.host, events: &childEvents{}, file: pair.parent,
 			}
 			child.extra = append(child.extra, st)
+			// The channel is not a byte stream: its lines are messages.
+			if forked && i == 0 {
+				ipcFile = pair.parent
+				continue
+			}
 			go st.readLoop(pair.parent)
 		}
+	}
+
+	// The child learns the descriptor number from the environment, as in node.
+	if forked {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, "NODE_CHANNEL_FD=3", "NODE_CHANNEL_SERIALIZATION_MODE=json")
 	}
 
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	child.pid = cmd.Process.Pid
+	if ipcFile != nil {
+		child.ipc = newIPCChannel(ipcFile)
+		ipc := child.ipc
+		go ipc.readLoop(func(msg any) {
+			if state.host == nil {
+				return
+			}
+			state.host.Go(func(rt *goja.Runtime) {
+				emitEvent(rt, child.events, "message", rt.ToValue(msg), nil)
+			})
+		})
+	}
 
 	// Node keeps its event loop open while a child runs; goja ends it as soon as
 	// no timer is left, which would drop the child's output. One idle interval
@@ -676,6 +722,22 @@ func (c *childProcess) object(rt *goja.Runtime, host *liveHost) *goja.Object {
 	_ = obj.Set("once", listen(true))
 	_ = obj.Set("pid", c.pid)
 	_ = obj.Set("spawnfile", c.cmd.Path)
+	if c.ipc != nil {
+		// The channel of a fork: messages in both directions, not bytes.
+		_ = obj.Set("connected", true)
+		_ = obj.Set("channel", nil)
+		_ = obj.Set("send", func(call goja.FunctionCall) goja.Value {
+			if err := c.ipc.send(call.Argument(0)); err != nil {
+				return rt.ToValue(false)
+			}
+			return rt.ToValue(true)
+		})
+		_ = obj.Set("disconnect", func(call goja.FunctionCall) goja.Value {
+			c.ipc.close()
+			_ = obj.Set("connected", false)
+			return goja.Undefined()
+		})
+	}
 	if c.stdin != nil {
 		_ = obj.Set("stdin", c.stdin.attach(rt))
 	}
