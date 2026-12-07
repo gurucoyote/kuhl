@@ -70,6 +70,21 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		return rt.ToValue(err == nil)
 	})
 
+	// mkdtempSync: a temporary directory with the given prefix. Playwright makes
+	// its artifacts directory with it before it starts the browser.
+	exports.Set("mkdtempSync", func(call goja.FunctionCall) goja.Value {
+		prefix := arg(call, 0).String()
+		if prefix == "" {
+			panic(rt.NewTypeError("mkdtempSync: the prefix must be a non-empty string"))
+		}
+		dir := filepath.Dir(prefix)
+		base := filepath.Base(prefix)
+		created, err := os.MkdirTemp(dir, base+"*")
+		if err != nil {
+			throw(rt, err, "mkdtemp", prefix)
+		}
+		return rt.ToValue(created)
+	})
 	exports.Set("mkdirSync", func(call goja.FunctionCall) goja.Value {
 		p := arg(call, 0).String()
 		opts := arg(call, 1)
@@ -354,7 +369,7 @@ var __wrapPromise = function (fn) {
 };
 var __p = __nodeExports;
 __p.promises = {};
-['readFile','writeFile','appendFile','readdir','stat','lstat','mkdir','rm',
+['readFile','writeFile','appendFile','readdir','stat','lstat','mkdir','mkdtemp','rm',
  'unlink','rmdir','rename','copyFile','realpath','readlink','chmod','access'
 ].forEach(function (name) {
   __p.promises[name] = __wrapPromise(__p[name + 'Sync']);

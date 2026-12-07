@@ -963,3 +963,30 @@ pass assert style
 		t.Fatalf("chai output changed:\n got %q\nwant %q", r.stdout, want)
 	}
 }
+
+func TestMkdtempSync(t *testing.T) {
+	r := run(t, testdata, "-e", `
+var fs = require("fs");
+var path = require("path");
+var dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "kuhl-probe-"));
+var st = fs.statSync(dir);
+console.log("dir:" + st.isDirectory(), path.basename(dir).indexOf("kuhl-probe-") === 0);
+fs.rmdirSync(dir);
+`)
+	if strings.TrimSpace(r.stdout) != "dir:true true" {
+		t.Fatalf("mkdtempSync: %q (stderr %q)", r.stdout, r.stderr)
+	}
+}
+
+func TestMkdtempPromise(t *testing.T) {
+	r := run(t, testdata, "-e", `
+var fs = require("fs/promises");
+fs.mkdtemp("/tmp/kuhl-promise-").then(function (dir) {
+  console.log("made:" + (require("path").basename(dir).indexOf("kuhl-promise-") === 0));
+  require("fs").rmdirSync(dir);
+});
+`)
+	if strings.TrimSpace(r.stdout) != "made:true" {
+		t.Fatalf("mkdtemp promise: %q (stderr %q)", r.stdout, r.stderr)
+	}
+}
