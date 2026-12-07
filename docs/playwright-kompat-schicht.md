@@ -238,6 +238,10 @@ sichtbar und eng sein:
 - Browser herunterladen: `browserFetcher` braucht `child_process` nur beim
   Laden; das Herunterladen selbst ist `https` und kann warten.
 
+Verwandte Frage, eigene Notiz: für nodriver-artige Arbeit (Browser selbst
+starten, dann per CDP reden) braucht es diese Schicht nicht - siehe
+`docs/cdp-treiber-in-go.md`.
+
 ## Reihenfolge und Schätzung
 
 L1 bis L5 sind der Pfad zu `chromium.launch()`; L6 ist der Pfad zu
