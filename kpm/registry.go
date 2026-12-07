@@ -129,6 +129,9 @@ func (c *Client) FetchTarball(rawURL, allowHost string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("refusing unsupported scheme %q", u.Scheme)
+	}
 	if allowHost != "" && u.Host != allowHost {
 		return nil, fmt.Errorf("refusing to download from %q: only %q is allowed", u.Host, allowHost)
 	}
@@ -136,7 +139,23 @@ func (c *Client) FetchTarball(rawURL, allowHost string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.HTTP.Do(req)
+	// The client follows redirects by itself, and a registry could use one to
+	// point the download at any host. The same check therefore runs on every
+	// hop, and a copy of the client keeps this rule out of the shared one.
+	client := *c.HTTP
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("too many redirects")
+		}
+		if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
+			return fmt.Errorf("refusing redirect to unsupported scheme %q", next.URL.Scheme)
+		}
+		if allowHost != "" && next.URL.Host != allowHost {
+			return fmt.Errorf("refusing redirect to %q: only %q is allowed", next.URL.Host, allowHost)
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", rawURL, err)
 	}

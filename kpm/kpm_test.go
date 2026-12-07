@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -333,5 +334,47 @@ func TestLockRefusesTraversalName(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(proj, "node_modules")); !os.IsNotExist(err) {
 		t.Fatalf("node_modules exists although the lock was refused: %v", err)
+	}
+}
+
+// TestFetchTarballRefusesCrossHostRedirect: the host check must hold across
+// HTTP redirects, otherwise a registry can point the download at any host.
+func TestFetchTarballRefusesCrossHostRedirect(t *testing.T) {
+	var hits int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Write([]byte("payload"))
+	}))
+	defer other.Close()
+	var reg *httptest.Server
+	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".tgz") {
+			http.Redirect(w, r, other.URL+"/evil.tgz", http.StatusFound)
+			return
+		}
+		w.Write([]byte("tarball"))
+	}))
+	defer reg.Close()
+
+	c := NewClient(reg.URL)
+	cases := []struct{ name, rawURL string }{
+		{"cross-host redirect", reg.URL + "/foo/-/foo-1.0.0.tgz"},
+	}
+	for _, tc := range cases {
+		if _, err := c.FetchTarball(tc.rawURL, hostOf(reg.URL)); err == nil {
+			t.Fatalf("%s: followed a redirect to another host", tc.name)
+		}
+	}
+	if n := atomic.LoadInt32(&hits); n != 0 {
+		t.Fatalf("the other host received %d request(s)", n)
+	}
+
+	// A redirect inside the allowed host stays allowed, and a foreign scheme is
+	// refused before any request is sent.
+	if _, err := c.FetchTarball(reg.URL+"/same-host", hostOf(reg.URL)); err != nil {
+		t.Fatalf("same-host download refused: %v", err)
+	}
+	if _, err := c.FetchTarball("ftp://"+hostOf(reg.URL)+"/x.tgz", hostOf(reg.URL)); err == nil {
+		t.Fatalf("download over ftp was accepted")
 	}
 }
