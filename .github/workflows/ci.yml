@@ -2,8 +2,10 @@
 #
 # The tests decide for themselves what they can do here: without node, npm or a
 # chromium they skip that comparison instead of failing, so a bare runner is
-# enough. The lint job runs once, on linux, because gofmt, staticcheck and
-# govulncheck say nothing new on the other two.
+# enough. This workflow installs node and a browser on Linux, so the two
+# comparisons that used to skip in CI actually run there, and it runs vet on
+# every platform plus the race detector on Linux. The lint job runs once,
+# because gofmt and govulncheck say nothing new on the other two.
 name: ci
 
 on:
@@ -32,10 +34,37 @@ jobs:
           check-latest: true
           cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Chrome
+        if: runner.os == 'Linux'
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Make Chrome available as chromium
+        if: runner.os == 'Linux'
+        run: |
+          chrome=$(command -v chrome || true)
+          if [ -n "$chrome" ]; then
+            sudo ln -sf "$chrome" /usr/local/bin/chromium
+          fi
+
       - name: Build
         run: go build ./...
 
+      - name: Vet
+        run: go vet ./...
+
+      # The race detector needs a C toolchain: present on the Linux runner,
+      # not on Windows, and on macOS it costs minutes.
+      - name: Test (race)
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+
       - name: Test
+        if: runner.os != 'Linux'
         run: go test -count=1 ./...
 
       - name: Show what ran
