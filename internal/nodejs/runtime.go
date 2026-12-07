@@ -155,7 +155,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 	// top-level var must not become a global the next module can read.
 	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
 		stripShebang(opts.Source) + "\n})"
-	prog, err := goja.Compile(filename, wrapped, false)
+	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
 	if err != nil {
 		report(opts.Stderr, vm, err)
 		return 1, nil

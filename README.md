@@ -117,11 +117,18 @@ Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
 
 Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 `testdata/core_modules.js`): assert, buffer, console, crypto, events, fs,
-fs/promises, os, path, path/posix, process, stream, string_decoder, timers,
-tty, url, util.
+fs/promises, http, https, net, tls, zlib, dns, constants, http2, module,
+async_hooks, readline, child_process, os, path, path/posix, process, stream,
+string_decoder, timers, tty, url, util.
 
-Es fehlen unter anderem: querystring, readline, util/types, zlib,
-net/tls/dns/dgram, child_process, module, perf_hooks, worker_threads, vm, v8.
+Davon sind net, tls, zlib, dns, constants und http2 Gestalten, keine
+Umsetzungen: die Klassen und Namen, die eine gebuendelte Bibliothek beim Laden
+liest, und jede Arbeit (Verbinden, Komprimieren, Aufloesen) wirft mit einem
+Satz, der sagt, was fehlt. Sie existieren fuer playwright-core, das ohne sie
+nicht laedt.
+
+Es fehlen unter anderem: querystring, util/types, dgram, perf_hooks,
+worker_threads, vm, v8, http2 als echtes Protokoll.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -24,7 +25,10 @@ var coreModules = map[string]bool{
 	"assert": true,
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
-	"stream": true, "util": true, "readline": true,
+	"stream": true, "util": true, "readline": true, "module": true,
+	"async_hooks": true,
+	// The shapes a bundled library loads; the work they would do is refused.
+	"net": true, "tls": true, "zlib": true, "dns": true, "constants": true, "http2": true,
 	// form-data: what a Bruno script uses to build a multipart body
 	"form-data": true,
 	// chai is pinned (4.3.1) for the Bruno-style runner: a test script asserts
@@ -222,6 +226,28 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 		m.coreSeen[name] = obj
 		return obj, true
 	}
+	// module: createRequire has to know the caller's directory, and only the
+	// module system knows it. A JS stand-in would resolve against the start
+	// directory and find the wrong package.
+	if name == "module" {
+		obj := m.rt.NewObject()
+		_ = obj.Set("createRequire", func(call goja.FunctionCall) goja.Value {
+			from := call.Argument(0).String()
+			from = strings.TrimPrefix(from, "file://")
+			dir := filepath.Dir(from)
+			if from == "" {
+				dir = cwd()
+			}
+			return m.requireFor(dir)
+		})
+		_ = obj.Set("builtinModules", builtinModuleNames())
+		_ = obj.Set("isBuiltin", func(call goja.FunctionCall) goja.Value {
+			name := strings.TrimPrefix(call.Argument(0).String(), "node:")
+			return m.rt.ToValue(coreModules[name])
+		})
+		m.coreSeen[name] = obj
+		return obj, true
+	}
 	if src, ok := embeddedModule(name); ok {
 		if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {
 			m.coreSeen[name] = v
@@ -274,7 +300,7 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Va
 
 	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
 		string(src) + "\n})"
-	prog, perr := goja.Compile(filename, wrapped, false)
+	prog, perr := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
 	if perr != nil {
 		delete(m.cache, key)
 		return nil, perr
@@ -419,4 +445,15 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		"code":         "MODULE_NOT_FOUND",
 		"requireStack": []string{},
 	})
+}
+
+// builtinModuleNames lists the core modules kuhl answers, sorted, the way
+// require("module").builtinModules does.
+func builtinModuleNames() []string {
+	names := make([]string, 0, len(coreModules))
+	for name := range coreModules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }

@@ -5,6 +5,7 @@ var names = [
   "http", "https", "net", "os", "path", "path/posix", "process", "querystring",
   "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util",
   "util/types", "zlib", "child_process", "dgram", "dns", "module", "perf_hooks",
+  "async_hooks", "constants", "http2",
   "worker_threads", "vm", "v8", "os/constants"
 ];
 var present = [], missing = [];

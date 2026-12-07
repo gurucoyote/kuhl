@@ -125,7 +125,7 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 	}
 
 	wrapped := "(function () {" + stripShebang(src) + "\n})"
-	prog, err := goja.Compile(filename, wrapped, false)
+	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
 	if err != nil {
 		return nil, err
 	}
