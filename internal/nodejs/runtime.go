@@ -125,7 +125,8 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	coreRegistry := require.NewRegistry()
 	coreModule := coreRegistry.Enable(vm)
 	modules := newModuleSystem(vm, coreModule)
-	_ = vm.Set("require", modules.requireFor(dir))
+	requireVal := modules.requireFor(dir)
+	_ = vm.Set("require", requireVal)
 
 	moduleObj := vm.NewObject()
 	exportsObj := vm.NewObject()
@@ -136,7 +137,11 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	_ = vm.Set("__dirname", dir)
 	_ = vm.Set("global", vm.GlobalObject())
 
-	prog, err := goja.Compile(filename, opts.Source, false)
+	// The main script runs in a module scope, like every required file: a
+	// top-level var must not become a global the next module can read.
+	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
+		stripShebang(opts.Source) + "\n})"
+	prog, err := goja.Compile(filename, wrapped, false)
 	if err != nil {
 		report(opts.Stderr, vm, err)
 		return 1, nil
@@ -155,7 +160,13 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 				loop.StopNoWait()
 			}
 		}()
-		_, runErr := vm.RunProgram(prog)
+		v, runErr := vm.RunProgram(prog)
+		if runErr == nil {
+			if fn, ok := goja.AssertFunction(v); ok {
+				_, runErr = fn(goja.Undefined(), exportsObj, requireVal, moduleObj,
+					vm.ToValue(filename), vm.ToValue(dir))
+			}
+		}
 		if runErr != nil {
 			report(opts.Stderr, vm, runErr)
 			code = 1
@@ -164,6 +175,19 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	}()
 
 	return code, proc
+}
+
+// stripShebang replaces a leading "#!" line with a comment of the same length,
+// so line numbers in stack traces stay right. Node ignores the line; goja does
+// not, and a CLI script starts with one.
+func stripShebang(src string) string {
+	if !strings.HasPrefix(src, "#!") {
+		return src
+	}
+	if i := strings.IndexByte(src, '\n'); i >= 0 {
+		return "//" + src[2:i+1] + src[i+1:]
+	}
+	return "//"
 }
 
 // report prints an abort reason the way Node does: the stack for an Error,

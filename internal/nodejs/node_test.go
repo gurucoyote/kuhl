@@ -430,6 +430,8 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "fs_roundtrip.js"},
 		{testdata, "fs_error.js"},
 		{testdata, "fs_semantics.js"},
+		{testdata, "shebang.js"},
+		{filepath.Join(testdata, "scope"), "main.js"},
 		{testdata, "os_shape.js"},
 		{filepath.Join(testdata, "mod"), "main.js"},
 		{filepath.Join(testdata, "gyp"), "main.js"},
@@ -533,6 +535,22 @@ func TestHTTPBodyLimit(t *testing.T) {
 				t.Fatalf("want %q, got stdout %q stderr %q", c.want, r.stdout, r.stderr)
 			}
 		})
+	}
+}
+
+// TestRequireExportsAndNodePath: NODE_PATH is a search path, and a package
+// that lists "exports" answers only for the subpaths it names. Both are how a
+// script reaches an installed package, and both were wrong.
+func TestRequireExportsAndNodePath(t *testing.T) {
+	dir := filepath.Join(testdata, "np")
+	env := []string{"NODE_PATH=" + dir, "WORKDIR=" + workdir}
+	r := runEnv(t, dir, env, "require_exports.js")
+	want := "pkg: root-ok\npkg/other: ERR_PACKAGE_PATH_NOT_EXPORTED\n"
+	if r.stdout != want {
+		t.Fatalf("stdout %q, want %q (stderr %q)", r.stdout, want, r.stderr)
+	}
+	if r.code != 0 {
+		t.Fatalf("exit code %d, stderr %q", r.code, r.stderr)
 	}
 }
 

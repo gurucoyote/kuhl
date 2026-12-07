@@ -50,7 +50,9 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 		cache:    make(map[string]*goja.Object),
 		coreSeen: make(map[string]goja.Value),
 	}
-	for p := range strings.SplitSeq(os.Getenv("NODE_PATH"), ":") {
+	// The separator is the OS's: ":" breaks a Windows path list at the drive
+	// letter, and NODE_PATH is how a script finds an installed package.
+	for p := range strings.SplitSeq(os.Getenv("NODE_PATH"), string(os.PathListSeparator)) {
 		if p != "" {
 			ms.global = append(ms.global, p)
 		}
@@ -110,13 +112,29 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 		// package ships only ES modules, say so instead of "not found" - the
 		// two lead to very different fixes.
 		if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
+			// The ESM-only explanation comes first: it says what to do, while
+			// "not exported" only says that the path is closed.
 			if isESMOnly(pkgDir) {
 				return nil, &esmOnlyError{pkg: pkgName}
+			}
+			// A package that lists "exports" answers only for the paths it
+			// names; loading the file anyway hides the package's boundary.
+			if pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json")); ok && pkg.Exports != nil {
+				if _, exported := resolveExports(pkg.Exports, sub); !exported {
+					return nil, &notExportedError{pkg: pkgName, sub: sub}
+				}
 			}
 			return nil, errModuleNotFound
 		}
 	}
 	return nil, errModuleNotFound
+}
+
+// notExportedError marks a subpath a package did not list in "exports".
+type notExportedError struct{ pkg, sub string }
+
+func (e *notExportedError) Error() string {
+	return "package subpath '" + e.sub + "' is not defined by \"exports\" in " + e.pkg
 }
 
 // esmOnlyError marks a package that has no CommonJS entry at all.
@@ -348,6 +366,14 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
 			return newJSError(rt, cause.Error(), map[string]any{"code": "ERR_MODULE_SYNTAX"})
 		}
+	}
+	if e, ok := cause.(*notExportedError); ok {
+		text := "Cannot require '" + id + "': package '" + e.pkg + "' does not export '" + e.sub +
+			"' (the subpath is not listed in \"exports\")."
+		return newJSError(rt, text, map[string]any{
+			"code":         "ERR_PACKAGE_PATH_NOT_EXPORTED",
+			"requireStack": []string{},
+		})
 	}
 	if e, ok := cause.(*esmOnlyError); ok {
 		// The package exists and is reachable, it just has no CommonJS entry.

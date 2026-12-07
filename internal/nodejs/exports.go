@@ -178,6 +178,9 @@ func resolvePackageDir(root string, sub string) (string, bool) {
 				return found, true
 			}
 		}
+		// The package has "exports": whatever it did not name is not reachable,
+		// so the file/directory fallback below must not run.
+		return "", false
 	}
 	if sub == "." {
 		return resolveAsFileOrDirectory(root)
