@@ -34,6 +34,8 @@ var coreModules = map[string]bool{
 	"string_decoder": true, "tty": true,
 	"http": true, "https": true,
 	"browser": true,
+	// child_process: only starts programs named with --allow-process
+	"child_process": true,
 }
 
 // moduleSystem is a CommonJS loader that resolves relative to the requiring

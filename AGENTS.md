@@ -42,8 +42,12 @@ A change is done when a test exercised it, not when it compiles.
 
 ## Boundaries
 
-- No `child_process`, and nothing in Go that would give a script a process.
-  Everything a script needs is a function the host provides (`http`, `browser`).
+- `child_process` exists, but only for the Playwright path and only on request:
+  `spawn`/`execFile`/`spawnSync`/`execFileSync` start a program that was named
+  with `--allow-process`, never a shell (`shell: true` is refused), and every
+  child is killed when the run ends. Without an allow list the module loads and
+  each start fails with `ERR_CHILD_PROCESS_BLOCKED`. Everything else a script
+  needs is a function the host provides (`http`, `browser`).
 - The browser module attaches to a browser that runs already; it never starts
   one.
 - `process.version` reports `v22.11.0` because scripts check it; the truth is in

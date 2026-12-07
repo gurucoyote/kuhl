@@ -1,0 +1,292 @@
+package nodejs
+
+import (
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dop251/goja"
+)
+
+// The children in these tests are python3 -c: a real program with real
+// arguments, no shell involved. What the tests are after is the channel, not the
+// program; python is the shortest way to write a line, wait, and write again
+// without putting a shell between kuhl and the child.
+func python(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed: the child process tests need a small program to start")
+	}
+	return path
+}
+
+// result collects what a script reports, so assertions stay in Go.
+type result struct {
+	mu     sync.Mutex
+	done   chan struct{}
+	once   sync.Once
+	values map[string]string
+}
+
+func newResult() *result {
+	return &result{done: make(chan struct{}), values: map[string]string{}}
+}
+
+func (r *result) set(key, value string) {
+	r.mu.Lock()
+	r.values[key] = value
+	r.mu.Unlock()
+}
+
+func (r *result) finish() { r.once.Do(func() { close(r.done) }) }
+
+func (r *result) get(key string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.values[key]
+}
+
+// runChildScript runs one script with python allowed and returns its report.
+func runChildScript(t *testing.T, py, script string) *result {
+	t.Helper()
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{py}, Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	res := newResult()
+	_ = s.SetGlobal("report", func(call goja.FunctionCall) goja.Value {
+		for i := 0; i+1 < len(call.Arguments); i += 2 {
+			res.set(call.Argument(i).String(), call.Argument(i+1).String())
+		}
+		res.finish()
+		return goja.Undefined()
+	})
+
+	// A stuck loop does not end by itself, and a hang is not a failure with a
+	// message. The watchdog closes the session so the test can say what it saw.
+	watchdog := time.AfterFunc(9*time.Second, s.Close)
+	defer watchdog.Stop()
+
+	if _, err := s.RunBlock("[child]", script); err != nil {
+		t.Fatalf("block failed: %v", err)
+	}
+	select {
+	case <-res.done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the script never reported: the child's events did not arrive")
+	}
+	return res
+}
+
+// TestChildOutputIsLive: two writes with a pause between them arrive as two
+// data events, and a timer ran in between. That is the property Playwright's
+// pipe transport needs; a single buffered chunk at the end would fail it.
+func TestChildOutputIsLive(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var chunks = [];
+var ticks = 0;
+var iv = setInterval(function () { ticks++; }, 1);
+var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import sys,time;sys.stdout.write('one\\n');sys.stdout.flush();time.sleep(0.08);sys.stdout.write('two\\n');sys.stdout.flush()"], {stdio: ["ignore", "pipe", "pipe"]});
+p.stdout.on("data", function (d) { chunks.push(d.toString().trim()); });
+p.on("close", function (code) { clearInterval(iv); report("chunks", chunks.join("|"), "ticks", String(ticks), "code", String(code)); });
+`)
+	if got := res.get("chunks"); got != "one|two" {
+		t.Fatalf("chunks %q, want one|two (two separate events)", got)
+	}
+	if res.get("ticks") == "0" {
+		t.Fatal("no timer ran while the child was working")
+	}
+	if res.get("code") != "0" {
+		t.Fatalf("close code %q", res.get("code"))
+	}
+}
+
+// TestChildExitCode: a child that exits 3 is reported as close(3) and exitCode
+// 3, and killed stays false - a normal end is not a kill.
+func TestChildExitCode(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import sys;sys.exit(3)"], {stdio: ["ignore", "pipe", "pipe"]});
+p.on("close", function (code, signal) {
+  report("code", String(code), "signal", String(signal), "exitCode", String(p.exitCode), "killed", String(p.killed));
+});
+`)
+	if res.get("code") != "3" {
+		t.Fatalf("close code %q, want 3", res.get("code"))
+	}
+	if res.get("signal") != "null" {
+		t.Fatalf("signal %q, want null", res.get("signal"))
+	}
+	if res.get("exitCode") != "3" {
+		t.Fatalf("exitCode %q", res.get("exitCode"))
+	}
+	if res.get("killed") != "false" {
+		t.Fatalf("killed %q, a normal exit is not a kill", res.get("killed"))
+	}
+}
+
+// TestChildKill: kill() ends the child, the close event still comes, and killed
+// turns true.
+func TestChildKill(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import time;time.sleep(5)"], {stdio: ["ignore", "pipe", "pipe"]});
+setTimeout(function () { p.kill("SIGKILL"); }, 50);
+p.on("close", function (code, signal) { report("signal", String(signal), "killed", String(p.killed)); });
+`)
+	if res.get("signal") == "null" || res.get("signal") == "" {
+		t.Fatalf("no signal reported for a killed child: %q", res.get("signal"))
+	}
+	if res.get("killed") != "true" {
+		t.Fatalf("killed %q after kill()", res.get("killed"))
+	}
+}
+
+// TestChildStdio3: the extra descriptor Playwright uses for CDP is readable from
+// the parent side. This is the one property that matters for chromium.launch.
+func TestChildStdio3(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var got = "";
+var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import os;os.write(3,b'knoten\\n')"], {stdio: ["ignore", "pipe", "pipe", "pipe"]});
+p.stdio[3].on("data", function (d) { got += d.toString(); });
+p.on("close", function () { report("fd3", got.trim()); });
+`)
+	if res.get("fd3") != "knoten" {
+		t.Fatalf("descriptor 3 delivered %q, want knoten", res.get("fd3"))
+	}
+}
+
+// TestChildRefusedWithoutPermission: the module loads, the start is refused, and
+// the message names the switch. A script that only requires child_process still
+// runs its first line.
+func TestChildRefusedWithoutPermission(t *testing.T) {
+	py := python(t)
+	s, err := NewSession(SessionOptions{Filename: "[child]", Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var msg string
+	_ = s.SetGlobal("report", func(call goja.FunctionCall) goja.Value {
+		msg = call.Argument(0).String()
+		return goja.Undefined()
+	})
+	if _, err := s.RunBlock("[child]", `
+var cp = require("child_process");
+try { cp.spawn(`+"`"+py+"`"+`, ["-c", "1"]); } catch (e) { report(e.message); }
+`); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "ERR_CHILD_PROCESS_BLOCKED") || !strings.Contains(msg, "--allow-process") {
+		t.Fatalf("refusal message %q does not name the switch", msg)
+	}
+	if !strings.Contains(msg, py) {
+		t.Fatalf("refusal message %q does not name the program", msg)
+	}
+}
+
+// TestChildShellIsRefused: shell: true is the one option that would bring a
+// shell back in, so it is a refusal with a reason.
+func TestChildShellIsRefused(t *testing.T) {
+	py := python(t)
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{py}, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var msg string
+	_ = s.SetGlobal("report", func(call goja.FunctionCall) goja.Value {
+		msg = call.Argument(0).String()
+		return goja.Undefined()
+	})
+	if _, err := s.RunBlock("[child]", `
+var cp = require("child_process");
+try { cp.spawn("echo", ["hi"], {shell: true}); } catch (e) { report(e.message); }
+`); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "shell is not available") {
+		t.Fatalf("shell: true was not refused with a reason: %q", msg)
+	}
+}
+
+// TestChildSpawnSync: the synchronous form returns status and output, which is
+// what Playwright's Windows branch needs.
+func TestChildSpawnSync(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var r = cp.spawnSync(`+"`"+py+"`"+`, ["-c", "print('sync')"]);
+report("status", String(r.status), "stdout", r.stdout.toString().trim());
+`)
+	if res.get("status") != "0" {
+		t.Fatalf("status %q", res.get("status"))
+	}
+	if res.get("stdout") != "sync" {
+		t.Fatalf("stdout %q", res.get("stdout"))
+	}
+}
+
+// TestChildOutlivesNothing: after the session closes, a child that was still
+// running is gone. The check looks at the process itself, not at kill(pid, 0):
+// a zombie answers that with yes and would hide the leak.
+func TestChildOutlivesNothing(t *testing.T) {
+	py := python(t)
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{py}, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan int, 1)
+	_ = s.SetGlobal("remember", func(call goja.FunctionCall) goja.Value {
+		select {
+		case got <- int(call.Argument(0).ToInteger()):
+		default:
+		}
+		return goja.Undefined()
+	})
+	// The block waits for its child, like a script would: closing the session
+	// from outside is what must end the child. So the block runs in its own
+	// goroutine and the test closes underneath it.
+	blockDone := make(chan struct{})
+	go func() {
+		defer close(blockDone)
+		_, _ = s.RunBlock("[child]", `
+var cp = require("child_process");
+var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import time;time.sleep(30)"], {stdio: ["ignore", "pipe", "pipe"], detached: true});
+remember(p.pid);
+p.on("close", function () {});
+`)
+	}()
+	var pid int
+	select {
+	case pid = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no pid reached the host")
+	}
+	s.Close()
+	select {
+	case <-blockDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the block did not return after Close")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("child %d is still alive after the session closed", pid)
+}

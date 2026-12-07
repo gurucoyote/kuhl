@@ -41,6 +41,9 @@ type Options struct {
 	// Timeout stops a script that runs too long (a loop that never ends, a
 	// request that hangs). Zero means no limit.
 	Timeout time.Duration
+	// AllowProcesses names the programs child_process may start. Empty means
+	// none: the module loads, every start is refused.
+	AllowProcesses []string
 }
 
 // Run executes one script and returns the exit code the process should have.
@@ -66,6 +69,7 @@ func Run(opts Options) (code int) {
 
 	registry := require.NewRegistry()
 	loop := eventloop.NewEventLoop(eventloop.WithRegistry(registry))
+	host := newLiveHost(loop)
 
 	var proc *processState
 	defer func() {
@@ -91,13 +95,14 @@ func Run(opts Options) (code int) {
 				vm.Interrupt("execution timed out")
 			})
 		}
-		code, proc = execute(vm, loop, opts)
+		code, proc = execute(vm, loop, host, opts)
 	})
 	if timer != nil {
 		timer.Stop()
 	}
-	// Cancel whatever timers are still pending: a script that exited or threw
-	// must not keep the process alive.
+	// Children first: a browser that outlives its script is a leak the next run
+	// inherits. Then cancel the timers a script left behind.
+	host.close()
 	loop.Terminate()
 	// exitCode set by a timer is only known now; a failure keeps its code.
 	if code == 0 && proc != nil {
@@ -106,7 +111,7 @@ func Run(opts Options) (code int) {
 	return code
 }
 
-func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code int, proc *processState) {
+func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts Options) (code int, proc *processState) {
 	filename := opts.Filename
 	dir := cwd()
 	if !strings.HasPrefix(filename, "[") {
@@ -120,6 +125,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 	installGlobals(vm)
+	setState(vm, host, opts.AllowProcesses)
 
 	// Our own registry handle is only used to reach the core modules; the
 	// file-relative loader below replaces the global require().

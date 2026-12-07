@@ -1,0 +1,39 @@
+//go:build windows
+
+package nodejs
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+)
+
+// The extra descriptors of a child (Playwright's CDP channel) have no portable
+// Windows shape here: passing them needs a handle duplication that is a project
+// of its own. The start is refused with a text that says so, instead of a child
+// that starts and then hangs on a channel that is not there.
+func socketPairs(n int) ([]socketPair, error) {
+	return nil, fmt.Errorf("child_process: extra descriptors (stdio[3] and up) are not available on Windows in kuhl; Playwright's pipe transport needs --remote-debugging-port there")
+}
+
+type socketPair struct {
+	parent *os.File
+	child  *os.File
+}
+
+func setProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = cmd.SysProcAttr
+}
+
+func killGroup(pid int) error { return fmt.Errorf("kuhl: process groups are not supported on Windows") }
+
+func signalGroup(pid int, name string) error {
+	return fmt.Errorf("kuhl: process groups are not supported on Windows")
+}
+
+func signalProcess(p *os.Process, name string) error {
+	if name == "SIGKILL" || name == "KILL" {
+		return p.Kill()
+	}
+	return p.Signal(os.Interrupt)
+}

@@ -54,6 +54,13 @@ Laufzeit:
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
   randomUUID, timingSafeEqual, secret KeyObject), `buffer`, `url`, `process`,
   `console`, `string_decoder`, `tty`
+- Kindprozesse nur auf Ansage: `require("child_process")` gibt es seit der
+  Playwright-Arbeit, aber gestartet wird nur, was in der Kommandozeile steht
+  (`--allow-process <name>`, wiederholbar). Keine Shell (`shell: true` wird
+  abgelehnt), kein `exec`, kein `fork`; ohne Erlaubnis laedt das Modul und jeder
+  Start scheitert mit `ERR_CHILD_PROCESS_BLOCKED`. Am Ende eines Laufs wird jedes
+  Kind beendet. Die Ausgabe kommt waehrend des Laufs an (Live-Bruecke ueber
+  `RunOnLoop`), nicht gesammelt am Ende.
 - Browser über CDP: `browser.attach`/`browser.open`, dann goto, text, html,
   eval, click, fill, ax, screenshot - der Browser läuft, kuhl startet keinen
 - Module als eingebettete JS-Quelle: `events` (EventEmitter mit on, once, off,

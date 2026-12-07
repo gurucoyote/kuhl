@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,12 +28,10 @@ type Session struct {
 	opts SessionOptions
 	// blocks counts the scripts run, so a filename can be told apart.
 	blocks int
+	// live carries goroutine events into the loop and holds the cleanups.
+	live *liveHost
 	// closed is atomic: a feed goroutine reads it while the owner closes.
 	closed atomic.Bool
-	// cleanups run when the session closes (a child process, a pipe).
-	cleanMu sync.Mutex
-	// cleanups holds the functions registered through OnClose.
-	cleanups []func()
 }
 
 // SessionOptions describes a session. Filename and Dir are the base for
@@ -48,6 +45,9 @@ type SessionOptions struct {
 	Stderr   *os.File
 	// Timeout stops a block that runs too long; zero means no limit.
 	Timeout time.Duration
+	// AllowProcesses names the programs child_process may start. Empty means
+	// none: the module loads, every start is refused.
+	AllowProcesses []string
 }
 
 // NewSession builds the runtime once: buffers, url, process, globals and the
@@ -71,6 +71,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	s := &Session{opts: opts}
 	registry := require.NewRegistry()
 	s.loop = eventloop.NewEventLoop(eventloop.WithRegistry(registry))
+	s.live = newLiveHost(s.loop)
 
 	s.loop.Run(func(vm *goja.Runtime) {
 		s.rt = vm
@@ -88,6 +89,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		reqVal := modules.requireFor(opts.Dir)
 		_ = vm.Set("require", reqVal)
 		_ = vm.Set("global", vm.GlobalObject())
+		setState(vm, s.live, opts.AllowProcesses)
 		_ = vm.Set("__filename", opts.Filename)
 		_ = vm.Set("__dirname", opts.Dir)
 		_ = vm.Set("module", vm.NewObject())
@@ -197,7 +199,7 @@ func (s *Session) Close() {
 	}
 	// Cleanups first: a child process is killed while the loop still exists, so
 	// its last output is delivered instead of lost.
-	s.runCleanups()
+	s.live.close()
 	s.loop.Terminate()
 }
 

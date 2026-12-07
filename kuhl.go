@@ -54,6 +54,7 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 		haveCode  bool
 		script    string
 		rest      []string
+		allow     []string
 	)
 
 	for i := 0; i < len(args); i++ {
@@ -71,6 +72,16 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 		case a == "-h" || a == "--help":
 			usage(stdout, name)
 			return 0
+		case a == "--allow-process":
+			// Visible in the command line on purpose: a permission that sits in
+			// the argv can be read in a process list and in a CI file.
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "%s: option %s requires an argument\n\n", name, a)
+				usage(stderr, name)
+				return 9
+			}
+			allow = append(allow, args[i+1])
+			i++
 		case a == "-e" || a == "--eval" || a == "-p" || a == "--print":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "%s: option %s requires an argument\n\n", name, a)
@@ -138,14 +149,15 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 	}
 
 	return nodejs.Run(nodejs.Options{
-		Source:      source,
-		Filename:    filename,
-		NodeVersion: nodejs.DefaultNodeVersion,
-		ToolVersion: nodejs.ToolVersion,
-		Argv:        argv,
-		Stdin:       stdin,
-		Stdout:      stdout,
-		Stderr:      stderr,
+		Source:         source,
+		Filename:       filename,
+		NodeVersion:    nodejs.DefaultNodeVersion,
+		ToolVersion:    nodejs.ToolVersion,
+		Argv:           argv,
+		Stdin:          stdin,
+		Stdout:         stdout,
+		Stderr:         stderr,
+		AllowProcesses: allow,
 	})
 }
 

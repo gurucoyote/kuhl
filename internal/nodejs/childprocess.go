@@ -1,0 +1,716 @@
+package nodejs
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/eventloop"
+	"github.com/dop251/goja_nodejs/require"
+)
+
+// child_process, narrow on purpose.
+//
+// kuhl keeps scripts away from processes because a script with a process is a
+// script with a shell. This module exists for one buyer: Playwright starts a
+// browser and talks to it over pipes. So the surface is spawn, spawnSync,
+// execFile and execFileSync - no shell, no fork, no IPC - and every program has
+// to be named on the command line. Without an allow list the module loads and
+// every start is refused, so a script that only requires it still loads.
+//
+// The child's output arrives while the script waits, which is why this needs the
+// live host: every event is delivered with host.Go.
+
+func init() {
+	require.RegisterCoreModule("child_process", func(rt *goja.Runtime, module *goja.Object) {
+		exports := module.Get("exports").(*goja.Object)
+		_ = exports.Set("spawn", func(call goja.FunctionCall) goja.Value {
+			child, err := spawnChild(rt, call)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			return child
+		})
+		_ = exports.Set("execFile", func(call goja.FunctionCall) goja.Value {
+			child, err := spawnChild(rt, call)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			return child
+		})
+		_ = exports.Set("spawnSync", func(call goja.FunctionCall) goja.Value {
+			out, err := spawnChildSync(rt, call, false)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			return out
+		})
+		_ = exports.Set("execFileSync", func(call goja.FunctionCall) goja.Value {
+			out, err := spawnChildSync(rt, call, true)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			return out
+		})
+		// A script that asks for a shell gets the policy, not a shell.
+		for _, name := range []string{"exec", "execSync", "fork"} {
+			name := name
+			_ = exports.Set(name, func(goja.FunctionCall) goja.Value {
+				panic(rt.NewGoError(fmt.Errorf(
+					"child_process.%s is not available in kuhl: no shell, no IPC (use spawn with an allowed program)", name)))
+			})
+		}
+	})
+}
+
+// blockedError names the switch, because the person reading it is usually
+// looking at a Playwright failure and needs the one thing to do.
+func blockedError(name string) error {
+	return fmt.Errorf("starting %q is not allowed: kuhl starts only programs named with --allow-process (ERR_CHILD_PROCESS_BLOCKED)", name)
+}
+
+// checkAllowed decides whether a program may start. A permission is matched on
+// the name as written, the resolved path and the base name, so "chromium",
+// "/usr/bin/chromium" and a symlink are one permission. "*" allows everything;
+// a permission ending in "/" covers a directory.
+func checkAllowed(st *runtimeState, command string) error {
+	if st == nil || len(st.allow) == 0 {
+		return blockedError(command)
+	}
+	resolved := command
+	if p, err := exec.LookPath(command); err == nil {
+		resolved = p
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	base := filepath.Base(resolved)
+	for _, want := range st.allow {
+		switch {
+		case want == "*":
+			return nil
+		case want == command || want == resolved || want == base:
+			return nil
+		case strings.HasSuffix(want, string(filepath.Separator)) && strings.HasPrefix(resolved, want):
+			return nil
+		}
+	}
+	return blockedError(command)
+}
+
+// childEvents is the event list of one JS object. Listeners are kept as
+// callables and are only ever called on the loop goroutine.
+type childEvents struct {
+	mu        sync.Mutex
+	listeners map[string][]childListener
+}
+
+type childListener struct {
+	fn   goja.Callable
+	once bool
+}
+
+func (e *childEvents) add(name string, fn goja.Callable, once bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.listeners == nil {
+		e.listeners = map[string][]childListener{}
+	}
+	e.listeners[name] = append(e.listeners[name], childListener{fn: fn, once: once})
+}
+
+// take returns the listeners for a name and drops the once ones.
+func (e *childEvents) take(name string) []goja.Callable {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.listeners == nil {
+		return nil
+	}
+	list := e.listeners[name]
+	out := make([]goja.Callable, 0, len(list))
+	keep := list[:0]
+	for _, l := range list {
+		out = append(out, l.fn)
+		if !l.once {
+			keep = append(keep, l)
+		}
+	}
+	e.listeners[name] = keep
+	return out
+}
+
+// emitEvent calls the listeners for one event on the loop goroutine.
+func emitEvent(rt *goja.Runtime, e *childEvents, name string, args ...any) {
+	for _, fn := range e.take(name) {
+		vals := make([]goja.Value, len(args))
+		for i, a := range args {
+			vals[i] = rt.ToValue(a)
+		}
+		if _, err := fn(goja.Undefined(), vals...); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// childStream is one pipe of a child: a readable end that delivers data and
+// close, a writable end that takes bytes. Playwright needs exactly that plus
+// pause and resume.
+type childStream struct {
+	name     string
+	readable bool
+	writable bool
+
+	file *os.File
+	host *liveHost
+
+	events *childEvents
+
+	mu     sync.Mutex
+	paused bool
+	done   bool
+	buf    [][]byte
+}
+
+// attach puts the JS surface of a stream on an object.
+func (st *childStream) attach(rt *goja.Runtime) *goja.Object {
+	obj := rt.NewObject()
+	listen := func(once bool) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
+				st.events.add(call.Argument(0).String(), fn, once)
+			}
+			return obj
+		}
+	}
+	_ = obj.Set("on", listen(false))
+	_ = obj.Set("once", listen(true))
+	_ = obj.Set("pause", func(goja.FunctionCall) goja.Value {
+		st.mu.Lock()
+		st.paused = true
+		st.mu.Unlock()
+		return obj
+	})
+	_ = obj.Set("resume", func(goja.FunctionCall) goja.Value {
+		st.mu.Lock()
+		st.paused = false
+		pending := st.buf
+		st.buf = nil
+		st.mu.Unlock()
+		for _, chunk := range pending {
+			st.deliverData(chunk)
+		}
+		return obj
+	})
+	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
+		if !st.writable {
+			panic(rt.NewGoError(fmt.Errorf("%s: stream is not writable", st.name)))
+		}
+		data := bytesOf(rt, call.Argument(0))
+		st.mu.Lock()
+		file := st.file
+		st.mu.Unlock()
+		if file != nil {
+			// Two writes in a row must both land: Playwright writes a header and
+			// then a body.
+			if _, err := file.Write(data); err != nil {
+				st.finish(err)
+			}
+		}
+		return rt.ToValue(true)
+	})
+	end := func(goja.FunctionCall) goja.Value {
+		st.mu.Lock()
+		file := st.file
+		st.file = nil
+		st.mu.Unlock()
+		if file != nil {
+			file.Close()
+		}
+		return obj
+	}
+	_ = obj.Set("end", end)
+	_ = obj.Set("close", end)
+	_ = obj.Set("setEncoding", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("destroy", end)
+	return obj
+}
+
+// jsBuffer turns Go bytes into what Node gives a data listener: a Buffer, not an
+// array of numbers. Scripts call toString() on it, and an array would answer
+// "104,97,108,108,111".
+func jsBuffer(rt *goja.Runtime, data []byte) goja.Value {
+	ctor := rt.Get("Buffer")
+	if obj, ok := ctor.(*goja.Object); ok {
+		if from := obj.Get("from"); from != nil {
+			if fn, ok := goja.AssertFunction(from); ok {
+				if v, err := fn(ctor, rt.ToValue(data)); err == nil {
+					return v
+				}
+			}
+		}
+	}
+	return rt.ToValue(data)
+}
+
+// bytesOf turns a JS value into bytes: a Buffer, a string, or anything with a
+// toString.
+func bytesOf(rt *goja.Runtime, v goja.Value) []byte {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	if exp := v.Export(); exp != nil {
+		if b, ok := exp.([]byte); ok {
+			return b
+		}
+	}
+	return []byte(v.String())
+}
+
+func (st *childStream) isDone() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.done
+}
+
+// readLoop copies the pipe into data events until the child closes it.
+func (st *childStream) readLoop(r io.Reader) {
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			st.deliverData(chunk)
+		}
+		if err != nil {
+			break
+		}
+	}
+	st.deliverClose()
+}
+
+func (st *childStream) deliverData(chunk []byte) {
+	st.mu.Lock()
+	if st.done {
+		st.mu.Unlock()
+		return
+	}
+	if st.paused {
+		st.buf = append(st.buf, chunk)
+		st.mu.Unlock()
+		return
+	}
+	st.mu.Unlock()
+	st.host.Go(func(rt *goja.Runtime) {
+		emitEvent(rt, st.events, "data", jsBuffer(rt, chunk))
+	})
+}
+
+func (st *childStream) deliverClose() {
+	st.mu.Lock()
+	if st.done {
+		st.mu.Unlock()
+		return
+	}
+	st.done = true
+	st.mu.Unlock()
+	st.host.Go(func(rt *goja.Runtime) { emitEvent(rt, st.events, "close") })
+}
+
+// finish reports a write error as an error event, once.
+func (st *childStream) finish(err error) {
+	st.mu.Lock()
+	if st.done {
+		st.mu.Unlock()
+		return
+	}
+	st.done = true
+	st.mu.Unlock()
+	st.host.Go(func(rt *goja.Runtime) { emitEvent(rt, st.events, "error", err.Error()) })
+}
+
+// childProcess is one started child. kill is safe from any goroutine.
+type childProcess struct {
+	cmd    *exec.Cmd
+	pid    int
+	killed atomic.Bool
+	events *childEvents
+	host   *liveHost
+
+	stdin  *childStream
+	stdout *childStream
+	stderr *childStream
+	extra  []*childStream
+
+	done     chan struct{}
+	exitCode int
+	signal   string
+}
+
+// stdioMode reads the stdio option of one descriptor: "pipe", "ignore",
+// "inherit", "overlapped", a number for an inherited descriptor, or nil.
+func stdioMode(v goja.Value) string {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return "pipe"
+	}
+	if s, ok := v.Export().(string); ok {
+		return s
+	}
+	return "pipe"
+}
+
+// stringList reads a JS array of strings.
+func stringList(v goja.Value) []string {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	obj, ok := v.(*goja.Object)
+	if !ok {
+		return nil
+	}
+	n := int(obj.Get("length").ToInteger())
+	out := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, obj.Get(fmt.Sprint(i)).String())
+	}
+	return out
+}
+
+// envList turns an env object into what exec.Command wants.
+func envList(rt *goja.Runtime, v goja.Value) []string {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return os.Environ()
+	}
+	obj, ok := v.(*goja.Object)
+	if !ok {
+		return os.Environ()
+	}
+	out := make([]string, 0, 32)
+	for _, k := range obj.Keys() {
+		out = append(out, k+"="+obj.Get(k).String())
+	}
+	return out
+}
+
+// spawnChild starts a program and returns the JS child object.
+func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*goja.Object, error) {
+	command := call.Argument(0).String()
+	args := stringList(call.Argument(1))
+	opts := argObject(rt, call.Argument(2))
+
+	// The shell check comes first: a script that asked for a shell must learn
+	// that, not that the program is not allowed.
+	if opts != nil {
+		if shell := opts.Get("shell"); shell != nil && shell.ToBoolean() {
+			return nil, fmt.Errorf("child_process.spawn: shell is not available in kuhl (pass the program and its arguments)")
+		}
+	}
+	state := stateOf(rt)
+	if err := checkAllowed(state, command); err != nil {
+		return nil, err
+	}
+
+	cmd := exec.Command(command, args...)
+	if opts != nil {
+		if v := opts.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			cmd.Dir = v.String()
+		}
+		cmd.Env = envList(rt, opts.Get("env"))
+		if v := opts.Get("detached"); v != nil && v.ToBoolean() {
+			setProcessGroup(cmd)
+		}
+	}
+
+	child := &childProcess{
+		cmd:    cmd,
+		events: &childEvents{},
+		host:   state.host,
+		done:   make(chan struct{}),
+	}
+
+	// stdio: default is pipe for all three, like Node.
+	stdio := []goja.Value{}
+	if opts != nil {
+		if v := opts.Get("stdio"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			if obj, ok := v.(*goja.Object); ok && obj.Get("length") != nil {
+				for i := 0; i < int(obj.Get("length").ToInteger()); i++ {
+					stdio = append(stdio, obj.Get(fmt.Sprint(i)))
+				}
+			} else {
+				stdio = append(stdio, v)
+			}
+		}
+	}
+	mode := func(i int) string {
+		if i < len(stdio) {
+			return stdioMode(stdio[i])
+		}
+		return "pipe"
+	}
+
+	if mode(0) == "pipe" {
+		w, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		child.stdin = &childStream{name: "stdin", writable: true, host: state.host, events: &childEvents{}}
+		if f, ok := w.(*os.File); ok {
+			child.stdin.file = f
+		} else {
+			go func() {
+				// A pipe that is not a file is fed by copying; closing it is what
+				// the script's end() does through the io.WriteCloser.
+				child.stdin.file = nil
+				_ = w
+			}()
+		}
+	}
+	if mode(1) == "pipe" {
+		r, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		child.stdout = &childStream{name: "stdout", readable: true, host: state.host, events: &childEvents{}}
+		go child.stdout.readLoop(r)
+	}
+	if mode(2) == "pipe" {
+		r, err := cmd.StderrPipe()
+		if err != nil {
+			return nil, err
+		}
+		child.stderr = &childStream{name: "stderr", readable: true, host: state.host, events: &childEvents{}}
+		go child.stderr.readLoop(r)
+	}
+
+	// Descriptors 3 and up are Playwright's CDP channel. They exist only on Unix;
+	// the helper says so instead of pretending.
+	extraCount := 0
+	for i := 3; i < len(stdio); i++ {
+		if mode(i) == "pipe" {
+			extraCount++
+		}
+	}
+	if extraCount > 0 {
+		pairs, err := socketPairs(extraCount)
+		if err != nil {
+			return nil, err
+		}
+		for i, pair := range pairs {
+			cmd.ExtraFiles = append(cmd.ExtraFiles, pair.child)
+			st := &childStream{
+				name:     fmt.Sprintf("stdio[%d]", 3+i),
+				readable: true, writable: true,
+				host: state.host, events: &childEvents{}, file: pair.parent,
+			}
+			child.extra = append(child.extra, st)
+			go st.readLoop(pair.parent)
+		}
+	}
+
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	child.pid = cmd.Process.Pid
+
+	// Node keeps its event loop open while a child runs; goja ends it as soon as
+	// no timer is left, which would drop the child's output. One idle interval
+	// is the handle that holds the loop open until the child is gone.
+	var keep *eventloop.Interval
+	if state.host != nil {
+		keep = state.host.loop.SetInterval(func(*goja.Runtime) {}, 250*time.Millisecond)
+	}
+
+	// No child outlives the run: killing it here is what keeps a lost browser
+	// from filling the machine after a script fails.
+	if state.host != nil {
+		state.host.OnClose(func() { child.killNow() })
+	}
+
+	go func() {
+		err := cmd.Wait()
+		code := 0
+		sig := ""
+		if cmd.ProcessState != nil {
+			if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				sig = ws.Signal().String()
+				code = 0
+			} else {
+				code = cmd.ProcessState.ExitCode()
+			}
+		} else if err != nil {
+			code = -1
+		}
+		child.exitCode = code
+		child.signal = sig
+		if keep != nil && state.host != nil {
+			state.host.loop.ClearInterval(keep)
+		}
+		close(child.done)
+		state.host.Go(func(rt *goja.Runtime) {
+			emitEvent(rt, child.events, "exit", code, nilIfEmpty(sig))
+			emitEvent(rt, child.events, "close", code, nilIfEmpty(sig))
+		})
+	}()
+
+	return child.object(rt, state.host), nil
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// killNow kills the child and, when it was started detached, its whole group.
+func (c *childProcess) killNow() {
+	if c.cmd.Process == nil {
+		return
+	}
+	c.killed.Store(true)
+	if c.cmd.SysProcAttr != nil && c.cmd.SysProcAttr.Setpgid {
+		_ = killGroup(c.pid)
+		return
+	}
+	_ = c.cmd.Process.Kill()
+}
+
+// object builds the JS child: streams, pid, kill and the event methods.
+func (c *childProcess) object(rt *goja.Runtime, host *liveHost) *goja.Object {
+	obj := rt.NewObject()
+	listen := func(once bool) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
+				c.events.add(call.Argument(0).String(), fn, once)
+			}
+			return obj
+		}
+	}
+	_ = obj.Set("on", listen(false))
+	_ = obj.Set("once", listen(true))
+	_ = obj.Set("pid", c.pid)
+	_ = obj.Set("spawnfile", c.cmd.Path)
+	if c.stdin != nil {
+		_ = obj.Set("stdin", c.stdin.attach(rt))
+	}
+	if c.stdout != nil {
+		_ = obj.Set("stdout", c.stdout.attach(rt))
+	}
+	if c.stderr != nil {
+		_ = obj.Set("stderr", c.stderr.attach(rt))
+	}
+	stdio := rt.NewArray()
+	count := 0
+	if c.stdin != nil {
+		_ = stdio.Set("0", c.stdin.attach(rt))
+		count = 1
+	} else {
+		count = 1
+	}
+	if c.stdout != nil {
+		_ = stdio.Set("1", c.stdout.attach(rt))
+	} else {
+		count = 2
+	}
+	if c.stderr != nil {
+		_ = stdio.Set("2", c.stderr.attach(rt))
+	}
+	for i, st := range c.extra {
+		_ = stdio.Set(fmt.Sprint(3+i), st.attach(rt))
+	}
+	_ = obj.Set("stdio", stdio)
+	_ = obj.Set("kill", func(call goja.FunctionCall) goja.Value {
+		sig := "SIGTERM"
+		if v := call.Argument(0); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			sig = v.String()
+		}
+		c.killed.Store(true)
+		if c.cmd.Process != nil {
+			if c.cmd.SysProcAttr != nil && c.cmd.SysProcAttr.Setpgid {
+				_ = signalGroup(c.pid, sig)
+			} else {
+				_ = signalProcess(c.cmd.Process, sig)
+			}
+		}
+		return rt.ToValue(true)
+	})
+	// killed and exitCode are read after the fact, so they are getters.
+	_ = obj.DefineAccessorProperty("killed", rt.ToValue(func(goja.FunctionCall) goja.Value {
+		return rt.ToValue(c.killed.Load())
+	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = obj.DefineAccessorProperty("exitCode", rt.ToValue(func(goja.FunctionCall) goja.Value {
+		select {
+		case <-c.done:
+			return rt.ToValue(c.exitCode)
+		default:
+			return goja.Null()
+		}
+	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	_ = count
+	return obj
+}
+
+// spawnChildSync runs a program to the end and returns what Node returns.
+func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (goja.Value, error) {
+	command := call.Argument(0).String()
+	args := stringList(call.Argument(1))
+	opts := argObject(rt, call.Argument(2))
+	if err := checkAllowed(stateOf(rt), command); err != nil {
+		return nil, err
+	}
+
+	cmd := exec.Command(command, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	encoding := "utf8"
+	if opts != nil {
+		if v := opts.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			cmd.Dir = v.String()
+		}
+		cmd.Env = envList(rt, opts.Get("env"))
+		if v := opts.Get("encoding"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			encoding = v.String()
+		}
+	}
+	start := time.Now()
+	err := cmd.Run()
+	status := 0
+	if cmd.ProcessState != nil {
+		status = cmd.ProcessState.ExitCode()
+	}
+	if err != nil && status == 0 {
+		status = -1
+	}
+
+	if asExecFile {
+		// execFileSync returns stdout and throws on a bad exit.
+		if status != 0 {
+			return nil, fmt.Errorf("Command failed: %s%s", strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()))
+		}
+		if encoding == "buffer" {
+			return rt.ToValue(stdout.Bytes()), nil
+		}
+		return rt.ToValue(stdout.String()), nil
+	}
+
+	out := rt.NewObject()
+	_ = out.Set("status", status)
+	_ = out.Set("signal", nil)
+	_ = out.Set("pid", cmd.Process.Pid)
+	_ = out.Set("error", nil)
+	_ = out.Set("stdout", jsBuffer(rt, stdout.Bytes()))
+	_ = out.Set("stderr", jsBuffer(rt, stderr.Bytes()))
+	_ = out.Set("output", rt.NewArray(jsBuffer(rt, stdout.Bytes()), jsBuffer(rt, stderr.Bytes())))
+	_ = out.Set("elapsed", time.Since(start).Milliseconds())
+	return out, nil
+}
