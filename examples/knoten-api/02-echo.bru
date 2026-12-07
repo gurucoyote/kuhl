@@ -7,7 +7,11 @@ meta {
 post {
   url: {{host}}/echo
   body: json
-  auth: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
 }
 
 body:json {
@@ -29,5 +33,5 @@ tests {
 }
 
 script:post-response {
-  console.log("echo: " + res.json().name + ", page " + res.json().page + ", trace " + res.json().trace);
+  console.log("echo: " + res.json().name + ", page " + res.json().page + ", auth " + res.json().auth);
 }

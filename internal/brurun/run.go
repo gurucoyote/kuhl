@@ -425,7 +425,9 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		}
 	}
 
-	if err := applyAuth(&req, r); err != nil {
+	if err := applyAuth(&req, r, func(s string) (string, error) {
+		return col.Interpolate(where, r, s)
+	}); err != nil {
 		return fail(fmt.Errorf("%s: %w", where, err))
 	}
 
@@ -580,33 +582,48 @@ func methodName(f bru.File) string {
 	return ""
 }
 
-// applyAuth turns an auth block into a header. Only the two shapes a first-stage
-// collection uses; anything else is named, not guessed.
-func applyAuth(req *brunort.Request, r bru.Request) error {
-	block, ok := r.File.Block("auth")
-	if !ok {
-		// auth:<mode> form
-		for _, mode := range []string{"bearer", "basic"} {
-			if b, ok := r.File.Block("auth:" + mode); ok {
-				return authFrom(b.FullName(), mode, b, req)
+// applyAuth turns an auth block into a header. The mode lives in the request
+// block ("auth: bearer"), the credentials in an "auth:bearer" block beside it.
+// The first version asked for a block literally named "auth" - which the reader
+// also answers for "auth:bearer", with an empty "mode" - so the mode came back
+// empty and no header was ever set, silently.
+func applyAuth(req *brunort.Request, r bru.Request, resolve func(string) (string, error)) error {
+	mode := ""
+	for _, name := range []string{"post", "get", "put", "patch", "delete", "head", "options"} {
+		if b, ok := r.File.Block(name); ok {
+			if v, ok := b.Value("auth"); ok && v != "" {
+				mode = v
+				break
 			}
 		}
-		return nil
 	}
-	mode, _ := block.Value("mode")
+	if mode == "" {
+		// Bruno's own collection shape: a block named "auth" with mode inside.
+		for _, b := range r.File.Blocks {
+			if b.FullName() == "auth" {
+				mode, _ = b.Value("mode")
+				break
+			}
+		}
+	}
 	if mode == "" || mode == "none" {
 		return nil
 	}
-	if b, ok := r.File.Block("auth:" + mode); ok {
-		return authFrom("auth:"+mode, mode, b, req)
+	b, ok := r.File.Block("auth:" + mode)
+	if !ok {
+		return fmt.Errorf("auth: %q is set but the file has no auth:%s block", mode, mode)
 	}
-	return fmt.Errorf("auth mode %q is not supported in stage 1", mode)
+	return authFrom(b.FullName(), mode, b, req, resolve)
 }
 
-func authFrom(where, mode string, b bru.Block, req *brunort.Request) error {
+func authFrom(where, mode string, b bru.Block, req *brunort.Request, resolve func(string) (string, error)) error {
 	switch mode {
 	case "bearer":
 		token, _ := b.Value("token")
+		token, err := resolve(token)
+		if err != nil {
+			return err
+		}
 		if token == "" {
 			return fmt.Errorf("%s: no token", where)
 		}
@@ -614,6 +631,14 @@ func authFrom(where, mode string, b bru.Block, req *brunort.Request) error {
 	case "basic":
 		user, _ := b.Value("username")
 		pass, _ := b.Value("password")
+		user, err := resolve(user)
+		if err != nil {
+			return err
+		}
+		pass, err = resolve(pass)
+		if err != nil {
+			return err
+		}
 		req.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 	default:
 		return fmt.Errorf("%s: auth mode %q is not supported in stage 1", where, mode)

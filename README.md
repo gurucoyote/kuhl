@@ -250,7 +250,11 @@ liest:
     post {
       url: {{host}}/echo
       body: json
-      auth: none
+      auth: bearer
+    }
+
+    auth:bearer {
+      token: {{token}}
     }
 
     body:json {
@@ -274,6 +278,11 @@ liest:
     script:post-response {
       console.log("echo: " + res.json().name + ", page " + res.json().page);
     }
+
+Der Modus steht in der Anfrage (`auth: bearer`), die Zugangsdaten stehen im
+Block daneben (`auth:bearer`), und das Token darf eine Variable sein - sie wird
+vor dem Senden aufgelöst. Fehlt der Block zu einem gesetzten Modus, ist das ein
+Fehler und keine stille Leerzeile.
 
 Zwei Kleinigkeiten, die beim Schreiben der Beispiele auffielen: `res.headers`
 trägt die Namen in Go-Schreibweise (`Content-Type`), deshalb ist

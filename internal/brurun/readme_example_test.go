@@ -18,6 +18,9 @@ func TestReadmeExampleCollection(t *testing.T) {
 		_, _ = w.Write([]byte(`{"greeting":"hallo"}`))
 	})
 	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.Header.Get("Authorization"), "Bearer knoten-42"; got != want {
+			t.Errorf("Authorization = %q, want %q", got, want)
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("content-type", "application/json")
