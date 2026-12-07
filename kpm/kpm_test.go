@@ -378,3 +378,19 @@ func TestFetchTarballRefusesCrossHostRedirect(t *testing.T) {
 		t.Fatalf("download over ftp was accepted")
 	}
 }
+
+// TestHelpReturnsInsteadOfExiting: --help is an answer, not an exit. kpm is a
+// library in akmesh, so os.Exit here would end the host process.
+func TestHelpReturnsInsteadOfExiting(t *testing.T) {
+	out, errw := streams(t)
+	if code := Main([]string{"install", "--help"}, out, errw); code != 0 {
+		t.Fatalf("kpm install --help returned %d, want 0", code)
+	}
+	if got := contents(t, out); !strings.Contains(got, "Usage: kpm") {
+		t.Fatalf("help text missing, got %q", got)
+	}
+	// The host keeps working after a help request.
+	if code := Main([]string{"list", "--help"}, out, errw); code != 0 {
+		t.Fatalf("kpm list --help returned %d, want 0", code)
+	}
+}

@@ -33,8 +33,6 @@ type processState struct {
 	exitCode int
 }
 
-var activeProcess *processState
-
 func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion string, stdin, stdout, stderr *os.File) *processState {
 	p := &processState{rt: rt, stdin: stdin, stdout: stdout, stderr: stderr}
 	obj := rt.NewObject()
@@ -148,16 +146,20 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	}())
 
 	p.obj = obj
-	activeProcess = p
 	_ = rt.Set("process", obj)
+	// The state hangs on the runtime, not in a package variable: two kuhl.Run
+	// calls in one host are two runtimes, and a global made tty and
+	// require("process") read each other's streams.
+	_ = rt.GlobalObject().DefineDataProperty("__kuhlProcess", rt.ToValue(p),
+		goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
 	return p
 }
 
 // requireProcess hands out the installed object so require("process") and the
 // global cannot drift apart.
 func requireProcess(rt *goja.Runtime, module *goja.Object) {
-	if activeProcess != nil && activeProcess.rt == rt {
-		_ = module.Set("exports", activeProcess.obj)
+	if p := processStateOf(rt); p != nil {
+		_ = module.Set("exports", p.obj)
 		return
 	}
 	exports := module.Get("exports").(*goja.Object)
@@ -182,6 +184,17 @@ func nodePlatformFor(goos string) string {
 	default:
 		return goos
 	}
+}
+
+// processStateOf returns the state installed for this runtime, or nil when no
+// process object was installed (the module loaded outside a kuhl run).
+func processStateOf(rt *goja.Runtime) *processState {
+	v := rt.GlobalObject().Get("__kuhlProcess")
+	if v == nil || goja.IsUndefined(v) {
+		return nil
+	}
+	p, _ := v.Export().(*processState)
+	return p
 }
 
 func environ(rt *goja.Runtime) *goja.Object {

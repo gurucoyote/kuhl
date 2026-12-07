@@ -12,9 +12,11 @@ import (
 type flags struct {
 	cmd  string
 	errw *os.File
+	out  *os.File
+	help bool // --help was given; the caller answers with exit code 0
 }
 
-func newFlags(cmd string, errw *os.File) *flags { return &flags{cmd: cmd, errw: errw} }
+func newFlags(cmd string, errw, out *os.File) *flags { return &flags{cmd: cmd, errw: errw, out: out} }
 
 // parse reads the shared options and returns the positional arguments.
 func (f *flags) parse(o *Options, args []string) []string {
@@ -37,8 +39,11 @@ func (f *flags) parse(o *Options, args []string) []string {
 				i++
 			}
 		case a == "--help" || a == "-h":
-			usage(os.Stdout)
-			os.Exit(0)
+			// A help text is an answer, not an exit: kpm is also a library,
+			// and os.Exit here would end the host process.
+			usage(f.out)
+			f.help = true
+			return rest
 		case strings.HasPrefix(a, "--dir="):
 			o.Dir = strings.TrimPrefix(a, "--dir=")
 		case strings.HasPrefix(a, "--registry="):

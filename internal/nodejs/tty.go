@@ -49,14 +49,14 @@ func init() {
 // the hands of the garbage collector. The files come from the run's Options
 // when the caller supplied them, so an embedding host keeps its own streams.
 func stdFile(rt *goja.Runtime, fd int) *os.File {
-	if activeProcess != nil && activeProcess.rt == rt {
+	if p := processStateOf(rt); p != nil {
 		switch fd {
 		case 0:
-			return activeProcess.stdin
+			return p.stdin
 		case 1:
-			return activeProcess.stdout
+			return p.stdout
 		case 2:
-			return activeProcess.stderr
+			return p.stderr
 		}
 	}
 	switch fd {

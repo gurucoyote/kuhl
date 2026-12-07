@@ -83,22 +83,31 @@ func Main(args []string, stdout, stderr *os.File) int {
 		usage(stdout)
 		return 0
 	case "install", "i":
-		fs := newFlags("install", stderr)
+		fs := newFlags("install", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.help {
+			return 0
+		}
 		if err := opts.normalize(); err != nil {
 			return fail(stderr, err)
 		}
 		return runInstall(opts, false, stdout, stderr)
 	case "ci":
-		fs := newFlags("ci", stderr)
+		fs := newFlags("ci", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.help {
+			return 0
+		}
 		if err := opts.normalize(); err != nil {
 			return fail(stderr, err)
 		}
 		return runInstall(opts, true, stdout, stderr)
 	case "add":
-		fs := newFlags("add", stderr)
+		fs := newFlags("add", stderr, stdout)
 		specs := fs.parseAdd(opts, rest)
+		if fs.help {
+			return 0
+		}
 		if len(specs) == 0 {
 			fmt.Fprintln(stderr, "kpm: add needs at least one package")
 			return 2
@@ -108,22 +117,31 @@ func Main(args []string, stdout, stderr *os.File) int {
 		}
 		return runAdd(opts, specs, stdout, stderr)
 	case "verify":
-		fs := newFlags("verify", stderr)
+		fs := newFlags("verify", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.help {
+			return 0
+		}
 		if err := opts.normalize(); err != nil {
 			return fail(stderr, err)
 		}
 		return runVerify(opts, stdout, stderr)
 	case "list", "ls":
-		fs := newFlags("list", stderr)
+		fs := newFlags("list", stderr, stdout)
 		fs.parse(opts, rest)
+		if fs.help {
+			return 0
+		}
 		if err := opts.normalize(); err != nil {
 			return fail(stderr, err)
 		}
 		return runList(opts, stdout, stderr)
 	case "build":
-		fs := newFlags("build", stderr)
+		fs := newFlags("build", stderr, stdout)
 		b := fs.parseBuild(opts, rest)
+		if fs.help {
+			return 0
+		}
 		if err := opts.normalize(); err != nil {
 			return fail(stderr, err)
 		}
