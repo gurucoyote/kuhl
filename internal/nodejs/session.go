@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -27,7 +29,12 @@ type Session struct {
 	opts SessionOptions
 	// blocks counts the scripts run, so a filename can be told apart.
 	blocks int
-	closed bool
+	// closed is atomic: a feed goroutine reads it while the owner closes.
+	closed atomic.Bool
+	// cleanups run when the session closes (a child process, a pipe).
+	cleanMu sync.Mutex
+	// cleanups holds the functions registered through OnClose.
+	cleanups []func()
 }
 
 // SessionOptions describes a session. Filename and Dir are the base for
@@ -104,7 +111,7 @@ func (s *Session) Runtime() *goja.Runtime { return s.rt }
 // rejected promise is returned as the error: a script that fails in an async
 // function must not look like a success.
 func (s *Session) RunBlock(name, src string) (goja.Value, error) {
-	if s.closed {
+	if s.closed.Load() {
 		return nil, fmt.Errorf("session: closed")
 	}
 	s.blocks++
@@ -185,10 +192,12 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 
 // Close ends the loop and drops every pending timer. Calling it twice is fine.
 func (s *Session) Close() {
-	if s.closed {
+	if s.closed.Swap(true) {
 		return
 	}
-	s.closed = true
+	// Cleanups first: a child process is killed while the loop still exists, so
+	// its last output is delivered instead of lost.
+	s.runCleanups()
 	s.loop.Terminate()
 }
 
