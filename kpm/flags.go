@@ -113,6 +113,55 @@ func (f *flags) parseBuild(o *Options, args []string) buildFlags {
 
 // transpileFlags is what kpm transpile needs: where from, where to, and which
 // language level the runtime can parse.
+// bundleFlags names one entry file and where the single output goes.
+type bundleFlags struct {
+	Entry  string
+	Out    string
+	Target string
+	Minify bool
+}
+
+func (f *flags) parseBundle(o *Options, args []string) bundleFlags {
+	var b bundleFlags
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--out":
+			if i+1 < len(args) {
+				b.Out = args[i+1]
+				i++
+			}
+		case a == "--target":
+			if i+1 < len(args) {
+				b.Target = args[i+1]
+				i++
+			}
+		case a == "--minify":
+			b.Minify = true
+		case strings.HasPrefix(a, "--out="):
+			b.Out = strings.TrimPrefix(a, "--out=")
+		case strings.HasPrefix(a, "--target="):
+			b.Target = strings.TrimPrefix(a, "--target=")
+		case strings.HasPrefix(a, "-"):
+			// An unknown option is not something to guess about: --minify=true
+			// silently ignored would produce a bundle nobody asked for.
+			fmt.Fprintf(f.errw, "kpm: bundle: unknown option %s\n", a)
+			f.bad = true
+		default:
+			if b.Entry == "" {
+				b.Entry = a
+			} else {
+				rest = append(rest, a)
+			}
+		}
+	}
+	if len(rest) > 0 {
+		fmt.Fprintf(f.errw, "kpm: bundle: takes one entry file, got extra arguments: %s\n", strings.Join(rest, " "))
+		f.bad = true
+	}
+	return b
+}
+
 type transpileFlags struct {
 	Src    string
 	Out    string

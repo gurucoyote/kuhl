@@ -164,6 +164,19 @@ func Main(args []string, stdout, stderr *os.File) int {
 			return fail(stderr, err)
 		}
 		return runBuild(opts, b, stdout, stderr)
+	case "bundle":
+		fs := newFlags("bundle", stderr, stdout)
+		b := fs.parseBundle(opts, rest)
+		if fs.bad {
+			return 2
+		}
+		if fs.help {
+			return 0
+		}
+		if err := opts.normalize(); err != nil {
+			return fail(stderr, err)
+		}
+		return runBundle(opts, b, stdout, stderr)
 	case "transpile":
 		fs := newFlags("transpile", stderr, stdout)
 		tf := fs.parseTranspile(opts, rest)
@@ -194,6 +207,7 @@ Commands:
   verify           check node_modules against kuhl.lock, offline
   list             print what the lock file pins
   build            turn TypeScript and ES modules into CommonJS
+  bundle           one entry file in, one CommonJS file out, runnable under kuhl
   transpile        copy a package and rewrite its JavaScript for a lower
                    language level (async generators for goja, see --target)
 

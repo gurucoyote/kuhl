@@ -421,10 +421,44 @@ Lifecycle-Skripte aus (`preinstall`, `postinstall`) und ruft kein npm.
     kpm list               # name@version aus dem Lock
     kpm build --src src    # TypeScript und ES-Module nach CommonJS
     kpm build --esm-compat # ESM-only-Pakete in node_modules requirebar machen
+    kpm bundle entry.cjs   # Projektbaum in eine Datei, die kuhl ausführt
 
 Optionen: `--dir` (Projekt), `--registry` (Standard
 `https://registry.npmjs.org`), `--store` (Standard `~/.cache/kuhl/kpm-store`,
 über `KPM_STORE` überschreibbar).
+
+### kpm bundle: ein Projekt in eine Datei
+
+`kpm build` wandelt einzelne Dateien um; `kpm bundle` geht den anderen Weg und
+macht aus einem Einstiegspunkt eine ausführbare Datei. Node-Builtins bleiben
+draußen - die beantwortet der Host.
+
+    kpm bundle src/entry.cjs --out bundle.cjs
+    kpm: /tmp/proj/bundle.cjs (2413 Bytes)
+
+    kuhl bundle.cjs
+    hallo kuhl #7 7 fs-ok
+
+Der Einstieg war CommonJS, erforderte ein ESM-Modul, das eine JSON-Datei
+importierte, und rief `require("fs")` auf: esbuild löst die Module auf, `fs`
+kommt beim Lauf aus kuhl, und `__filename` zeigt auf das Bundle.
+
+Grenzen der ersten Stufe, und was stattdessen gemeldet wird:
+
+- Ein `require` mit berechnetem Namen lässt sich nicht bündeln. esbuild lässt
+  den Aufruf stehen und warnt bei `platform: node` nicht; `kpm bundle` sucht die
+  Quellen ab und bricht ab mit Datei, Zeile und Aufruf
+  (`dyn.cjs:2: require(name)`), Exit 1.
+- `--target es2020` ist der Standard, `es2017` schreibt async Generatoren um -
+  die Stufe, die goja ohne Umbau trägt.
+- Über 1 MiB warnt es, damit niemand unbemerkt ein paar Megabyte einpackt; die
+  Größe steht bei jedem Lauf in der Ausgabe.
+- Keine native `.node`-Addons, kein Typecheck (Typen werden gelöscht wie bei
+  `build`), kein Bundling für den Browser.
+
+Belegt durch `TestBundleProducesARunnableFile` (bündeln, unter kuhl ausführen,
+gleiche Ausgabe wie die Einzeldateien), `TestBundleNamesDynamicRequire` und
+`TestBundleRejectsUnknownOption`.
 
 Das Lock `kuhl.lock` (`lockfileVersion 1`) hält je Paket Version, Tarball-URL,
 sha512-Integrität und die Abhängigkeiten. `install` braucht nur dieses Lock:
