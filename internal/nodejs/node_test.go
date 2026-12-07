@@ -602,9 +602,16 @@ func TestHTTPClient(t *testing.T) {
 		t.Fatalf("kuhl:\n got %q\nwant %q", ours.stdout, want)
 	}
 
+	// The error path on its own: one line, so the order cannot differ. This
+	// runs even when node is absent, because it is kuhl's own ECONNREFUSED
+	// behaviour, not a comparison.
+	if got := runEnv(t, testdata, env, "http_error.js"); got.stdout != "refused ECONNREFUSED\n" {
+		t.Fatalf("refused connection: got %q, stderr %q", got.stdout, got.stderr)
+	}
+
 	real, err := exec.LookPath("node")
 	if err != nil {
-		return
+		t.Skip("node is not installed: the comparison with real node is skipped")
 	}
 	cmd := exec.Command(real, "http_client.js")
 	cmd.Dir = testdata
@@ -622,10 +629,6 @@ func TestHTTPClient(t *testing.T) {
 		t.Fatalf("real node disagrees with the expectation:\n got %q\nwant %q", out.String(), want)
 	}
 
-	// The error path on its own: one line, so the order cannot differ.
-	if got := runEnv(t, testdata, env, "http_error.js"); got.stdout != "refused ECONNREFUSED\n" {
-		t.Fatalf("refused connection: got %q, stderr %q", got.stdout, got.stderr)
-	}
 }
 
 // TestAPIRunner is the application case the whole thing exists for: a spec with

@@ -474,3 +474,144 @@ func TestExtractRefusesBackslashEscape(t *testing.T) {
 		t.Fatal("extract accepted a backslash escape")
 	}
 }
+
+// TestAddWritesLockAndInstalls is the add path end to end: resolve from the
+// registry, write the lock, unpack into node_modules.
+func TestAddWritesLockAndInstalls(t *testing.T) {
+	srv, tarball := fixture(t, map[string]string{
+		"package.json": `{"name":"foo","version":"1.0.0","main":"index.js"}`,
+		"index.js":     "module.exports = 'foo';\n",
+	})
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"app","version":"0.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errw := streams(t)
+	args := []string{"add", "foo", "--dir", dir, "--registry", srv.URL, "--store", filepath.Join(dir, "store")}
+	if code := Main(args, out, errw); code != 0 {
+		t.Fatalf("add exit %d: %s", code, contents(t, errw))
+	}
+	lock, err := ReadLock(dir)
+	if err != nil {
+		t.Fatalf("add did not write a lock: %v", err)
+	}
+	if pkg, ok := lock.Packages["foo"]; !ok || pkg.Version != "1.0.0" {
+		t.Fatalf("lock has %v, want foo at 1.0.0 (tarball %d bytes)", lock.Packages, len(tarball))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "node_modules", "foo", "index.js")); err != nil {
+		t.Fatalf("foo is not in node_modules: %v", err)
+	}
+}
+
+// TestVerifyReportsMissing: verify answers for the disk, not for the lock.
+func TestVerifyReportsMissing(t *testing.T) {
+	dir := t.TempDir()
+	writeLock(t, dir, "https://registry.example/foo/-/foo-1.0.0.tgz", "sha512-AAAA")
+	out, errw := streams(t)
+	code := Main([]string{"verify", "--dir", dir, "--store", filepath.Join(dir, "store")}, out, errw)
+	if code == 0 {
+		t.Fatalf("verify accepted a lock whose package is not installed: %s", contents(t, out))
+	}
+	if !strings.Contains(contents(t, errw), "not in node_modules") {
+		t.Fatalf("stderr %q, want a missing-package message", contents(t, errw))
+	}
+}
+
+// TestListPrintsLock: list is the lock in name@version form, sorted.
+func TestListPrintsLock(t *testing.T) {
+	dir := t.TempDir()
+	lock := NewLock()
+	lock.Packages["zeta"] = LockedPackage{Version: "2.0.0"}
+	lock.Packages["alpha"] = LockedPackage{Version: "1.0.0"}
+	if err := lock.WriteLock(dir); err != nil {
+		t.Fatal(err)
+	}
+	out, errw := streams(t)
+	if code := Main([]string{"list", "--dir", dir}, out, errw); code != 0 {
+		t.Fatalf("list exit %d: %s", code, contents(t, errw))
+	}
+	if got, want := contents(t, out), "alpha@1.0.0\nzeta@2.0.0\n"; got != want {
+		t.Fatalf("list printed %q, want %q", got, want)
+	}
+}
+
+// TestInstallRefusesForeignHost: a lock file cannot send a download somewhere
+// else; the host in "resolved" must be the registry's.
+func TestInstallRefusesForeignHost(t *testing.T) {
+	srv, _ := fixture(t, map[string]string{"package.json": `{"name":"foo","version":"1.0.0"}`})
+	dir := t.TempDir()
+	writeLock(t, dir, "http://elsewhere.invalid/foo/-/foo-1.0.0.tgz", integrityOf([]byte("not the tarball")))
+	out, errw := streams(t)
+	args := []string{"install", "--dir", dir, "--registry", srv.URL, "--store", filepath.Join(dir, "store")}
+	if code := Main(args, out, errw); code == 0 {
+		t.Fatalf("install fetched from a host the registry did not name: %s", contents(t, out))
+	}
+	if !strings.Contains(contents(t, errw), "refusing to download from") {
+		t.Fatalf("stderr %q, want the host refusal", contents(t, errw))
+	}
+}
+
+// TestUnshareBreaksHardLinks: the store is hard-linked into node_modules, so a
+// write through the linked path would change the store copy. unshare has to
+// give every linked file its own inode first.
+func TestUnshareBreaksHardLinks(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, "store")
+	proj := filepath.Join(root, "proj")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig := filepath.Join(store, "index.js")
+	if err := os.WriteFile(orig, []byte("store"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(proj, "index.js")
+	if err := os.Link(orig, linked); err != nil {
+		t.Skipf("hard links are not supported here: %v", err)
+	}
+	if err := unshare(proj); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(linked, []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "store" {
+		t.Fatalf("writing through the linked file changed the store copy: %q", got)
+	}
+}
+
+// TestBuildESMCompatAddsRequire: --esm-compat gives an installed ES module a
+// CommonJS entry and points the exports map at it, so require() finds it.
+func TestBuildESMCompatAddsRequire(t *testing.T) {
+	dir := t.TempDir()
+	pkgDir := filepath.Join(dir, "node_modules", "mjs")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pkg := `{"name":"mjs","version":"1.0.0","type":"module","main":"index.mjs","exports":"./index.mjs"}`
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(pkg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "index.mjs"), []byte("export const x = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, errw := streams(t)
+	if code := Main([]string{"build", "--esm-compat", "--dir", dir}, out, errw); code != 0 {
+		t.Fatalf("build --esm-compat exit %d: %s", code, contents(t, errw))
+	}
+	after, err := os.ReadFile(filepath.Join(pkgDir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(after), "require") {
+		t.Fatalf("package.json has no require condition after --esm-compat: %s (stdout %q)",
+			after, contents(t, out))
+	}
+}
