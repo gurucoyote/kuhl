@@ -1,0 +1,23 @@
+meta {
+  name: login
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{host}}/login
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "user": "knoten"
+  }
+}
+
+tests {
+  test("200", function() {
+    expect(res.status).to.equal(200);
+  });
+}
