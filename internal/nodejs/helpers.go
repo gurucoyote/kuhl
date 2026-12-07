@@ -103,7 +103,7 @@ func encodeString(b []byte, enc string) (string, bool) {
 	case "hex":
 		return hexEncode(b), true
 	case "utf16le", "ucs2", "ucs-2":
-		return utf16leEncode(b), true
+		return utf16leDecode(b), true
 	}
 	return "", false
 }

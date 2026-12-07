@@ -432,6 +432,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "fs_semantics.js"},
 		{testdata, "shebang.js"},
 		{testdata, "streams_extra.js"},
+		{testdata, "assert_extra.js"},
 		{filepath.Join(testdata, "scope"), "main.js"},
 		{testdata, "os_shape.js"},
 		{filepath.Join(testdata, "mod"), "main.js"},

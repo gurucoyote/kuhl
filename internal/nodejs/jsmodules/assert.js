@@ -9,15 +9,19 @@ function AssertionError(opts) {
   opts = opts || {};
   var message = opts.message || 'Assertion failed';
   var err = new Error(message);
-  err.name = 'AssertionError';
+  // Keep the real Error instance (its stack) but give it the AssertionError
+  // prototype: code branches on `err instanceof assert.AssertionError`.
+  Object.setPrototypeOf(err, AssertionError.prototype);
   err.code = 'ERR_ASSERTION';
   err.actual = opts.actual;
   err.expected = opts.expected;
   err.operator = opts.operator;
   return err;
 }
-AssertionError.prototype = Object.create(Error.prototype);
-AssertionError.prototype.constructor = AssertionError;
+AssertionError.prototype = Object.create(Error.prototype, {
+  name: { value: 'AssertionError', writable: true, configurable: true },
+  constructor: { value: AssertionError, writable: true, configurable: true }
+});
 
 function fail(message) {
   throw AssertionError({ message: message || 'Failed', operator: 'fail' });
@@ -119,11 +123,41 @@ assert.notDeepEqual = function (actual, expected, message) {
   }
 };
 
-assert.throws = function (fn, message) {
+// matchesExpected follows Node: a function is a class check, a RegExp is
+// tested against the message, an object compares its listed properties and a
+// plain string is the assertion message.
+function matchesExpected(err, expected) {
+  if (typeof expected === 'function') return err instanceof expected;
+  if (expected instanceof RegExp) return expected.test(String(err && err.message));
+  if (expected && typeof expected === 'object') {
+    for (var k in expected) {
+      var want = expected[k];
+      if (want instanceof RegExp) {
+        if (!want.test(String(err && err[k]))) return false;
+      } else if (!err || err[k] !== want) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return true;
+}
+
+assert.throws = function (fn, expected, message) {
+  if (typeof expected === 'string' && message === undefined) {
+    message = expected;
+    expected = undefined;
+  }
   var threw = false, caught;
   try { fn(); } catch (e) { threw = true; caught = e; }
   if (!threw) {
     throw AssertionError({ message: message || 'Missing expected exception', operator: 'throws' });
+  }
+  if (expected !== undefined && !matchesExpected(caught, expected)) {
+    throw AssertionError({
+      message: message || 'The thrown value did not match the expectation',
+      actual: caught, expected: expected, operator: 'throws'
+    });
   }
   return caught;
 };

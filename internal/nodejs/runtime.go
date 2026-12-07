@@ -115,6 +115,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, opts Options) (code in
 	}
 
 	buffer.Enable(vm)
+	enableBufferUtf16le(vm)
 	url.Enable(vm)
 
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
