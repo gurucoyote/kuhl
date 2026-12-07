@@ -1,0 +1,198 @@
+package nodejs
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/buffer"
+	"github.com/dop251/goja_nodejs/eventloop"
+	"github.com/dop251/goja_nodejs/require"
+	"github.com/dop251/goja_nodejs/url"
+)
+
+// Session is a runtime that runs more than one script: the runtime and the event
+// loop stay, every block is a fresh function scope, and globalThis is shared.
+//
+// It exists for callers that have several scripts to run in one process - a
+// Bruno request has a pre-request script, tests and a post-response script - and
+// it is the place where a later live channel from a goroutine can hang its
+// cleanup registry. Run() keeps its contract: one script, then the process ends.
+type Session struct {
+	rt   *goja.Runtime
+	loop *eventloop.EventLoop
+	opts SessionOptions
+	// blocks counts the scripts run, so a filename can be told apart.
+	blocks int
+	closed bool
+}
+
+// SessionOptions describes a session. Filename and Dir are the base for
+// __filename and __dirname of every block, and for relative require().
+type SessionOptions struct {
+	Filename string
+	Dir      string
+	Argv     []string
+	Stdin    *os.File
+	Stdout   *os.File
+	Stderr   *os.File
+	// Timeout stops a block that runs too long; zero means no limit.
+	Timeout time.Duration
+}
+
+// NewSession builds the runtime once: buffers, url, process, globals and the
+// file-relative require, the same set a script run through Run() sees.
+func NewSession(opts SessionOptions) (*Session, error) {
+	if opts.Stdin == nil {
+		opts.Stdin = os.Stdin
+	}
+	if opts.Stdout == nil {
+		opts.Stdout = os.Stdout
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = os.Stderr
+	}
+	if opts.Filename == "" {
+		opts.Filename = "[session]"
+	}
+	if opts.Dir == "" {
+		opts.Dir = cwd()
+	}
+	s := &Session{opts: opts}
+	registry := require.NewRegistry()
+	s.loop = eventloop.NewEventLoop(eventloop.WithRegistry(registry))
+
+	s.loop.Run(func(vm *goja.Runtime) {
+		s.rt = vm
+		buffer.Enable(vm)
+		enableBufferUtf16le(vm)
+		url.Enable(vm)
+
+		proc := installProcess(vm, opts.Argv, DefaultNodeVersion, ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
+		_ = proc
+		installGlobals(vm)
+
+		coreRegistry := require.NewRegistry()
+		coreModule := coreRegistry.Enable(vm)
+		modules := newModuleSystem(vm, coreModule)
+		reqVal := modules.requireFor(opts.Dir)
+		_ = vm.Set("require", reqVal)
+		_ = vm.Set("global", vm.GlobalObject())
+		_ = vm.Set("__filename", opts.Filename)
+		_ = vm.Set("__dirname", opts.Dir)
+		_ = vm.Set("module", vm.NewObject())
+		_ = vm.Set("exports", vm.NewObject())
+	})
+	if s.rt == nil {
+		return nil, fmt.Errorf("session: runtime did not start")
+	}
+	return s, nil
+}
+
+// Runtime exposes the goja runtime, for a caller that has to put values in
+// before the first block (a request object, an assertion library).
+func (s *Session) Runtime() *goja.Runtime { return s.rt }
+
+// RunBlock runs one script. It is wrapped in a function, so a top-level const
+// or let lives as long as the block and cannot collide with the next one; what a
+// block wants to keep must go to globalThis (or to an object the host provides).
+//
+// It returns when the block and everything it scheduled have finished. A
+// rejected promise is returned as the error: a script that fails in an async
+// function must not look like a success.
+func (s *Session) RunBlock(name, src string) (goja.Value, error) {
+	if s.closed {
+		return nil, fmt.Errorf("session: closed")
+	}
+	s.blocks++
+	filename := name
+	if !strings.HasPrefix(name, "[") && !strings.HasPrefix(name, "/") {
+		filename = filepath.Join(s.opts.Dir, name)
+	}
+
+	wrapped := "(function () {" + stripShebang(src) + "\n})"
+	prog, err := goja.Compile(filename, wrapped, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var value goja.Value
+	var runErr error
+	var timer *time.Timer
+	s.loop.Run(func(vm *goja.Runtime) {
+		if s.opts.Timeout > 0 {
+			timer = time.AfterFunc(s.opts.Timeout, func() { vm.Interrupt("execution timed out") })
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				// process.exit inside a block ends the session's block, not the
+				// host: the caller decides what an exit means for a run.
+				if sig, ok := r.(exitSignal); ok {
+					value = vm.ToValue(sig.code)
+					runErr = nil
+					s.loop.StopNoWait()
+					return
+				}
+				runErr = fmt.Errorf("%v", r)
+				s.loop.StopNoWait()
+			}
+		}()
+		fnVal, err := vm.RunProgram(prog)
+		if err != nil {
+			runErr = err
+			return
+		}
+		fn, ok := goja.AssertFunction(fnVal)
+		if !ok {
+			runErr = fmt.Errorf("%s: block is not a function", filename)
+			return
+		}
+		v, err := fn(goja.Undefined())
+		if err != nil {
+			runErr = err
+			return
+		}
+		value = v
+	})
+	if timer != nil {
+		timer.Stop()
+	}
+	// A block may return a promise. It is inspected only now, after the loop has
+	// run to completion: before that every promise is pending, and a rejected one
+	// would look like a success.
+	if runErr == nil && value != nil {
+		if p, ok := value.Export().(*goja.Promise); ok {
+			switch p.State() {
+			case goja.PromiseStateRejected:
+				if e, ok := p.Result().Export().(error); ok {
+					runErr = e
+				} else {
+					runErr = fmt.Errorf("%v", p.Result())
+				}
+			case goja.PromiseStatePending:
+				runErr = fmt.Errorf("%s: block returned a promise that did not settle", filename)
+			}
+		}
+	}
+	if runErr != nil {
+		return nil, runErr
+	}
+	return value, nil
+}
+
+// Close ends the loop and drops every pending timer. Calling it twice is fine.
+func (s *Session) Close() {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.loop.Terminate()
+}
+
+// SetGlobal sets a value on globalThis, the shared state between blocks.
+func (s *Session) SetGlobal(name string, v any) error {
+	return s.rt.Set(name, s.rt.ToValue(v))
+}
