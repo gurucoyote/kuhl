@@ -223,3 +223,17 @@ func cwd() string {
 	}
 	return d
 }
+
+// argEncoding reads an optional encoding argument. A missing or undefined
+// argument means "no encoding" (a Buffer in Node); ToString() alone would turn
+// it into the string "undefined" and fail the lookup.
+func argEncoding(call goja.FunctionCall, i int) string {
+	if len(call.Arguments) <= i {
+		return ""
+	}
+	v := call.Arguments[i]
+	if goja.IsUndefined(v) || goja.IsNull(v) {
+		return ""
+	}
+	return v.String()
+}

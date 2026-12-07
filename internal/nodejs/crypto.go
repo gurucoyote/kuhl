@@ -45,7 +45,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 			}
 			state.done = true
 			sum := h.Sum(nil)
-			enc := arg(call, 0).String()
+			enc := argEncoding(call, 0)
 			if enc == "" {
 				return buffer.WrapBytes(rt, sum)
 			}
@@ -80,6 +80,9 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		state := &hashState{}
 		o := rt.NewObject()
 		_ = o.Set("update", func(call goja.FunctionCall) goja.Value {
+			if state.done {
+				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+			}
 			h.Write(argBytes(rt, arg(call, 0)))
 			return o
 		})
@@ -89,7 +92,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 			}
 			state.done = true
 			sum := h.Sum(nil)
-			enc := arg(call, 0).String()
+			enc := argEncoding(call, 0)
 			if enc == "" {
 				return buffer.WrapBytes(rt, sum)
 			}
