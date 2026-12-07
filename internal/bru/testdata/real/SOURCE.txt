@@ -1,0 +1,11 @@
+Diese .bru-Dateien stammen unverändert aus Bruno's eigener Test-Collection:
+
+  https://github.com/usebruno/bruno
+  packages/bruno-tests/collection/
+
+Abgerufen am 2026-12-07 von main. Lizenz: Apache-2.0 (usebruno/bruno).
+Sie liegen hier als Gegenprobe zu selbst geschriebenen Fixtures: wenn eine
+Leseregel falsch ist, widerspricht eine dieser Dateien.
+
+Umbenannt wurde nur, wo der Dateiname Leerzeichen enthielt (echo json.bru ->
+echo-json.bru), damit Glob und Kommandozeile nicht stolpern.

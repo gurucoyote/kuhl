@@ -1,0 +1,53 @@
+meta {
+  name: Create User
+  type: http
+  seq: 1
+}
+
+post {
+  url: https://api.example.com/users
+  body: json
+  auth: bearer
+}
+
+params:query {
+  page: 1
+  ~draft: true
+}
+
+headers {
+  Content-Type: application/json
+  # a comment a reader must drop
+  // and another one
+  X-Trace: kuhl
+}
+
+body:json {
+  {
+    "name": "Knoten",
+    "tags": ["a", "b"],
+    "address": {
+      "city": "Koeln",
+      "zip": "50667"
+    }
+  }
+}
+
+vars:pre-request {
+  userId: 42
+  ~legacy: old
+}
+
+script:pre-request {
+  req.setHeader("x-user", "42");
+}
+
+tests {
+  test("201 created", function() {
+    expect(res.status).to.equal(201);
+  });
+}
+
+docs {
+Written by hand.
+}
