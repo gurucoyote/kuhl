@@ -27,5 +27,8 @@ jobs:
       commands: kpm kuhl
       description: 'A Node runtime in one binary, kpm included'
       licence: BSD-3-Clause
+      # kuhl does not build for Windows yet: internal/nodejs uses Setpgid and
+      # syscall.Kill unguarded, so the same build fails on the Windows runner.
+      windows: false
       # kuhl reports this number itself (kuhl -V).
       version_var: github.com/gurucoyote/kuhl/internal/nodejs.ToolVersion
