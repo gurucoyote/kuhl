@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/dop251/goja"
@@ -672,8 +671,8 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		code := 0
 		sig := ""
 		if cmd.ProcessState != nil {
-			if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				sig = ws.Signal().String()
+			if name, killed := signalOf(cmd.ProcessState); killed {
+				sig = name
 				code = 0
 			} else {
 				code = cmd.ProcessState.ExitCode()
@@ -712,7 +711,7 @@ func (c *childProcess) killNow() {
 		return
 	}
 	c.killed.Store(true)
-	if c.cmd.SysProcAttr != nil && c.cmd.SysProcAttr.Setpgid {
+	if inOwnGroup(c.cmd) {
 		_ = killGroup(c.pid)
 		return
 	}
@@ -786,7 +785,7 @@ func (c *childProcess) object(rt *goja.Runtime, host *liveHost) *goja.Object {
 		}
 		c.killed.Store(true)
 		if c.cmd.Process != nil {
-			if c.cmd.SysProcAttr != nil && c.cmd.SysProcAttr.Setpgid {
+			if inOwnGroup(c.cmd) {
 				_ = signalGroup(c.pid, sig)
 			} else {
 				_ = signalProcess(c.cmd.Process, sig)

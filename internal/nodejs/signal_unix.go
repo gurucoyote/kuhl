@@ -4,6 +4,7 @@ package nodejs
 
 import (
 	"os"
+	"os/exec"
 	"syscall"
 )
 
@@ -28,4 +29,24 @@ func signalFor(name string) (os.Signal, bool) {
 		return syscall.SIGUSR2, true
 	}
 	return nil, false
+}
+
+// sendSignal sends one signal to one pid. A negative pid never arrives here:
+// killProcess answers that with signalGroup.
+func sendSignal(pid int, sig os.Signal) error {
+	return syscall.Kill(pid, sig.(syscall.Signal))
+}
+
+// inOwnGroup reports whether the child was started detached, in a group of its
+// own, so a kill reaches everything it started.
+func inOwnGroup(cmd *exec.Cmd) bool {
+	return cmd.SysProcAttr != nil && cmd.SysProcAttr.Setpgid
+}
+
+// signalOf reports the signal that ended a process, for the exit event.
+func signalOf(ps *os.ProcessState) (string, bool) {
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal().String(), true
+	}
+	return "", false
 }

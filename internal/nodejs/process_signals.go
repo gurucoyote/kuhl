@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/signal"
 	"sync"
-	"syscall"
 
 	"github.com/dop251/goja"
 )
@@ -119,5 +118,5 @@ func signalNumbered(pid int, name string) error {
 	if !ok {
 		return fmt.Errorf("process.kill: unknown signal %q", name)
 	}
-	return syscall.Kill(pid, sig.(syscall.Signal))
+	return sendSignal(pid, sig)
 }
