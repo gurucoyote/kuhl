@@ -1,0 +1,23 @@
+# A tag becomes a release. The build and the packaging live in akmesh
+# (.github/workflows/sibling-release.yaml), so every project ships the same
+# shape and the apk repository can pick it up unchanged.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: gurucoyote/akmesh/.github/workflows/sibling-release.yaml@main
+    with:
+      name: kuhl
+      commands: kpm kuhl
+      description: 'A Node runtime in one binary, kpm included'
+      licence: BSD-3-Clause
+      # kuhl reports this number itself (kuhl -V).
+      version_var: github.com/gurucoyote/kuhl/internal/nodejs.ToolVersion
