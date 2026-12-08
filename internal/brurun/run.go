@@ -575,13 +575,6 @@ func methodBlock(f bru.File) string {
 	return ""
 }
 
-func methodName(f bru.File) string {
-	if name := methodBlock(f); name != "" {
-		return strings.ToUpper(name)
-	}
-	return ""
-}
-
 // applyAuth turns an auth block into a header. The mode lives in the request
 // block ("auth: bearer"), the credentials in an "auth:bearer" block beside it.
 // The first version asked for a block literally named "auth" - which the reader

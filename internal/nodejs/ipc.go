@@ -15,7 +15,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -172,5 +171,3 @@ func forkChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error) 
 	}
 	return child, nil
 }
-
-var errIPCNotSupported = fmt.Errorf("child_process.fork needs a socket pair, which kuhl cannot create on this platform (use spawn)")

@@ -1,4 +1,9 @@
+//go:build !windows
+
 package nodejs_test
+
+// The test sends a signal to the child's process group and reads the handler's
+// answer; Windows has no process groups (see socketpair_windows.go).
 
 import (
 	"os"

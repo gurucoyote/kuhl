@@ -314,12 +314,6 @@ func bytesOf(rt *goja.Runtime, v goja.Value) []byte {
 	return []byte(v.String())
 }
 
-func (st *childStream) isDone() bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.done
-}
-
 // readLoop copies the pipe into data events until the child closes it.
 func (st *childStream) readLoop(r io.Reader) {
 	buf := make([]byte, 64*1024)
@@ -877,7 +871,3 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	_ = out.Set("elapsed", time.Since(start).Milliseconds())
 	return out, nil
 }
-
-// traceHost is the host a child uses for its events; nil is allowed and makes
-// emit a no-op, which keeps a child that was started outside a run honest.
-func traceHost(h *liveHost) *liveHost { return h }

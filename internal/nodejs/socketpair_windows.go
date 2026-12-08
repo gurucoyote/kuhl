@@ -21,9 +21,9 @@ type socketPair struct {
 	child  *os.File
 }
 
-func setProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = cmd.SysProcAttr
-}
+// setProcessGroup does nothing on Windows: there are no process groups to put
+// the child into, and killGroup above already answers that it is unsupported.
+func setProcessGroup(cmd *exec.Cmd) {}
 
 func killGroup(pid int) error { return fmt.Errorf("kuhl: process groups are not supported on Windows") }
 

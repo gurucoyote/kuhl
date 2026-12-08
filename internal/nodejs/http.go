@@ -673,10 +673,6 @@ func (r *clientResponse) serveLate(name string, fn goja.Callable) {
 	_ = fn
 }
 
-func (r *clientResponse) chunk() goja.Value {
-	return buffer.WrapBytes(r.rt, []byte{})
-}
-
 func (r *clientResponse) chunkOf(b []byte) goja.Value {
 	if r.enc != "" {
 		if s, ok := encodeString(b, r.enc); ok {
