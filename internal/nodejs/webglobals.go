@@ -43,11 +43,16 @@ func installWebGlobals(vm *goja.Runtime) {
 	installDynamicImportStub(vm)
 	_ = vm.Set("btoa", func(call goja.FunctionCall) goja.Value {
 		s := call.Argument(0).String()
-		for i := 0; i < len(s); i++ {
-			if s[i] > 0xff {
+		// Node encodes Latin-1: one code point, one byte. Reading s as bytes
+		// would both hide the range check (a byte is never above 0xFF) and
+		// encode UTF-8 instead, so "ÿ" came out as two bytes.
+		raw := make([]byte, 0, len(s))
+		for _, r := range s {
+			if r > 0xff {
 				panic(vm.NewTypeError("btoa: the string contains characters outside of the Latin1 range"))
 			}
+			raw = append(raw, byte(r))
 		}
-		return vm.ToValue(base64.StdEncoding.EncodeToString([]byte(s)))
+		return vm.ToValue(base64.StdEncoding.EncodeToString(raw))
 	})
 }

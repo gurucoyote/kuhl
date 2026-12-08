@@ -411,13 +411,12 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			flags = v.String()
 		}
 		mode := os.FileMode(0o666)
-		cb := firstCallable(call.Arguments[1:])
 		if v := arg(call, 2); presentArg(v) {
 			if _, isNum := v.Export().(float64); isNum {
 				mode = os.FileMode(v.ToInteger())
 			}
 		}
-		cb = firstCallable(call.Arguments[1:])
+		cb := firstCallable(call.Arguments[1:])
 		f, err := os.OpenFile(p, openFlags(flags), mode)
 		if err != nil {
 			callbackError(rt, cb, err)
@@ -678,7 +677,6 @@ func writeArgs(rt *goja.Runtime, call goja.FunctionCall) (data []byte, off, leng
 	if v := arg(call, 2); presentArg(v) {
 		off = int(v.ToInteger())
 	}
-	length = len(data)
 	if v := arg(call, 3); presentArg(v) {
 		length = int(v.ToInteger())
 	} else {
