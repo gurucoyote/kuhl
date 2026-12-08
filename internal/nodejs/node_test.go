@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -32,6 +33,13 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// A child started with KHUL_ARGV0_PROBE set prints the argv[0] it was given
+	// and ends: that is how TestEmbeddedChildGetsSelfName sees the name the
+	// child was started under (acmesh-l0rl / kuhl-9no).
+	if os.Getenv("KHUL_ARGV0_PROBE") != "" {
+		fmt.Println(os.Args[0])
+		os.Exit(0)
+	}
 	tmp, err := os.MkdirTemp("", "node-goja-test")
 	if err != nil {
 		panic(err)

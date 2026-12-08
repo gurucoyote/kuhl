@@ -501,6 +501,12 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 	}
 
 	cmd := exec.Command(command, args...)
+	// A multicall host decides from argv[0] which command it runs. Starting
+	// this binary again by its file name would lose the command name, so the
+	// child gets the name the host knows us by (empty in the standalone case).
+	if state.selfName != "" && command == state.execPath {
+		cmd.Args[0] = state.selfName
+	}
 	if opts != nil {
 		if v := opts.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
 			cmd.Dir = v.String()
@@ -815,11 +821,17 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	command := call.Argument(0).String()
 	args := stringList(call.Argument(1))
 	opts := argObject(rt, call.Argument(2))
-	if err := checkAllowed(stateOf(rt), command); err != nil {
+	state := stateOf(rt)
+	if err := checkAllowed(state, command); err != nil {
 		return nil, err
 	}
 
 	cmd := exec.Command(command, args...)
+	// Same rule as spawnChildFrom: the child must learn the command name the
+	// multicall host knows, not the file name on disk.
+	if state.selfName != "" && command == state.execPath {
+		cmd.Args[0] = state.selfName
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

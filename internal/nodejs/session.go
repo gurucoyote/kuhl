@@ -50,6 +50,9 @@ type SessionOptions struct {
 	// AllowProcesses names the programs child_process may start. Empty means
 	// none: the module loads, every start is refused.
 	AllowProcesses []string
+	// SelfName is the command name this process answers to inside a multicall
+	// host; see Options.SelfName. Empty means the file name.
+	SelfName string
 }
 
 // NewSession builds the runtime once: buffers, url, process, globals and the
@@ -82,7 +85,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		enableBufferSearch(vm)
 		url.Enable(vm)
 
-		setState(vm, s.live, opts.AllowProcesses)
+		setState(vm, s.live, opts.AllowProcesses, opts.SelfName)
 		proc := installProcess(vm, opts.Argv, DefaultNodeVersion, ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 		s.proc = proc
 		installGlobals(vm)

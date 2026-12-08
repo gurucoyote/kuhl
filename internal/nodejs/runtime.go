@@ -45,6 +45,13 @@ type Options struct {
 	// AllowProcesses names the programs child_process may start. Empty means
 	// none: the module loads, every start is refused.
 	AllowProcesses []string
+	// SelfName is the name this process answers to when it runs inside a
+	// multicall host (the binary on disk is akmesh, the command is kuhl).
+	// Child processes that start this binary again get it as argv[0], because
+	// a multicall dispatcher decides from argv[0] which command it is running;
+	// with the file name alone the child would be an unknown command. Empty
+	// means the file name is the name, as for the standalone binary.
+	SelfName string
 }
 
 // Run executes one script and returns the exit code the process should have.
@@ -132,7 +139,7 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 	url.Enable(vm)
 
 	// The state comes first: process.on needs the live host to deliver a signal.
-	setState(vm, host, opts.AllowProcesses)
+	setState(vm, host, opts.AllowProcesses, opts.SelfName)
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 	installGlobals(vm)
 

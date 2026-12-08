@@ -1,6 +1,7 @@
 package nodejs
 
 import (
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -91,13 +92,22 @@ func (s *Session) OnClose(fn func()) { s.live.OnClose(fn) }
 type runtimeState struct {
 	host  *liveHost
 	allow []string
+	// execPath is the file on disk; selfName is the command name this process
+	// answers to inside a multicall host. Empty selfName means the file name
+	// is the name, which is the standalone case.
+	execPath string
+	selfName string
 }
 
 const stateKey = "__kuhlRuntimeState"
 
 // setState leaves the run's state in the runtime.
-func setState(vm *goja.Runtime, host *liveHost, allow []string) {
-	state := &runtimeState{host: host, allow: allow}
+func setState(vm *goja.Runtime, host *liveHost, allow []string, selfName string) {
+	execPath, err := os.Executable()
+	if err != nil {
+		execPath = os.Args[0]
+	}
+	state := &runtimeState{host: host, allow: allow, execPath: execPath, selfName: selfName}
 	// Not enumerable: a script that walks globalThis must not see a Go pointer.
 	_ = vm.GlobalObject().DefineDataProperty(stateKey, vm.ToValue(state), goja.Flag(0), goja.Flag(0), goja.Flag(0))
 }

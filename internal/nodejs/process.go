@@ -28,6 +28,10 @@ type processState struct {
 	stdin  *os.File
 	stdout *os.File
 	stderr *os.File
+	// execPath is what process.execPath reports (the file on disk), selfName
+	// the command name to start it under when embedded in a multicall host.
+	execPath string
+	selfName string
 	// exitCode is process.exitCode. It lives in Go because the event loop
 	// outlives execute: a timer may set it long after the script body is done.
 	exitCode int
@@ -39,10 +43,19 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	p := &processState{rt: rt, stdin: stdin, stdout: stdout, stderr: stderr}
 	obj := rt.NewObject()
 
-	execPath, err := os.Executable()
-	if err != nil {
-		execPath = os.Args[0]
+	// Both come from the run's state so that process.execPath and what a child
+	// process has to be called by are read in one place.
+	if s := stateOf(rt); s != nil {
+		p.execPath, p.selfName = s.execPath, s.selfName
 	}
+	if p.execPath == "" {
+		execPath, err := os.Executable()
+		if err != nil {
+			execPath = os.Args[0]
+		}
+		p.execPath = execPath
+	}
+	execPath := p.execPath
 
 	_ = obj.Set("argv", argv)
 	_ = obj.Set("argv0", os.Args[0])

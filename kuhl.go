@@ -47,6 +47,14 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 	if err != nil {
 		execPath = os.Args[0]
 	}
+	// When a multicall host runs us, the file on disk carries another name
+	// (akmesh) and the command is this one. A child that starts the file again
+	// has to be started under the command name, or the host's dispatcher will
+	// not know what it is looking at.
+	selfName := ""
+	if base := strings.TrimSuffix(filepath.Base(execPath), ".exe"); !strings.EqualFold(base, name) {
+		selfName = name
+	}
 
 	var (
 		source    string
@@ -165,6 +173,7 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 		Stdout:         stdout,
 		Stderr:         stderr,
 		AllowProcesses: allow,
+		SelfName:       selfName,
 	})
 }
 
