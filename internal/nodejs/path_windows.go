@@ -129,15 +129,32 @@ func RequirePath(rt *goja.Runtime, module *goja.Object) {
 		if o == nil {
 			panic(rt.NewTypeError("Path must be an object"))
 		}
-		dir := o.Get("dir").String()
-		base := o.Get("base").String()
+		// propString, not o.Get(...).String(): a missing field comes back as nil
+		// from Get, and path.format({}) has no dir at all - the bare .String()
+		// panicked on Windows (kuhl-l1a).
+		dir := propString(o, "dir")
+		if dir == "" {
+			if root := propString(o, "root"); root != "" {
+				if strings.HasSuffix(root, `\`) || strings.HasSuffix(root, "/") {
+					dir = root
+				} else {
+					dir = root + `\`
+				}
+			}
+		}
+		base := propString(o, "base")
 		if base == "" {
-			base = o.Get("name").String() + o.Get("ext").String()
+			base = propString(o, "name") + propString(o, "ext")
 		}
-		if dir != "" && base != "" {
-			return rt.ToValue(filepath.Join(dir, base))
+		if dir == "" {
+			return rt.ToValue(base)
 		}
-		return rt.ToValue(dir + base)
+		// Node concatenates here, it does not clean: filepath.Join("/a", "b")
+		// would answer "\a\b" and lose the leading separator.
+		if strings.HasSuffix(dir, `\`) || strings.HasSuffix(dir, "/") {
+			return rt.ToValue(dir + base)
+		}
+		return rt.ToValue(dir + `\` + base)
 	})
 
 	// Node turns a path into the \\?\ form here; passing it through is honest
