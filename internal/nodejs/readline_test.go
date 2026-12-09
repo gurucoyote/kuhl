@@ -20,7 +20,7 @@ func TestReadlineLinesFromAChild(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}
-	want := "lines: eins|zwei|drei"
+	want := "lines: eins|zwei|drei|vier"
 	if strings.TrimSpace(r.stdout) != want {
 		t.Fatalf("stdout %q, want %q", r.stdout, want)
 	}

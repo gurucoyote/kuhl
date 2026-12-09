@@ -65,21 +65,26 @@ function createInterface(options) {
   }
 
   function takeLines(final) {
-    var idx;
-    while ((idx = buffer.indexOf("\n")) >= 0) {
-      var line = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 1);
-      if (line.length > 0 && line.charCodeAt(line.length - 1) === 13) {
-        line = line.slice(0, -1);
+    var idx, step;
+    for (;;) {
+      idx = -1;
+      for (var i = 0; i < buffer.length; i++) {
+        var c = buffer.charCodeAt(i);
+        if (c === 10 || c === 13) { idx = i; break; }
       }
-      emitLine(line);
+      if (idx < 0) break;
+      // A \r at the very end of what has arrived so far may be the first half
+      // of a \r\n that is still on its way, so the line waits for one more
+      // chunk (node does the same with its crlfDelay).
+      if (!final && idx + 1 === buffer.length && buffer.charCodeAt(idx) === 13) break;
+      emitLine(buffer.slice(0, idx));
+      step = 1;
+      if (buffer.charCodeAt(idx) === 13 && buffer.charCodeAt(idx + 1) === 10) step = 2;
+      buffer = buffer.slice(idx + step);
     }
     if (final && buffer.length > 0) {
       // The last piece without a line break is still a line. Dropping it is the
       // classic readline bug, and it loses the last record of a file.
-      if (buffer.charCodeAt(buffer.length - 1) === 13) {
-        buffer = buffer.slice(0, -1);
-      }
       emitLine(buffer);
       buffer = "";
     }
