@@ -20,7 +20,8 @@ func init() {
 }
 
 // RequireCrypto covers the calls that appear in ordinary agent scripts:
-// a hash, a random token, a UUID. Ciphers, key objects and X.509 are absent.
+// a hash, a random token, a UUID, and the AES-GCM and RSA calls of cipher.go.
+// X.509 and signatures are absent.
 func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	exports := module.Get("exports").(*goja.Object)
 
@@ -137,6 +138,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	installKeyObjects(rt, exports)
+	installCiphers(rt, exports)
 }
 
 // installKeyObjects answers the part of the KeyObject API packages test for

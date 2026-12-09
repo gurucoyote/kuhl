@@ -64,7 +64,9 @@ Laufzeit:
 - Module aus Go: `fs` (sync, Callback-Form für readdir/stat/lstat/readFile und
   `fs.promises`, dazu `createReadStream`/`createWriteStream`), `fs/promises`,
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
-  randomUUID, timingSafeEqual, secret KeyObject), `buffer`, `url`, `process`,
+  randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
+  für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
+  PEM, PKCS#1 v1.5 und OAEP, `constants`), `buffer`, `url`, `process`,
   `console`, `string_decoder`, `tty`
 - Kindprozesse nur auf Ansage: `require("child_process")` gibt es seit der
   Playwright-Arbeit, aber gestartet wird nur, was in der Kommandozeile steht
@@ -573,7 +575,12 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   schon fertig gelesen. `createReadStream` liest die Datei als Ganzes und
   schiebt sie in Stücken der `highWaterMark` heraus (Standard 64 KiB, wie die
   Stückelung von Node). `createWriteStream` schreibt beim `write` sofort.
-- `crypto` kennt nur symmetrische Schlüssel (KeyObject mit `type: "secret"`);
+- `crypto`: AES nur im GCM-Modus und nur mit 12-Byte-IV, andere Ciphers melden
+  `ERR_CRYPTO_UNKNOWN_CIPHER`. RSA ver- und entschlüsselt mit PEM-Schlüsseln
+  (PKCS#1 v1.5, OAEP mit `oaepHash`); ein falsches Padding beim Entschlüsseln
+  ist ein Fehler, Node liefert dort seit OpenSSL 3 teils Zufallsbytes
+  (implizite Ablehnung). `testdata/crypto_cipher.js` läuft gleich unter node.
+- `crypto` kennt als KeyObject nur symmetrische Schlüssel (`type: "secret"`);
   PEM-Schlüssel werden erkannt, aber `createSign`/`createVerify` fehlen, also
   laufen RS256/ES256-Tokens nicht, HS256 schon.
 - `fs.promises` rechnet synchron und stellt das Ergebnis in einen 1-ms-Timer.
@@ -622,7 +629,7 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 - `internal/nodejs/modules.go`: eigener CommonJS-Lader (relativ zur Datei)
 - `internal/nodejs/exports.go`: `package.json` `exports` mit Bedingungen,
   Subpfaden und Sternchen-Mustern
-- `internal/nodejs/fs.go`, `path.go`, `osmod.go`, `crypto.go`, `tty.go`,
+- `internal/nodejs/fs.go`, `path.go`, `osmod.go`, `crypto.go`, `cipher.go`, `tty.go`,
   `string_decoder.go`: die Module aus Go
 - `internal/nodejs/jsmodules/events.js`, `timers.js`, `assert.js`,
   `stream.js`, `util.js`: Module als eingebettete JS-Quelle
