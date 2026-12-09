@@ -70,6 +70,18 @@ func signalByName(name string) (syscall.Signal, bool) {
 type socketPair struct {
 	parent *os.File
 	child  *os.File
+	// closable: close the parent's copy of child right after Start. A pipe
+	// reports EOF only when every write end is gone.
+	closable bool
+}
+
+// readPipe is the read direction alone: the parent reads, the child writes.
+func readPipe() (socketPair, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return socketPair{}, fmt.Errorf("pipe for stdio: %w", err)
+	}
+	return socketPair{parent: r, child: w, closable: true}, nil
 }
 
 // socketPairs makes n pairs for descriptors 3 and up.

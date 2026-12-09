@@ -318,3 +318,35 @@ cp.execFile(`+"`"+py+"`"+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit
 		t.Fatalf("stderr %q, want boom", res.get("failStderr"))
 	}
 }
+
+// TestStdioCloseWhenHelperOutlivesTheChild: the stream on descriptor 4 closes
+// when the direct child exits, even while a helper that child started still
+// holds the write end. WebKit's launcher does exactly this: bash runs
+// MiniBrowser, MiniBrowser runs WPEWebProcess and WPENetworkProcess, and all of
+// them inherit descriptor 4. Playwright's pipe transport waits for that close
+// before browser.close() settles, so without it close() never resolves and the
+// script ends silently with code 0 (kuhl-390).
+//
+// The timing is part of the property: a close that only arrives when the helper
+// has exited too would pass a weaker test and still deadlock a real browser.
+func TestStdioCloseWhenHelperOutlivesTheChild(t *testing.T) {
+	py := python(t)
+	started := time.Now()
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import subprocess,sys,os;subprocess.Popen(['sleep','4'], close_fds=False);os.write(4,b'x');sys.exit(0)"], {stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]});
+var got = "";
+p.stdio[4].on("data", function (d) { got = got + d.toString(); });
+p.stdio[4].on("close", function () { report("data", got, "closed", "yes"); });
+`)
+	elapsed := time.Since(started)
+	if got := res.get("data"); got != "x" {
+		t.Fatalf("data on stdio[4] %q, want x", got)
+	}
+	if res.get("closed") != "yes" {
+		t.Fatal("stdio[4] never closed while a helper still held the descriptor")
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("close arrived after %s: it waited for the helper, not for the child", elapsed.Round(time.Millisecond))
+	}
+}

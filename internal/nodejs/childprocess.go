@@ -604,16 +604,34 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		}
 	}
 	var ipcFile *os.File
+	// Pipes whose parent copy has to go after Start, or no EOF ever arrives.
+	var closeAfterStart []*os.File
 	if extraCount > 0 {
 		pairs, err := socketPairs(extraCount)
 		if err != nil {
 			return nil, err
 		}
 		for i, pair := range pairs {
+			// Descriptor 4 is the direction Playwright reads from, and the
+			// only one that matters to its pipe transport: a socketpair only
+			// reports EOF when every descriptor of the child's whole tree is
+			// gone, a pipe reports it when the write end is closed.
+			if i == 1 && !(forked && i == 0) {
+				pipe, err := readPipe()
+				if err != nil {
+					return nil, err
+				}
+				pair.parent.Close()
+				pair.child.Close()
+				pair = pipe
+			}
 			cmd.ExtraFiles = append(cmd.ExtraFiles, pair.child)
+			if pair.closable {
+				closeAfterStart = append(closeAfterStart, pair.child)
+			}
 			st := &childStream{
 				name:     fmt.Sprintf("stdio[%d]", 3+i),
-				readable: true, writable: true,
+				readable: true, writable: !pair.closable,
 				host: state.host, events: &childEvents{}, file: pair.parent,
 			}
 			child.extra = append(child.extra, st)
@@ -635,7 +653,13 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 	}
 
 	if err := cmd.Start(); err != nil {
+		for _, f := range closeAfterStart {
+			f.Close()
+		}
 		return nil, err
+	}
+	for _, f := range closeAfterStart {
+		f.Close()
 	}
 	child.pid = cmd.Process.Pid
 	if ipcFile != nil {
@@ -686,6 +710,11 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 			state.host.loop.ClearInterval(keep)
 		}
 		close(child.done)
+		// The helper processes of a browser can outlive the direct child while
+		// still holding descriptor 4, so the stream would never end on its own.
+		for _, st := range child.extra {
+			st.deliverClose()
+		}
 		state.host.Go(func(rt *goja.Runtime) {
 			emitEvent(rt, child.events, "exit", code, nilIfEmpty(sig))
 			emitEvent(rt, child.events, "close", code, nilIfEmpty(sig))
