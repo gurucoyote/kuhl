@@ -3,6 +3,7 @@
 package brurun
 
 import (
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -21,10 +22,13 @@ import (
 
 // Options describes one collection run.
 type Options struct {
-	Dir      string
-	Env      string
-	EnvVars  map[string]string
-	Bail     bool
+	Dir     string
+	Env     string
+	EnvVars map[string]string
+	Bail    bool
+	// Insecure skips TLS verification, like bruno run --insecure: test servers
+	// often carry a self-signed certificate.
+	Insecure bool
 	Reporter string // "console" (default) or "json"
 	Out      io.Writer
 	ErrOut   io.Writer
@@ -180,6 +184,11 @@ func runOnce(o Options) (Summary, error) {
 			return Summary{}, err
 		}
 		o.Client = &http.Client{Timeout: timeout, Jar: jar}
+		if o.Insecure {
+			tr := http.DefaultTransport.(*http.Transport).Clone()
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			o.Client.Transport = tr
+		}
 	}
 
 	col, err := bru.OpenCollection(o.Dir)

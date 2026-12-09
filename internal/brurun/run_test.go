@@ -1063,3 +1063,41 @@ get {
 		t.Fatalf("error %q does not name file and line", err)
 	}
 }
+
+// TestRunInsecure: a self-signed server fails verification by default and is
+// reached with Insecure, as with bruno run --insecure.
+func TestRunInsecure(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"tls","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "ping.bru"), []byte(`meta {
+  name: ping
+  type: http
+  seq: 1
+}
+
+get {
+  url: `+srv.URL+`/ping
+  body: none
+  auth: none
+}
+
+tests {
+  test("reached", function () { expect(res.status).to.equal(200); });
+}
+`), 0o644)
+	for _, insecure := range []bool{false, true} {
+		var out bytes.Buffer
+		sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out, Insecure: insecure})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.OK() != insecure {
+			t.Fatalf("insecure=%v: OK=%v\n%s", insecure, sum.OK(), out.String())
+		}
+	}
+}

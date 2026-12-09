@@ -18,6 +18,7 @@ Runs every .bru file in the collection, in meta.seq order.
   --reporter console    one line per request and test (default)
   --reporter json       machine-readable summary
   --bail                stop after the first failure
+  --insecure            do not verify TLS certificates (self-signed test servers)
   --data <file.csv>     run the collection once per row, columns are variables
 `
 
@@ -92,6 +93,8 @@ func runCommand(args []string, stdout, stderr *os.File, name string) int {
 			i++
 		case a == "--bail":
 			opts.Bail = true
+		case a == "--insecure":
+			opts.Insecure = true
 		case strings.HasPrefix(a, "-") && a != "-":
 			fmt.Fprintf(stderr, "%s: unknown option %s\n\n%s", name, a, runUsage)
 			return 9

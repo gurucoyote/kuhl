@@ -291,6 +291,9 @@ trägt die Namen in Go-Schreibweise (`Content-Type`), deshalb ist
 `res.getHeader("content-type")` der bequeme Weg; und `res.body` ist der rohe
 Text, `res.json()` das Objekt - beide Formen gibt es wie bei Bruno.
 
+`--insecure` schaltet die Zertifikatsprüfung ab, für Testserver mit
+selbstsigniertem Zertifikat.
+
 `examples/api-runner.js` bleibt daneben: derselbe Ablauf mit einer
 JSON-Spezifikation, für den Fall, dass keine .bru-Dateien vorliegen.
 
