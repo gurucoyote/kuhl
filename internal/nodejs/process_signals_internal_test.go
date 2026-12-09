@@ -2,6 +2,7 @@ package nodejs
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -14,6 +15,9 @@ import (
 // A browser and its renderer processes are exactly that shape, and a kill that
 // only reaches the child leaves them behind.
 func TestProcessKillGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process groups are not supported on Windows")
+	}
 	py := python(t)
 	s, err := NewSession(SessionOptions{Filename: "[kill]", AllowProcesses: []string{py}, Timeout: 15 * time.Second})
 	if err != nil {

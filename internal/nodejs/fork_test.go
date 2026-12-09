@@ -2,6 +2,7 @@ package nodejs_test
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -11,6 +12,9 @@ import (
 // (it does so because node once exited 0 after an uncaught exception), so
 // without a real channel the install cannot run at all.
 func TestForkChannel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fork needs descriptor 3, which is refused on Windows by design")
+	}
 	dir := t.TempDir()
 	child := filepath.Join(dir, "child.js")
 	parent := filepath.Join(dir, "parent.js")

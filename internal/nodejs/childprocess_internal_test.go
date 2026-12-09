@@ -2,6 +2,8 @@ package nodejs
 
 import (
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +11,22 @@ import (
 
 	"github.com/dop251/goja"
 )
+
+// jsString quotes a value for the script text below. It is not cosmetic: a
+// windows path carries backslashes, and "C:\hostedtoolcache\python\3.13.1"
+// holds \3, which a JS parser reads as an octal escape - the script then dies
+// with a SyntaxError before the child is ever started.
+func jsString(s string) string { return strconv.Quote(s) }
+
+// requireUnixChannel skips the tests that need descriptors 3 and up: on Windows
+// the start is refused with a text that says so, which is the documented
+// behaviour, not a defect. The refusal itself has its own test.
+func requireUnixChannel(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("extra descriptors (stdio[3] and up) are refused on Windows by design")
+	}
+}
 
 // The children in these tests are python3 -c: a real program with real
 // arguments, no shell involved. What the tests are after is the channel, not the
@@ -97,7 +115,7 @@ var cp = require("child_process");
 var chunks = [];
 var ticks = 0;
 var iv = setInterval(function () { ticks++; }, 1);
-var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import sys,time;sys.stdout.write('one\\n');sys.stdout.flush();time.sleep(0.08);sys.stdout.write('two\\n');sys.stdout.flush()"], {stdio: ["ignore", "pipe", "pipe"]});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import sys,time;sys.stdout.write('one\\n');sys.stdout.flush();time.sleep(0.08);sys.stdout.write('two\\n');sys.stdout.flush()"], {stdio: ["ignore", "pipe", "pipe"]});
 p.stdout.on("data", function (d) { chunks.push(d.toString().trim()); });
 p.on("close", function (code) { clearInterval(iv); report("chunks", chunks.join("|"), "ticks", String(ticks), "code", String(code)); });
 `)
@@ -118,7 +136,7 @@ func TestChildExitCode(t *testing.T) {
 	py := python(t)
 	res := runChildScript(t, py, `
 var cp = require("child_process");
-var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import sys;sys.exit(3)"], {stdio: ["ignore", "pipe", "pipe"]});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import sys;sys.exit(3)"], {stdio: ["ignore", "pipe", "pipe"]});
 p.on("close", function (code, signal) {
   report("code", String(code), "signal", String(signal), "exitCode", String(p.exitCode), "killed", String(p.killed));
 });
@@ -143,7 +161,7 @@ func TestChildKill(t *testing.T) {
 	py := python(t)
 	res := runChildScript(t, py, `
 var cp = require("child_process");
-var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import time;time.sleep(5)"], {stdio: ["ignore", "pipe", "pipe"]});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import time;time.sleep(5)"], {stdio: ["ignore", "pipe", "pipe"]});
 setTimeout(function () { p.kill("SIGKILL"); }, 50);
 p.on("close", function (code, signal) { report("signal", String(signal), "killed", String(p.killed)); });
 `)
@@ -158,11 +176,12 @@ p.on("close", function (code, signal) { report("signal", String(signal), "killed
 // TestChildStdio3: the extra descriptor Playwright uses for CDP is readable from
 // the parent side. This is the one property that matters for chromium.launch.
 func TestChildStdio3(t *testing.T) {
+	requireUnixChannel(t)
 	py := python(t)
 	res := runChildScript(t, py, `
 var cp = require("child_process");
 var got = "";
-var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import os;os.write(3,b'knoten\\n')"], {stdio: ["ignore", "pipe", "pipe", "pipe"]});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import os;os.write(3,b'knoten\\n')"], {stdio: ["ignore", "pipe", "pipe", "pipe"]});
 p.stdio[3].on("data", function (d) { got += d.toString(); });
 p.on("close", function () { report("fd3", got.trim()); });
 `)
@@ -188,7 +207,7 @@ func TestChildRefusedWithoutPermission(t *testing.T) {
 	})
 	if _, err := s.RunBlock("[child]", `
 var cp = require("child_process");
-try { cp.spawn(`+"`"+py+"`"+`, ["-c", "1"]); } catch (e) { report(e.message); }
+try { cp.spawn(`+jsString(py)+`, ["-c", "1"]); } catch (e) { report(e.message); }
 `); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +250,7 @@ func TestChildSpawnSync(t *testing.T) {
 	py := python(t)
 	res := runChildScript(t, py, `
 var cp = require("child_process");
-var r = cp.spawnSync(`+"`"+py+"`"+`, ["-c", "print('sync')"]);
+var r = cp.spawnSync(`+jsString(py)+`, ["-c", "print('sync')"]);
 report("status", String(r.status), "stdout", r.stdout.toString().trim());
 `)
 	if res.get("status") != "0" {
@@ -246,6 +265,9 @@ report("status", String(r.status), "stdout", r.stdout.toString().trim());
 // running is gone. The check looks at the process itself, not at kill(pid, 0):
 // a zombie answers that with yes and would hide the leak.
 func TestChildOutlivesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process groups and detached children are not available on Windows")
+	}
 	py := python(t)
 	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{py}, Timeout: 5 * time.Second})
 	if err != nil {
@@ -267,7 +289,7 @@ func TestChildOutlivesNothing(t *testing.T) {
 		defer close(blockDone)
 		_, _ = s.RunBlock("[child]", `
 var cp = require("child_process");
-var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import time;time.sleep(30)"], {stdio: ["ignore", "pipe", "pipe"], detached: true});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import time;time.sleep(30)"], {stdio: ["ignore", "pipe", "pipe"], detached: true});
 remember(p.pid);
 p.on("close", function () {});
 `)
@@ -302,10 +324,10 @@ func TestChildExecFileCallback(t *testing.T) {
 	py := python(t)
 	res := runChildScript(t, py, `
 var cp = require("child_process");
-cp.execFile(`+"`"+py+"`"+`, ["-c", "print('ef')"], function (err, stdout, stderr) {
+cp.execFile(`+jsString(py)+`, ["-c", "print('ef')"], function (err, stdout, stderr) {
   report("okErr", String(err), "okStdout", String(stdout).trim());
 });
-cp.execFile(`+"`"+py+"`"+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit(2)"], function (err, stdout, stderr) {
+cp.execFile(`+jsString(py)+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit(2)"], function (err, stdout, stderr) {
   report("failErr", String(err && err.code), "failStderr", String(stderr).trim());
 });
 `)
@@ -334,11 +356,12 @@ cp.execFile(`+"`"+py+"`"+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit
 // The timing is part of the property: a close that only arrives when the helper
 // has exited too would pass a weaker test and still deadlock a real browser.
 func TestStdioCloseWhenHelperOutlivesTheChild(t *testing.T) {
+	requireUnixChannel(t)
 	py := python(t)
 	started := time.Now()
 	res := runChildScript(t, py, `
 var cp = require("child_process");
-var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import subprocess,sys,os;subprocess.Popen(['sleep','4'], close_fds=False);os.write(4,b'x');sys.exit(0)"], {stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import subprocess,sys,os;subprocess.Popen(['sleep','4'], close_fds=False);os.write(4,b'x');sys.exit(0)"], {stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]});
 var got = "";
 p.stdio[4].on("data", function (d) { got = got + d.toString(); });
 p.stdio[4].on("close", function () { report("data", got, "closed", "yes"); });
@@ -369,7 +392,7 @@ var n = 0;
 var want = 20;
 function one() {
   if (n === want) { report("closed", String(n)); return; }
-  var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import sys;sys.exit(0)"], {stdio: ["ignore", "pipe", "pipe"]});
+  var p = cp.spawn(`+jsString(py)+`, ["-c", "import sys;sys.exit(0)"], {stdio: ["ignore", "pipe", "pipe"]});
   p.on("close", function () { n++; one(); });
 }
 one();
