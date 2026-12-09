@@ -486,6 +486,8 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 	if err != nil {
 		return fail(fmt.Errorf("%s: %w", where, err))
 	}
+	// Bruno sends axios' default Accept; servers that route by Accept answer 404 without it.
+	hreq.Header.Set("Accept", "application/json, text/plain, */*")
 	for k, v := range req.Headers {
 		hreq.Header.Set(k, v)
 	}

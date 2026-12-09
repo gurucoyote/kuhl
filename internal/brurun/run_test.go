@@ -1101,3 +1101,51 @@ tests {
 		}
 	}
 }
+
+// TestUnaryAssertsAndAccept: unary assert operators run without an operand, and
+// the request carries Bruno's default Accept, which servers that route by Accept
+// (Delphi MVC) need; without it they answer 404.
+func TestUnaryAssertsAndAccept(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept"), "application/json") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		w.Write([]byte(`{"ok":true,"n":1,"s":"x"}`))
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"unary","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "get.bru"), []byte(`meta {
+  name: get
+  type: http
+  seq: 1
+}
+
+get {
+  url: `+srv.URL+`/
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.ok: isBoolean
+  res.body.n: isNumber
+  res.body.s: isString
+}
+
+tests {
+  test("res.body is the parsed JSON", function () { expect(res.body.s).to.equal("x"); });
+}
+`), 0o644)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() || sum.Tests != 5 {
+		t.Fatalf("OK=%v tests=%d\n%s", sum.OK(), sum.Tests, out.String())
+	}
+}

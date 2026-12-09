@@ -323,8 +323,8 @@ func (c *Context) publishRequest() {
 }
 
 // publishResponse builds res: properties as plain fields, Bruno's methods beside
-// them. The body is a string; Bruno parses JSON into res.body, and a script that
-// wants the object calls res.getBody() - both are offered.
+// them. As in Bruno, res.body is the parsed JSON when the body is JSON and the
+// text otherwise; res.getBody() returns the same.
 func (c *Context) publishResponse() {
 	rt := c.s.Runtime()
 	obj := rt.NewObject()
@@ -336,7 +336,7 @@ func (c *Context) publishResponse() {
 	_ = obj.Set("status", r.Status)
 	_ = obj.Set("statusText", r.StatusText)
 	_ = obj.Set("headers", rt.ToValue(r.Headers))
-	_ = obj.Set("body", rt.ToValue(string(r.Body)))
+	_ = obj.Set("body", bodyValue(rt, r.Body))
 	_ = obj.Set("url", r.URL)
 	_ = obj.Set("responseTime", r.TimeMS)
 	_ = obj.Set("getStatus", func(goja.FunctionCall) goja.Value { return rt.ToValue(r.Status) })
@@ -350,13 +350,7 @@ func (c *Context) publishResponse() {
 		return goja.Undefined()
 	})
 	_ = obj.Set("getHeaders", func(goja.FunctionCall) goja.Value { return rt.ToValue(r.Headers) })
-	_ = obj.Set("getBody", func(goja.FunctionCall) goja.Value {
-		var parsed any
-		if err := json.Unmarshal(r.Body, &parsed); err == nil {
-			return rt.ToValue(parsed)
-		}
-		return rt.ToValue(string(r.Body))
-	})
+	_ = obj.Set("getBody", func(goja.FunctionCall) goja.Value { return bodyValue(rt, r.Body) })
 	_ = obj.Set("getSize", func(goja.FunctionCall) goja.Value {
 		size := len(r.Body)
 		for k, v := range r.Headers {
@@ -519,4 +513,13 @@ func formDataOf(v goja.Value) (*Multipart, bool) {
 		})
 	}
 	return form, len(form.Fields) > 0
+}
+
+// bodyValue is the response body as a script sees it: parsed JSON, else the text.
+func bodyValue(rt *goja.Runtime, body []byte) goja.Value {
+	var parsed any
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		return rt.ToValue(parsed)
+	}
+	return rt.ToValue(string(body))
 }

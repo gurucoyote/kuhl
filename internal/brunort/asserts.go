@@ -73,6 +73,25 @@ func assertPath(key string) (string, error) {
 // not here is an error: a check that is silently dropped is worse than a check
 // that fails to parse.
 func assertExpression(op, operand string) (string, error) {
+	// Unary operators come without an operand ("res.body.x: isString"), as Bruno writes them.
+	switch op {
+	case "isString":
+		return `be.a("string")`, nil
+	case "isNumber":
+		return `be.a("number")`, nil
+	case "isBoolean":
+		return `be.a("boolean")`, nil
+	case "isArray":
+		return `be.an("array")`, nil
+	case "isNull":
+		return `equal(null)`, nil
+	case "isTruthy":
+		return `be.ok`, nil
+	case "isEmpty":
+		return `satisfy(function (v) { if (v === null || v === undefined) return false; return String(v).length === 0 || (typeof v === "object" && Object.keys(v).length === 0); }, "be empty")`, nil
+	case "isJson":
+		return `satisfy(function (v) { try { JSON.parse(typeof v === "string" ? v : JSON.stringify(v)); return true; } catch (e) { return false; } }, "be JSON")`, nil
+	}
 	lit, err := operandLiteral(operand)
 	if err != nil {
 		return "", err
@@ -102,22 +121,6 @@ func assertExpression(op, operand string) (string, error) {
 		return "have.lengthOf(" + lit + ")", nil
 	case "in":
 		return "satisfy(function (v) { return " + lit + ".indexOf(v) !== -1; }, 'be one of ' + JSON.stringify(" + lit + "))", nil
-	case "isString":
-		return `be.a("string")`, nil
-	case "isNumber":
-		return `be.a("number")`, nil
-	case "isBoolean":
-		return `be.a("boolean")`, nil
-	case "isArray":
-		return `be.an("array")`, nil
-	case "isNull":
-		return `equal(null)`, nil
-	case "isTruthy":
-		return `be.ok`, nil
-	case "isEmpty":
-		return `satisfy(function (v) { if (v === null || v === undefined) return false; return String(v).length === 0 || (typeof v === "object" && Object.keys(v).length === 0); }, "be empty")`, nil
-	case "isJson":
-		return `satisfy(function (v) { try { JSON.parse(typeof v === "string" ? v : JSON.stringify(v)); return true; } catch (e) { return false; } }, "be JSON")`, nil
 	}
 	return "", fmt.Errorf("assert operator %q is not supported", op)
 }
