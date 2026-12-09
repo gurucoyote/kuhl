@@ -1,0 +1,142 @@
+From a8039160421f424ae218913b33b7ded54615e15c Mon Sep 17 00:00:00 2001
+From: Guru Coyote <gc@testbild.tv>
+Date: Wed, 9 Dec 2026 13:52:25 +0100
+Subject: [PATCH] child_process: descriptor 4 is a pipe and ends with the child
+ (kuhl-390)
+
+---
+ internal/nodejs/childprocess.go               | 31 +++++++++++++++++-
+ internal/nodejs/childprocess_internal_test.go | 32 +++++++++++++++++++
+ internal/nodejs/socketpair_unix.go            | 12 +++++++
+ 3 files changed, 74 insertions(+), 1 deletion(-)
+
+diff --git a/internal/nodejs/childprocess.go b/internal/nodejs/childprocess.go
+index 83d572e..e63fe74 100644
+--- a/internal/nodejs/childprocess.go
++++ b/internal/nodejs/childprocess.go
+@@ -604,16 +604,34 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
+ 		}
+ 	}
+ 	var ipcFile *os.File
++	// Pipes whose parent copy has to go after Start, or no EOF ever arrives.
++	var closeAfterStart []*os.File
+ 	if extraCount > 0 {
+ 		pairs, err := socketPairs(extraCount)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 		for i, pair := range pairs {
++			// Descriptor 4 is the direction Playwright reads from, and the
++			// only one that matters to its pipe transport: a socketpair only
++			// reports EOF when every descriptor of the child's whole tree is
++			// gone, a pipe reports it when the write end is closed.
++			if i == 1 && !(forked && i == 0) {
++				pipe, err := readPipe()
++				if err != nil {
++					return nil, err
++				}
++				pair.parent.Close()
++				pair.child.Close()
++				pair = pipe
++			}
+ 			cmd.ExtraFiles = append(cmd.ExtraFiles, pair.child)
++			if pair.closable {
++				closeAfterStart = append(closeAfterStart, pair.child)
++			}
+ 			st := &childStream{
+ 				name:     fmt.Sprintf("stdio[%d]", 3+i),
+-				readable: true, writable: true,
++				readable: true, writable: !pair.closable,
+ 				host: state.host, events: &childEvents{}, file: pair.parent,
+ 			}
+ 			child.extra = append(child.extra, st)
+@@ -635,8 +653,14 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
+ 	}
+ 
+ 	if err := cmd.Start(); err != nil {
++		for _, f := range closeAfterStart {
++			f.Close()
++		}
+ 		return nil, err
+ 	}
++	for _, f := range closeAfterStart {
++		f.Close()
++	}
+ 	child.pid = cmd.Process.Pid
+ 	if ipcFile != nil {
+ 		child.ipc = newIPCChannel(ipcFile)
+@@ -686,6 +710,11 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
+ 			state.host.loop.ClearInterval(keep)
+ 		}
+ 		close(child.done)
++		// The helper processes of a browser can outlive the direct child while
++		// still holding descriptor 4, so the stream would never end on its own.
++		for _, st := range child.extra {
++			st.deliverClose()
++		}
+ 		state.host.Go(func(rt *goja.Runtime) {
+ 			emitEvent(rt, child.events, "exit", code, nilIfEmpty(sig))
+ 			emitEvent(rt, child.events, "close", code, nilIfEmpty(sig))
+diff --git a/internal/nodejs/childprocess_internal_test.go b/internal/nodejs/childprocess_internal_test.go
+index 71409f5..2892353 100644
+--- a/internal/nodejs/childprocess_internal_test.go
++++ b/internal/nodejs/childprocess_internal_test.go
+@@ -318,3 +318,35 @@ cp.execFile(`+"`"+py+"`"+`, ["-c", "import sys;sys.stderr.write('boom');sys.exit
+ 		t.Fatalf("stderr %q, want boom", res.get("failStderr"))
+ 	}
+ }
++
++// TestStdioCloseWhenHelperOutlivesTheChild: the stream on descriptor 4 closes
++// when the direct child exits, even while a helper that child started still
++// holds the write end. WebKit's launcher does exactly this: bash runs
++// MiniBrowser, MiniBrowser runs WPEWebProcess and WPENetworkProcess, and all of
++// them inherit descriptor 4. Playwright's pipe transport waits for that close
++// before browser.close() settles, so without it close() never resolves and the
++// script ends silently with code 0 (kuhl-390).
++//
++// The timing is part of the property: a close that only arrives when the helper
++// has exited too would pass a weaker test and still deadlock a real browser.
++func TestStdioCloseWhenHelperOutlivesTheChild(t *testing.T) {
++	py := python(t)
++	started := time.Now()
++	res := runChildScript(t, py, `
++var cp = require("child_process");
++var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import subprocess,sys,os;subprocess.Popen(['sleep','4'], close_fds=False);os.write(4,b'x');sys.exit(0)"], {stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]});
++var got = "";
++p.stdio[4].on("data", function (d) { got = got + d.toString(); });
++p.stdio[4].on("close", function () { report("data", got, "closed", "yes"); });
++`)
++	elapsed := time.Since(started)
++	if got := res.get("data"); got != "x" {
++		t.Fatalf("data on stdio[4] %q, want x", got)
++	}
++	if res.get("closed") != "yes" {
++		t.Fatal("stdio[4] never closed while a helper still held the descriptor")
++	}
++	if elapsed > 3*time.Second {
++		t.Fatalf("close arrived after %s: it waited for the helper, not for the child", elapsed.Round(time.Millisecond))
++	}
++}
+diff --git a/internal/nodejs/socketpair_unix.go b/internal/nodejs/socketpair_unix.go
+index bb2f125..7993ad8 100644
+--- a/internal/nodejs/socketpair_unix.go
++++ b/internal/nodejs/socketpair_unix.go
+@@ -70,6 +70,18 @@ func signalByName(name string) (syscall.Signal, bool) {
+ type socketPair struct {
+ 	parent *os.File
+ 	child  *os.File
++	// closable: close the parent's copy of child right after Start. A pipe
++	// reports EOF only when every write end is gone.
++	closable bool
++}
++
++// readPipe is the read direction alone: the parent reads, the child writes.
++func readPipe() (socketPair, error) {
++	r, w, err := os.Pipe()
++	if err != nil {
++		return socketPair{}, fmt.Errorf("pipe for stdio: %w", err)
++	}
++	return socketPair{parent: r, child: w, closable: true}, nil
+ }
+ 
+ // socketPairs makes n pairs for descriptors 3 and up.
