@@ -1,56 +1,124 @@
-// dns: names, not answers.
+// dns: real lookups through Go's resolver (globalThis.__kuhlDns).
+//
+// The signatures are node's: lookup answers (err, address, family) or with
+// {all: true} (err, [{address, family}]), resolve answers records, reverse
+// names. Errors carry code, errno and syscall, because libraries check
+// err.code === "ENOTFOUND" and not the text.
 "use strict";
 
-function notAvailable(what) {
+var bridge = typeof __kuhlDns !== "undefined" ? __kuhlDns : null;
+
+function noBridge(what) {
   return new Error("dns." + what + " is not available in kuhl: no resolver");
 }
 
 function lookup(hostname, options, callback) {
   var cb = typeof options === "function" ? options : callback;
-  if (typeof cb === "function") {
-    var err = notAvailable("lookup");
-    // Node's callback form answers an error instead of throwing; a library that
-    // waits for the callback must not wait forever.
+  var opts = options && typeof options === "object" ? options : {};
+  if (typeof cb !== "function") throw new TypeError("dns.lookup requires a callback");
+  if (!bridge) {
     process.nextTick(function () {
-      cb(err);
+      cb(noBridge("lookup"));
     });
     return;
   }
-  throw notAvailable("lookup");
+  var family = Number(opts.family || 0) || 0;
+  var all = opts.all === true;
+  bridge.lookup(String(hostname), family, all, function (err, result) {
+    if (err) {
+      cb(err);
+      return;
+    }
+    if (all) {
+      cb(null, result);
+    } else {
+      cb(null, result[0], result[1]);
+    }
+  });
 }
+
+function resolve(hostname, rrtype, callback) {
+  if (typeof rrtype === "function") {
+    callback = rrtype;
+    rrtype = "A";
+  }
+  if (typeof callback !== "function") throw new TypeError("dns.resolve requires a callback");
+  if (!bridge) return callback(noBridge("resolve"));
+  bridge.resolve(String(hostname), String(rrtype || "A"), callback);
+}
+
+function resolverFor(type) {
+  return function (hostname, callback) {
+    resolve(hostname, type, callback);
+  };
+}
+
+function reverse(ip, callback) {
+  if (typeof callback !== "function") throw new TypeError("dns.reverse requires a callback");
+  if (!bridge) return callback(noBridge("reverse"));
+  bridge.reverse(String(ip), callback);
+}
+
+function lookupService(address, port, callback) {
+  var cb = typeof port === "function" ? port : callback;
+  if (typeof cb === "function") {
+    process.nextTick(function () {
+      cb(new Error("dns.lookupService is not available in kuhl: no reverse service lookup"));
+    });
+    return;
+  }
+  throw new Error("dns.lookupService is not available in kuhl: no reverse service lookup");
+}
+
+function promisify(fn) {
+  return function () {
+    var args = Array.prototype.slice.call(arguments);
+    return new Promise(function (resolvePromise, rejectPromise) {
+      args.push(function (err, value) {
+        if (err) rejectPromise(err);
+        else resolvePromise(value);
+      });
+      fn.apply(null, args);
+    });
+  };
+}
+
+var promises = {
+  lookup: function (hostname, options) {
+    return new Promise(function (resolvePromise, rejectPromise) {
+      lookup(hostname, options || {}, function (err, address, family) {
+        if (err) return rejectPromise(err);
+        if (options && options.all) resolvePromise(address);
+        else resolvePromise({ address: address, family: family });
+      });
+    });
+  },
+  resolve: promisify(function (hostname, rrtype, cb) {
+    resolve(hostname, rrtype || "A", cb);
+  }),
+  reverse: promisify(reverse),
+  resolve4: promisify(resolverFor("A")),
+  resolve6: promisify(resolverFor("AAAA")),
+};
 
 module.exports = {
   lookup: lookup,
-  resolve: function () {
-    throw notAvailable("resolve");
-  },
-  resolve4: function () {
-    throw notAvailable("resolve4");
-  },
-  resolve6: function () {
-    throw notAvailable("resolve6");
-  },
-  reverse: function () {
-    throw notAvailable("reverse");
-  },
-  lookupService: function (address, port, callback) {
-    var cb = typeof port === "function" ? port : callback;
-    if (typeof cb === "function") {
-      callback && callback(notAvailable("lookupService"));
-      return;
-    }
-    throw notAvailable("lookupService");
-  },
+  resolve: resolve,
+  resolve4: resolverFor("A"),
+  resolve6: resolverFor("AAAA"),
+  resolveCname: resolverFor("CNAME"),
+  resolveMx: resolverFor("MX"),
+  resolveNs: resolverFor("NS"),
+  resolveTxt: resolverFor("TXT"),
+  resolveSrv: resolverFor("SRV"),
+  resolvePtr: resolverFor("PTR"),
+  reverse: reverse,
+  lookupService: lookupService,
   getServers: function () {
-    return [];
+    return bridge ? bridge.servers() : [];
   },
-  setServers: function () {},
-  promises: {
-    lookup: function () {
-      return Promise.reject(notAvailable("promises.lookup"));
-    },
-    resolve: function () {
-      return Promise.reject(notAvailable("promises.resolve"));
-    },
+  setServers: function () {
+    throw new Error("dns.setServers is not available in kuhl: Go's resolver keeps its own list");
   },
+  promises: promises,
 };

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -287,3 +288,77 @@ func echoConn(c net.Conn) {
 }
 
 func itoaTest(v int) string { return fmt.Sprint(v) }
+
+// TestDgram runs the UDP echo under kuhl and under node and compares the answer
+// to one datagram.
+func TestDgram(t *testing.T) {
+	want := udpTalk(t, startServer(t, nodeBin, "dgram_echo.js"))
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Log("node not installed: only kuhl is probed")
+		return
+	}
+	if got := udpTalk(t, startServer(t, node, "dgram_echo.js")); got != want {
+		t.Fatalf("kuhl and node disagree\n kuhl: %q\n node: %q", want, got)
+	}
+	if want != "echo:ping" {
+		t.Fatalf("unexpected answer %q", want)
+	}
+}
+
+func udpTalk(t *testing.T, port string) string {
+	t.Helper()
+	addr, err := net.ResolveUDPAddr("udp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	conn, err := net.DialUDP("udp", nil, addr)
+	if err != nil {
+		t.Fatalf("dial udp: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	buf := make([]byte, 64)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return string(buf[:n])
+}
+
+// TestDNSParity compares dns lookups with node. The lines are sorted: the
+// resolver answers in its own order, and that order is not part of the contract.
+func TestDNSParity(t *testing.T) {
+	got := runScript(t, nodeBin, "dns_probe.js")
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Log("node not installed: only kuhl is probed")
+		return
+	}
+	want := runScript(t, node, "dns_probe.js")
+	if got != want {
+		t.Fatalf("kuhl and node disagree\n kuhl: %q\n node: %q", got, want)
+	}
+	for _, line := range strings.Split(want, "\n") {
+		if strings.Contains(line, "ENOTFOUND") {
+			return
+		}
+	}
+	t.Fatalf("no ENOTFOUND in %q", want)
+}
+
+func runScript(t *testing.T, bin, script string) string {
+	t.Helper()
+	cmd := exec.Command(bin, script)
+	cmd.Dir = testdata
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", bin, script, err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}

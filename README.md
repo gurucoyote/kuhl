@@ -67,7 +67,10 @@ Laufzeit:
   randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
   PEM, PKCS#1 v1.5 und OAEP, `constants`), `buffer`, `url`, `process`,
-  `console`, `string_decoder`, `tty`
+  `console`, `string_decoder`, `tty`, `dns` (lookup mit all/family, resolve for
+  A, AAAA, CNAME, NS, MX, TXT, SRV, PTR, reverse, getServers, promises),
+  `dgram` (createSocket, bind, send, der Empfang als message mit Buffer und
+  rinfo)
 - Kindprozesse nur auf Ansage: `require("child_process")` gibt es seit der
   Playwright-Arbeit, aber gestartet wird nur, was in der Kommandozeile steht
   (`--allow-process <name>`, wiederholbar). Keine Shell (`shell: true` wird
@@ -144,11 +147,11 @@ der Stolpersteine steht in docs/async-generators.md. Fuer solche Kopien gibt es
 `kpm transpile --src <paket> --out <ziel>`: es liest die Quelle nur, verlangt ein
 neues oder leeres Ziel und schreibt das JavaScript auf es2017 herunter.
 
-Davon sind dns, constants und http2 Gestalten, keine Umsetzungen: die Klassen
-und Namen, die eine gebuendelte Bibliothek beim Laden liest, und jede Arbeit
-(Aufloesen, Komprimieren) wirft mit einem Satz, der sagt, was fehlt. Sie
-existieren fuer playwright-core, das ohne sie nicht laedt. net und tls koennen
-seit dem Server-Teil mehr als laden: sie hoeren zu (siehe naechster Abschnitt).
+Davon sind constants und http2 Gestalten, keine Umsetzungen: die Klassen und
+Namen, die eine gebuendelte Bibliothek beim Laden liest, und jede Arbeit wirft
+mit einem Satz, der sagt, was fehlt. Sie existieren fuer playwright-core, das
+ohne sie nicht laedt. net, tls, dns und dgram koennen mehr: sie hoeren zu,
+waehlen, loesen auf und schicken Datagramme (siehe unten).
 
 Auch der Installer von Playwright laeuft, und zwar der von `playwright-core`
 (das Paket `playwright` bricht unter kuhl an `require.resolve` ab). kpm legt kein
@@ -540,10 +543,11 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
 
 - Prozesse ohne Erlaubnis, und `exec`/`execSync` auch mit: kein Shell-Zugriff,
   das ist der Punkt des Ganzen (siehe oben).
-- Netz: `dns` und `http2` sind Lade-Gestalten ohne Verbindung, kein `dgram`;
-  `net` und `tls` starten Server (siehe unten), ihre Client-Seite
-  (`net.connect`, `tls.connect`) wirft weiterhin; `http`/`https` dienen als
-  Client und als Server.
+- Netz: `http2` ist eine Lade-Gestalt ohne Verbindung; `net`/`tls` hoeren und
+  waehlen, `dns` loest ueber Go's Resolver auf, `dgram` schickt und empfaengt
+  UDP; `http`/`https` dienen als Client und als Server. `dns.resolve` kennt kein
+  SOA, `dns.setServers` und `dns.lookupService` werfen; UDP kennt kein
+  Multicast-Tuning, `dgram.connect` fehlt.
 - `worker_threads`, `cluster`
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht (kein `fetch`, kein

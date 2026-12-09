@@ -32,6 +32,8 @@ var coreModules = map[string]bool{
 	// querystring: Node core since ever; express 4 asks for it bare, express 5
 	// as node:querystring, and a node: name only resolves for core names.
 	"querystring": true,
+	// dgram: embedded dgram.js over the Go UDP bridge.
+	"dgram": true,
 	// diagnostics_channel: the seam instrumented libraries publish through
 	// (router 2.x, OpenTelemetry). Without a subscriber a publish does nothing.
 	"diagnostics_channel": true,
