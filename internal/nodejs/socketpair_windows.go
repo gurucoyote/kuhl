@@ -19,6 +19,15 @@ func socketPairs(n int) ([]socketPair, error) {
 type socketPair struct {
 	parent *os.File
 	child  *os.File
+	// closable exists so the shared start code compiles here; on Windows the
+	// pairs never come into being, socketPairs refuses first.
+	closable bool
+}
+
+// readPipe belongs to the same start code and is refused like the pairs: the
+// pipe that replaces descriptor 4 is only built after socketPairs succeeded.
+func readPipe() (socketPair, error) {
+	return socketPair{}, fmt.Errorf("child_process: extra descriptors (stdio[3] and up) are not available on Windows in kuhl; Playwright's pipe transport needs --remote-debugging-port there")
 }
 
 // setProcessGroup does nothing on Windows: there are no process groups to put
