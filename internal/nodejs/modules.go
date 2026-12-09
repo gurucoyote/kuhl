@@ -29,6 +29,12 @@ var coreModules = map[string]bool{
 	"async_hooks": true, "stream/promises": true, "inspector": true, "vm": true,
 	"url":  true,
 	"zlib": true,
+	// querystring: Node core since ever; express 4 asks for it bare, express 5
+	// as node:querystring, and a node: name only resolves for core names.
+	"querystring": true,
+	// diagnostics_channel: the seam instrumented libraries publish through
+	// (router 2.x, OpenTelemetry). Without a subscriber a publish does nothing.
+	"diagnostics_channel": true,
 	// The shapes a bundled library loads; the work they would do is refused.
 	"net": true, "tls": true, "dns": true, "constants": true, "http2": true,
 	// form-data: what a Bruno script uses to build a multipart body

@@ -37,6 +37,7 @@ func installGlobals(rt *goja.Runtime) {
 	if _, err := rt.RunString(consoleJS); err != nil {
 		panic(err)
 	}
+	installStackError(rt)
 	installWebGlobals(rt)
 	if _, err := rt.RunString(eventsWebJS); err != nil {
 		panic(err)

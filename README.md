@@ -133,7 +133,7 @@ Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 `testdata/core_modules.js`): assert, buffer, console, crypto, events, fs,
 fs/promises, http, https, net, tls, zlib, dns, constants, http2, module,
 async_hooks, readline, child_process, os, path, path/posix, process, stream,
-string_decoder, timers, tty, url, util.
+string_decoder, timers, tty, url, util, querystring, diagnostics_channel.
 
 Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
 aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test
@@ -171,7 +171,7 @@ Welche Fassung welche Browser in welcher Revision lädt und wo die Pakete liegen
 steht in `docs/playwright-install.md`.
 
 
-Es fehlen unter anderem: querystring, util/types, dgram, perf_hooks,
+Es fehlen unter anderem: util/types, dgram, perf_hooks,
 worker_threads, vm, v8, http2 als echtes Protokoll.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
@@ -619,11 +619,17 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   Symbol-Eventnamen. `tty.isatty` antwortet für Deskriptoren über 2 mit false.
 - `StringDecoder` dekodiert wie Node alles ausser base64; für base64 kommt der
   leere String, genau wie dort.
+- `Error.captureStackTrace` und `Error.prepareStackTrace` liefern echte Frames
+  aus gojas Stack: getFileName, getLineNumber, getColumnNumber mit Datei, Zeile
+  und Spalte des Aufrufs; der ctor-Parameter wird ignoriert (goja kennt keine
+  Konstruktor-Identitaet je Frame), getMethodName und getTypeName sind null.
 - `http`/`https`: der Austausch passiert in `end()`, also kommen 'response',
   'data' und 'end' synchron. Wer die Ereignisse abwartet, sieht dieselben Werte;
   wer die Laufzeit des Ereignisrings misst, merkt den Unterschied. Kein
-  `createServer`, kein Agent mit keep-alive, keine Pipelining-Option. Der Text
-  einer Netzwerkfehlermeldung ist eigener Wortlaut, der Code (ECONNREFUSED,
+  `createServer`, kein Agent mit keep-alive, keine Pipelining-Option.
+  `http.METHODS` und `http.STATUS_CODES` sind Nodes Listen (STATUS_CODES aus
+  Go's http.StatusText, 100 bis 599); `https` traegt beide nicht, wie in Node.
+  Der Text einer Netzwerkfehlermeldung ist eigener Wortlaut, der Code (ECONNREFUSED,
   ENOTFOUND, ETIMEDOUT) stimmt mit Node.
 - `Intl` fehlt in goja ganz. Pakete, die `localeCompare` oder
   `Intl.Collator` sortieren, bekommen einen Fehler statt einer falschen

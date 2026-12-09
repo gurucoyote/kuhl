@@ -3,6 +3,7 @@
 var names = [
   "assert", "buffer", "console", "crypto", "events", "fs", "fs/promises",
   "http", "https", "net", "os", "path", "path/posix", "process", "querystring",
+  "diagnostics_channel",
   "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util",
   "util/types", "zlib", "child_process", "dgram", "dns", "module", "perf_hooks",
   "async_hooks", "constants", "http2",

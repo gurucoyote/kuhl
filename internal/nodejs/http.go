@@ -40,8 +40,33 @@ func init() {
 	})
 }
 
+// httpMethods is Node's list, in its order: a router builds its method table
+// from it, and a missing name turns a valid request into a 404.
+var httpMethods = []string{
+	"ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD",
+	"LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL",
+	"MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH",
+	"PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE",
+	"TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE",
+}
+
 func installHTTP(rt *goja.Runtime, module *goja.Object, scheme string) {
 	exports := module.Get("exports").(*goja.Object)
+
+	// METHODS and STATUS_CODES are read at load time by routers, send,
+	// finalhandler and CORS packages; without them a library fails while it is
+	// being required, before anything listens. Both lists are Node's, and only
+	// http carries them - node's https exports neither (measured 09.12.2026).
+	if scheme == "http" {
+		exports.Set("METHODS", rt.ToValue(httpMethods))
+		codes := rt.NewObject()
+		for code := 100; code < 600; code++ {
+			if text := http.StatusText(code); text != "" {
+				_ = codes.Set(strconv.Itoa(code), rt.ToValue(text))
+			}
+		}
+		exports.Set("STATUS_CODES", codes)
+	}
 
 	exports.Set("request", func(call goja.FunctionCall) goja.Value {
 		cr := newClientRequest(rt, scheme, call)
