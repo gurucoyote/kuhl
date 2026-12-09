@@ -124,6 +124,20 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		return buffer.WrapBytes(rt, b)
 	})
 
+	// randomFillSync fills an existing Buffer in place; ws uses it for the mask
+	// of every client frame.
+	exports.Set("randomFillSync", func(call goja.FunctionCall) goja.Value {
+		fillRandom(rt, call)
+		return call.Argument(0)
+	})
+	exports.Set("randomFill", func(call goja.FunctionCall) goja.Value {
+		fillRandom(rt, call)
+		if cb, ok := goja.AssertFunction(call.Argument(3)); ok {
+			_, _ = cb(goja.Undefined(), goja.Null(), call.Argument(0))
+		}
+		return call.Argument(0)
+	})
+
 	exports.Set("randomUUID", func(call goja.FunctionCall) goja.Value {
 		return rt.ToValue(uuidV4())
 	})
@@ -290,4 +304,25 @@ func uuidV4() string {
 		out = append(out, hexdigits[v>>4], hexdigits[v&0x0f])
 	}
 	return string(out)
+}
+
+// fillRandom is the shared body of randomFill and randomFillSync. The Buffer is
+// filled in place, which is what ws expects for its frame mask.
+func fillRandom(rt *goja.Runtime, call goja.FunctionCall) {
+	v := call.Argument(0)
+	b := buffer.Bytes(rt, v)
+	if b == nil {
+		panic(newJSError(rt, "The \"buf\" argument must be an instance of Buffer", map[string]any{"code": "ERR_INVALID_ARG_TYPE"}))
+	}
+	offset := int(call.Argument(1).ToInteger())
+	size := len(b) - offset
+	if len(call.Arguments) > 2 && !goja.IsUndefined(call.Argument(2)) {
+		size = int(call.Argument(2).ToInteger())
+	}
+	if offset < 0 || size < 0 || offset+size > len(b) {
+		panic(newJSError(rt, "The value of \"size\" is out of range.", map[string]any{"code": "ERR_OUT_OF_RANGE"}))
+	}
+	if _, err := rand.Read(b[offset : offset+size]); err != nil {
+		panic(newJSError(rt, err.Error(), nil))
+	}
 }

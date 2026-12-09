@@ -306,6 +306,32 @@ func (cr *clientRequest) object(rt *goja.Runtime) goja.Value {
 	return obj
 }
 
+// wantsUpgrade reports whether the request asked for a protocol switch.
+func (cr *clientRequest) wantsUpgrade() bool {
+	if cr.opts.headers.Get("Upgrade") == "" {
+		return false
+	}
+	for _, part := range strings.Split(cr.opts.headers.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(part), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
+// bodyConn turns the 101 response body back into a net.Conn, which is what the
+// upgrade socket needs. Deadlines do not exist on it; a websocket library does
+// not set any on the raw connection.
+type bodyConn struct {
+	io.ReadWriteCloser
+}
+
+func (c bodyConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (c bodyConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (c bodyConn) SetDeadline(time.Time) error      { return nil }
+func (c bodyConn) SetReadDeadline(time.Time) error  { return nil }
+func (c bodyConn) SetWriteDeadline(time.Time) error { return nil }
+
 func (cr *clientRequest) end(_ goja.Value) {
 	if cr.ended {
 		return
@@ -318,6 +344,26 @@ func (cr *clientRequest) end(_ goja.Value) {
 	resp, err := cr.do()
 	if err != nil {
 		cr.emitError(err)
+		return
+	}
+	// A 101 answer is an upgrade: Go hands the body as the raw connection, and
+	// the script (ws does this) wants (res, socket, head) instead of a response
+	// stream.
+	if resp.status == 101 && cr.wantsUpgrade() {
+		obj := resp.object()
+		rw, ok := resp.body.(io.ReadWriteCloser)
+		if !ok {
+			cr.emitError(fmt.Errorf("upgrade: the connection is not readable and writable"))
+			return
+		}
+		conn := newNetConn(cr.rt, hostOf(cr.rt), bodyConn{ReadWriteCloser: rw})
+		head := buffer.WrapBytes(cr.rt, nil)
+		for _, fn := range cr.listen["upgrade"] {
+			if _, err := fn(cr.obj, obj, conn.obj, head); err != nil {
+				panic(err)
+			}
+		}
+		cr.listen["upgrade"] = nil
 		return
 	}
 	resp.onRequestError = cr.emitError

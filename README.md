@@ -64,7 +64,7 @@ Laufzeit:
 - Module aus Go: `fs` (sync, Callback-Form für readdir/stat/lstat/readFile und
   `fs.promises`, dazu `createReadStream`/`createWriteStream`), `fs/promises`,
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
-  randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
+  randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
   PEM, PKCS#1 v1.5 und OAEP, `constants`), `buffer`, `url`, `process`,
   `console`, `string_decoder`, `tty`
@@ -643,7 +643,10 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   ein WebSocket-Server seine 101 selbst, danach gehoert die Verbindung dem
   Skript und Go fasst sie nicht mehr an. Die npm-Bibliothek ws laeuft als
   Echo-Server unter kuhl, geprueft mit einem node-Client derselben Bibliothek
-  (TestWebSocketServer).
+  (TestWebSocketServer). Auch als Client: http.request mit Upgrade-Headern
+  liefert bei 101 das Ereignis 'upgrade' mit (res, socket, head), der Socket
+  ist die rohe Verbindung; der ws-Client laeuft unter kuhl gegen einen
+  node-Server (TestWebSocketClient).
 - `net`/`tls`: `createServer(port[, host][, callback])` hoert auf einem echten
   Socket; ein Verbindungsobjekt traegt write, end, destroy, pause, resume, pipe,
   unshift, cork/uncork, setTimeout/setNoDelay/setKeepAlive als No-ops,

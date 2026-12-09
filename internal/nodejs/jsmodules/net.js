@@ -65,11 +65,56 @@ function noHandle(what) {
   throw new Error(what + " is not available in kuhl: no socket layer");
 }
 
+// connect dials through the bridge. Writes made before the connection is up are
+// queued, which is what node does (socket.write('x'); socket.connect(...) works).
 Socket.prototype.connect = function () {
-  noHandle("net.Socket.connect");
+  var args = Array.prototype.slice.call(arguments);
+  var options = {};
+  var callback = null;
+  if (typeof args[args.length - 1] === "function") callback = args.pop();
+  if (args[0] && typeof args[0] === "object") {
+    options = args[0];
+  } else {
+    options = { port: args[0] };
+    if (typeof args[1] === "string") options.host = args[1];
+  }
+  return this._dial(Number(options.port), options.host || "127.0.0.1", null, callback);
+};
+
+Socket.prototype._dial = function (port, host, tlsOptions, callback) {
+  if (!bridge) noHandle("net.Socket.connect");
+  var self = this;
+  this.connecting = true;
+  this._pending = this._pending || [];
+  bridge.connect(port, host, tlsOptions || null, function (err, handle) {
+    if (err) {
+      self.connecting = false;
+      self.emit("error", err);
+      return;
+    }
+    attach(self, handle);
+    self.connecting = false;
+    self.emit("connect");
+    self.emit("ready");
+    var queue = self._pending || [];
+    self._pending = [];
+    for (var i = 0; i < queue.length; i++) {
+      if (queue[i].end) self._handle.end();
+      else self._handle.write(queue[i].chunk);
+    }
+    if (typeof callback === "function") callback();
+  });
+  return this;
 };
 Socket.prototype.write = function (chunk, encoding, callback) {
-  if (!this._handle) noHandle("net.Socket.write");
+  if (!this._handle) {
+    if (!this.connecting) noHandle("net.Socket.write");
+    this._pending = this._pending || [];
+    this._pending.push({ chunk: Buffer.from(chunk) });
+    if (typeof encoding === "function") callback = encoding;
+    if (typeof callback === "function") callback();
+    return true;
+  }
   var ok = this._handle.write(chunk);
   if (typeof encoding === "function") callback = encoding;
   if (typeof callback === "function") callback();
@@ -81,7 +126,12 @@ Socket.prototype.end = function (chunk, encoding, callback) {
     chunk = null;
   }
   if (chunk) this.write(chunk, encoding);
-  if (this._handle) this._handle.end();
+  if (!this._handle && this.connecting) {
+    this._pending = this._pending || [];
+    this._pending.push({ end: true });
+  } else if (this._handle) {
+    this._handle.end();
+  }
   if (typeof callback === "function") callback();
   return this;
 };
@@ -196,9 +246,12 @@ TLSSocket.prototype.getProtocol = function () {
   return null;
 };
 
-function createConnection(options) {
+// createConnection and connect take the same argument shapes as connect(), so
+// the arguments are passed through unchanged (net.connect(port, host, cb)).
+function createConnection() {
   var s = new Socket();
-  return s.connect(options);
+  s.connect.apply(s, arguments);
+  return s;
 }
 
 function isIP(value) {

@@ -6,19 +6,30 @@
 var net = require("net");
 var EventEmitter = require("events").EventEmitter;
 
-function TLSSocket(socket, options) {
-  EventEmitter.call(this);
-  this._socket = socket;
+// A TLSSocket is a net.Socket with encrypted set: the same write/end/events and
+// the same _dial for tls.connect.
+function TLSSocket(options) {
+  net.Socket.call(this);
   this._options = options || {};
   this.encrypted = true;
   this.authorized = false;
   this.authorizationError = null;
   this.servername = (options && options.servername) || "";
 }
-TLSSocket.prototype = Object.create(EventEmitter.prototype);
+TLSSocket.prototype = Object.create(net.Socket.prototype);
 TLSSocket.prototype.constructor = TLSSocket;
-TLSSocket.prototype.connect = function () {
-  throw new Error("tls.TLSSocket.connect is not available in kuhl: no socket layer");
+Object.setPrototypeOf(TLSSocket, net.Socket);
+TLSSocket.prototype.connect = function (options, callback) {
+  options = options || {};
+  return this._dial(
+    Number(options.port),
+    options.host || "127.0.0.1",
+    {
+      rejectUnauthorized: options.rejectUnauthorized !== false,
+      servername: options.servername || options.host || "localhost",
+    },
+    callback,
+  );
 };
 TLSSocket.prototype.getPeerCertificate = function () {
   return {};
@@ -42,8 +53,24 @@ function checkServerIdentity(host, cert) {
 
 module.exports = {
   TLSSocket: TLSSocket,
-  connect: function () {
-    throw new Error("tls.connect is not available in kuhl: no socket layer");
+  connect: function (options, callback) {
+    if (typeof options === "function") {
+      callback = options;
+      options = {};
+    }
+    options = options || {};
+    var sock = new TLSSocket();
+    sock.encrypted = true;
+    sock._dial(
+      Number(options.port),
+      options.host || "127.0.0.1",
+      {
+        rejectUnauthorized: options.rejectUnauthorized !== false,
+        servername: options.servername || options.host || "localhost",
+      },
+      callback,
+    );
+    return sock;
   },
   createServer: function (options, listener) {
     // The TCP server is a net.Server; the TLS part runs in Go, so the options

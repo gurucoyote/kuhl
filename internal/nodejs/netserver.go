@@ -32,7 +32,68 @@ func installNet(rt *goja.Runtime) {
 		"listen": func(call goja.FunctionCall) goja.Value {
 			return netListen(rt, call)
 		},
+		"connect": func(call goja.FunctionCall) goja.Value {
+			return netConnect(rt, call)
+		},
 	})
+}
+
+// netConnect dials out. The callback runs on the loop with (null, connection)
+// or (error, null); the connection object is the same one a listening socket
+// gets, so write/end/destroy and the events behave identically.
+func netConnect(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
+	port := int(call.Argument(0).ToInteger())
+	host := "127.0.0.1"
+	if s, ok := call.Argument(1).Export().(string); ok && s != "" {
+		host = s
+	}
+	var conf *tls.Config
+	if o := argObject(rt, call.Argument(2)); o != nil && !goja.IsNull(call.Argument(2)) {
+		ra := true
+		if v := o.Get("rejectUnauthorized"); v != nil && !goja.IsUndefined(v) {
+			ra = v.ToBoolean()
+		}
+		servername := host
+		if v := o.Get("servername"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			servername = v.String()
+		}
+		conf = &tls.Config{InsecureSkipVerify: !ra, ServerName: servername}
+	}
+	cb, _ := goja.AssertFunction(call.Argument(3))
+	host0 := hostOf(rt)
+	addr := net.JoinHostPort(host, itoa(port))
+
+	go func() {
+		var c net.Conn
+		var err error
+		if conf != nil {
+			c, err = tls.Dial("tcp", addr, conf)
+		} else {
+			c, err = net.Dial("tcp", addr)
+		}
+		if err != nil {
+			if host0 == nil || cb == nil {
+				return
+			}
+			host0.Go(func(rt *goja.Runtime) {
+				if _, e := cb(goja.Undefined(), rt.NewGoError(err), goja.Null()); e != nil {
+					panic(e)
+				}
+			})
+			return
+		}
+		conn := newNetConn(rt, host0, c)
+		_ = conn.obj.Set("connecting", false)
+		if host0 == nil || cb == nil {
+			return
+		}
+		host0.Go(func(rt *goja.Runtime) {
+			if _, e := cb(goja.Undefined(), goja.Null(), conn.obj); e != nil {
+				panic(e)
+			}
+		})
+	}()
+	return goja.Undefined()
 }
 
 type netListener struct {

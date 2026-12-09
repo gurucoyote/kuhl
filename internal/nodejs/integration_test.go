@@ -106,3 +106,24 @@ func TestWebSocketServer(t *testing.T) {
 		t.Fatalf("ws dialogue\n kuhl: %q\n want: %q", got, want)
 	}
 }
+
+// TestWebSocketClient runs the node ws server and the client under kuhl: the
+// client side needs net.connect and the client upgrade path in http.
+func TestWebSocketClient(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	dir := npmDir(t, "ws", "ws_server.js", "ws_client.js")
+	port := startServerIn(t, node, dir, "ws_server.js")
+
+	client := exec.Command(nodeBin, filepath.Join(dir, "ws_client.js"), port)
+	client.Dir = dir
+	out, err := client.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ws client under kuhl: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "got hello\ngot echo:hi" {
+		t.Fatalf("ws dialogue: %q", got)
+	}
+}

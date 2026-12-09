@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -169,3 +170,120 @@ func upgradeTalk(t *testing.T, port string) string {
 	}
 	return first + "|" + string(buf[:n])
 }
+
+// TestNetClient runs net_client.js against a Go echo server and repeats it with
+// node. The client side speaks to the echo server in the test, not to itself,
+// so a wrong write path cannot be hidden by a matching wrong read path.
+func TestNetClient(t *testing.T) {
+	port, stop := echoServer(t, false)
+	defer stop()
+	want := runClient(t, nodeBin, "net_client.js", port)
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Log("node not installed: only kuhl is probed")
+		return
+	}
+	if got := runClient(t, node, "net_client.js", port); got != want {
+		t.Fatalf("kuhl and node disagree\n kuhl: %q\n node: %q", want, got)
+	}
+	if want != "got echo:ping" {
+		t.Fatalf("unexpected answer %q", want)
+	}
+}
+
+// TestTLSClient does the same through tls.connect with the test's certificate.
+func TestTLSClient(t *testing.T) {
+	dir := t.TempDir()
+	crt := filepath.Join(dir, "cert.pem")
+	key := filepath.Join(dir, "key.pem")
+	makeCert(t, crt, key)
+	port, stop := tlsEchoServer(t, crt, key)
+	defer stop()
+
+	want := runClient(t, nodeBin, "tls_client.js", port)
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Log("node not installed: only kuhl is probed")
+		return
+	}
+	if got := runClient(t, node, "tls_client.js", port); got != want {
+		t.Fatalf("kuhl and node disagree\n kuhl: %q\n node: %q", want, got)
+	}
+	if want != "got echo:ping" {
+		t.Fatalf("unexpected answer %q", want)
+	}
+}
+
+func runClient(t *testing.T, bin, script, port string) string {
+	t.Helper()
+	cmd := exec.Command(bin, script)
+	cmd.Dir = testdata
+	cmd.Env = append(os.Environ(), "PORT="+port)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", bin, script, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// echoServer answers every connection with "echo:" plus the bytes it got.
+func echoServer(t *testing.T, useTLS bool) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	stop := func() { _ = ln.Close() }
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go echoConn(c)
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	return itoaTest(port), stop
+}
+
+func tlsEchoServer(t *testing.T, crt, key string) (string, func()) {
+	t.Helper()
+	pair, err := tls.LoadX509KeyPair(crt, key)
+	if err != nil {
+		t.Fatalf("load pair: %v", err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}})
+	if err != nil {
+		t.Fatalf("tls listen: %v", err)
+	}
+	stop := func() { _ = ln.Close() }
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go echoConn(c)
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	return itoaTest(port), stop
+}
+
+func echoConn(c net.Conn) {
+	defer c.Close()
+	buf := make([]byte, 4096)
+	for {
+		n, err := c.Read(buf)
+		if n > 0 {
+			_, _ = c.Write(append([]byte("echo:"), buf[:n]...))
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func itoaTest(v int) string { return fmt.Sprint(v) }
