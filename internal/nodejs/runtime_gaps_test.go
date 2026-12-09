@@ -174,3 +174,41 @@ console.log("gross:" + b.copy(slice, 0, 2, 99));
 		t.Fatalf("buffer copy\n  got  %q\n  want %q\n  stderr %q", r.stdout, want, r.stderr)
 	}
 }
+
+// TestCloseOutrunsThreadPoolCallback: the tier rule behind kuhl-4sc, checked
+// many rounds in one process instead of once per run. A close written after an
+// fstat has to report first, every time - in node it comes from the same turn
+// while the fstat waits for the thread pool. Reverting the two tiers brings
+// back the flake, and one run in five is not a test.
+func TestCloseOutrunsThreadPoolCallback(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "daten.txt"), []byte("ABCDEFGH"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, dir, "-e", `
+var fs = require("fs");
+var order = "";
+var pending = 0;
+var rounds = 0;
+function round() {
+  var fd = fs.openSync("daten.txt", "r");
+  var b = Buffer.alloc(1);
+  pending = 0;
+  fs.read(fd, b, 0, 1, 0, function () {
+    fs.fstat(fd, function () { order += "s"; done(); });
+    fs.close(fd, function () { order += "c"; done(); });
+  });
+}
+function done() {
+  pending++;
+  if (pending < 2) return;
+  rounds++;
+  if (rounds < 100) { round(); return; }
+  console.log(order);
+}
+round();
+`)
+	if got := r.stdout; got != strings.Repeat("cs", 100)+"\n" {
+		t.Fatalf("close and fstat order\n  got  %q\n  want 100 times cs\n  stderr %q", got, r.stderr)
+	}
+}

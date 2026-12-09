@@ -516,7 +516,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			callbackError(rt, cb, err)
 			return goja.Undefined()
 		}
-		callbackLater(rt, cb, goja.Null())
+		callbackSoon(rt, cb, goja.Null())
 		return goja.Undefined()
 	})
 
@@ -762,24 +762,111 @@ func lastFuncArg(call goja.FunctionCall) goja.Value {
 
 // callbackLater delivers cb(args...) on a zero timer. nodeErrObj and the
 // values are prepared before, so the work never runs inside the callback.
+// Deferred fs callbacks, in two tiers.
+//
+// Node answers a close from the same turn (nextTick) and everything that needs
+// the thread pool - read, stat, fstat, open - in the poll phase after it, so a
+// close written second still reports before an fstat written first. kuhl used
+// setTimeout(0) for both, and since every timer is its own Go timer with the
+// same deadline, their order was whatever the runtime timer heap happened to
+// give: roughly one run in five printed size before inhalt (kuhl-4sc).
+//
+// So the two tiers keep their own FIFO, and one drain runs the soon tier to
+// empty before taking the next later job. Order inside a tier is call order,
+// and a close always beats an fstat that was called before it.
+type deferredCallbacks struct {
+	soon      []func()
+	later     []func()
+	scheduled bool
+}
+
+var deferred struct {
+	sync.Mutex
+	m map[*goja.Runtime]*deferredCallbacks
+}
+
+// callbackLater defers a callback to the thread pool tier.
 func callbackLater(rt *goja.Runtime, cb goja.Value, args ...goja.Value) {
+	deferCallback(rt, false, cb, args...)
+}
+
+// callbackSoon defers a callback to the close tier, which runs first.
+func callbackSoon(rt *goja.Runtime, cb goja.Value, args ...goja.Value) {
+	deferCallback(rt, true, cb, args...)
+}
+
+func deferCallback(rt *goja.Runtime, soon bool, cb goja.Value, args ...goja.Value) {
 	fn, ok := goja.AssertFunction(cb)
 	if !ok {
 		return
 	}
-	deliver := func(goja.FunctionCall) goja.Value {
+	job := func() {
 		if _, err := fn(goja.Undefined(), args...); err != nil {
 			panic(err)
 		}
-		return goja.Undefined()
+	}
+
+	deferred.Lock()
+	if deferred.m == nil {
+		deferred.m = map[*goja.Runtime]*deferredCallbacks{}
+	}
+	q := deferred.m[rt]
+	if q == nil {
+		q = &deferredCallbacks{}
+		deferred.m[rt] = q
+	}
+	if soon {
+		q.soon = append(q.soon, job)
+	} else {
+		q.later = append(q.later, job)
+	}
+	needTimer := !q.scheduled
+	q.scheduled = true
+	deferred.Unlock()
+
+	if !needTimer {
+		return
 	}
 	timer, ok := goja.AssertFunction(rt.Get("setTimeout"))
 	if !ok {
-		deliver(goja.FunctionCall{})
+		drainDeferred(rt)
 		return
 	}
-	if _, err := timer(goja.Undefined(), rt.ToValue(deliver), rt.ToValue(0)); err != nil {
+	drain := func(goja.FunctionCall) goja.Value {
+		drainDeferred(rt)
+		return goja.Undefined()
+	}
+	if _, err := timer(goja.Undefined(), rt.ToValue(drain), rt.ToValue(0)); err != nil {
 		panic(err)
+	}
+}
+
+// drainDeferred runs the soon tier to empty before each later job, so a close
+// queued during a thread pool callback is answered before the next thread pool
+// callback of the same turn.
+func drainDeferred(rt *goja.Runtime) {
+	for {
+		deferred.Lock()
+		q := deferred.m[rt]
+		var job func()
+		switch {
+		case q == nil:
+		case len(q.soon) > 0:
+			job = q.soon[0]
+			q.soon = q.soon[1:]
+		case len(q.later) > 0:
+			job = q.later[0]
+			q.later = q.later[1:]
+		}
+		if job == nil {
+			if q != nil {
+				q.scheduled = false
+			}
+			deferred.Unlock()
+			return
+		}
+		deferred.Unlock()
+		job()
 	}
 }
 
