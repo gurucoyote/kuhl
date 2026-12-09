@@ -881,6 +881,7 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	if asExecFile {
 		// execFileSync returns stdout and throws on a bad exit.
 		if status != 0 {
+			//lint:ignore ST1005 Node's execFileSync says "Command failed" in capitals
 			return nil, fmt.Errorf("Command failed: %s%s", strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()))
 		}
 		if encoding == "buffer" {

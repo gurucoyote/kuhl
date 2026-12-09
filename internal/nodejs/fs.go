@@ -449,6 +449,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		}
 		raw := bytesOf(rt, bufVal)
 		if off < 0 || off+length > len(raw) {
+			//lint:ignore ST1005 Node words this error with a capital letter
 			callbackError(rt, cb, fmt.Errorf("The value of \"offset\" is out of range"))
 			return goja.Undefined()
 		}

@@ -385,6 +385,8 @@ func TestFetchTarballRefusesCrossHostRedirect(t *testing.T) {
 		w.Write([]byte("payload"))
 	}))
 	defer other.Close()
+	//lint:ignore S1021 reg is read by the handler that is passed to its own
+	// constructor, so the declaration and the assignment cannot be merged.
 	var reg *httptest.Server
 	reg = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".tgz") {
