@@ -34,9 +34,11 @@ und Wächter des Ostens" (DrachenNamen.txt line 32; canon: Atilio↔Kuhl).
     go test ./...
 
 Tests build the binary and run it: output, stderr and exit code are what they
-assert. `.github/workflows/ci.yml` runs build, tests (ubuntu, macOS, Windows) and
+assert. `.github/workflows/ci.yml` runs build, tests (ubuntu, Windows) and
 the lint job (gofmt, vet, tidy, staticcheck, govulncheck) on every push; a test
-that cannot run on a runner skips with the reason in the log instead of failing. Fifteen scripts also run under real `node` when it is installed, and
+that cannot run on a runner skips with the reason in the log instead of failing.
+macOS is not in the matrix since 09.12.2026: there is no Mac here, so a red
+macOS job could only be guessed at; its platform files stay in the tree. Fifteen scripts also run under real `node` when it is installed, and
 `TestBrowserAgainstRealChromium` starts a headless Chromium and drives it.
 A change is done when a test exercised it, not when it compiles.
 

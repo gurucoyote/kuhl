@@ -550,9 +550,13 @@ Politik): querystring, util/types.
 ![ci](https://github.com/gurucoyote/kuhl/actions/workflows/ci.yml/badge.svg)
 
 Jeder Push auf `master` und jeder Pull Request baut und testet auf
-`ubuntu-latest`, `macos-latest` und `windows-latest`; ein vierter Job prüft
-gofmt, `go vet`, `go mod tidy`, staticcheck und govulncheck. Der Stand vom
-6. Dezember 2026: alle vier grün.
+`ubuntu-latest` und `windows-latest`; ein dritter Job prüft
+gofmt, `go vet`, `go mod tidy`, staticcheck und govulncheck. macOS ist seit
+9. Dezember 2026 nicht mehr in der Matrix: hier gibt es keinen Mac, ein rotes
+macOS-Ergebnis ließe sich also nur raten. Der Plattformcode für macOS bleibt im
+Baum (`socketpair_unix.go`, die `EvalSymlinks`-Vergleiche); wer einen Mac hat,
+trägt `macos-latest` in die Matrix zurück. Der Stand vom 9. Dezember 2026: lint
+und Ubuntu grün, Windows baut wieder und wird nachgezogen (kuhl-foq).
 
 Was plattformabhängig ist und deshalb eine eigene Datei hat:
 
