@@ -150,8 +150,15 @@ liest, und jede Arbeit (Verbinden, Komprimieren, Aufloesen) wirft mit einem
 Satz, der sagt, was fehlt. Sie existieren fuer playwright-core, das ohne sie
 nicht laedt.
 
-Auch der Installer von Playwright laeuft: `node_modules/.bin/playwright install chromium`
-unter kuhl laedt das Archiv (169 MB), entpackt es und legt INSTALLATION_COMPLETE ab.
+Auch der Installer von Playwright laeuft, und zwar der von `playwright-core`
+(das Paket `playwright` bricht unter kuhl an `require.resolve` ab). kpm legt kein
+`node_modules/.bin` an, der Aufruf nennt das CLI deshalb direkt, und
+`--allow-process` ist Pflicht, weil Playwright den Download in einem
+Kindprozess fährt:
+
+    kuhl --allow-process "*" node_modules/playwright-core/cli.js install chromium
+
+Das lädt das Archiv (169 MB), entpackt es und legt INSTALLATION_COMPLETE ab.
 Der Weg dahin war laenger als erwartet, weil fast alles fehlte, was ein Download
 braucht: die Antwort als Strom (pipe in eine Datei), ein Timeout, das Stille meint
 und nicht Gesamtdauer, Datei-Deskriptoren (open/read/write/fstat in beiden Formen),
@@ -160,6 +167,8 @@ Eintrag mit Zeitstempel-Extrafeld wortlos stehen. Gestartet werden kann der so
 geladene Browser hier nicht: die Builds sind glibc, dieser Host ist musl
 ("Error relocating ... __memcpy_chk: symbol not found"). Mit einem glibc-System
 oder /usr/bin/chromium bleibt es beim Launch aus TestPlaywrightLaunchesChromium.
+Welche Fassung welche Browser in welcher Revision lädt und wo die Pakete liegen,
+steht in `docs/playwright-install.md`.
 
 
 Es fehlen unter anderem: querystring, util/types, dgram, perf_hooks,
