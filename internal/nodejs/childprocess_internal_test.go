@@ -163,9 +163,19 @@ func TestChildKill(t *testing.T) {
 var cp = require("child_process");
 var p = cp.spawn(`+jsString(py)+`, ["-c", "import time;time.sleep(5)"], {stdio: ["ignore", "pipe", "pipe"]});
 setTimeout(function () { p.kill("SIGKILL"); }, 50);
-p.on("close", function (code, signal) { report("signal", String(signal), "killed", String(p.killed)); });
+p.on("close", function (code, signal) { report("signal", String(signal), "killed", String(p.killed), "code", String(code)); });
 `)
-	if res.get("signal") == "null" || res.get("signal") == "" {
+	if runtime.GOOS == "windows" {
+		// Windows has no signals: node reports signal null there too, and the
+		// child is proved gone by a code on close. Demanding a signal here
+		// would test the platform, not kuhl.
+		if res.get("signal") != "null" {
+			t.Fatalf("signal %q on Windows, node reports null", res.get("signal"))
+		}
+		if res.get("code") == "null" {
+			t.Fatalf("close carried code %q: the child was not reported as ended", res.get("code"))
+		}
+	} else if res.get("signal") == "null" || res.get("signal") == "" {
 		t.Fatalf("no signal reported for a killed child: %q", res.get("signal"))
 	}
 	if res.get("killed") != "true" {

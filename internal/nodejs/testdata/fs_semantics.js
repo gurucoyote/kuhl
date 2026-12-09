@@ -23,10 +23,11 @@ const sub = path.join(dir, "sub");
 fs.mkdirSync(sub);
 
 // unlinkSync only removes files, rmdirSync only removes directories.
-// Linux refuses a directory with EISDIR, macOS with EPERM; "no error" is what
-// this line guards against, so both codes count as refused.
+// Linux refuses a directory with EISDIR, macOS with EPERM, Windows with
+// EACCES; "no error" is what this line guards against, so all three codes
+// count as refused.
 const unlinkDir = codeOf(() => fs.unlinkSync(sub));
-console.log("unlink dir:", unlinkDir === "EISDIR" || unlinkDir === "EPERM" ? "refused" : unlinkDir);
+console.log("unlink dir:", unlinkDir === "EISDIR" || unlinkDir === "EPERM" || unlinkDir === "EACCES" ? "refused" : unlinkDir);
 console.log("rmdir file:", codeOf(() => fs.rmdirSync(file)));
 
 const st = fs.statSync(file);

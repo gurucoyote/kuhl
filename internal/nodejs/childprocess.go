@@ -99,7 +99,7 @@ func init() {
 // blockedError names the switch, because the person reading it is usually
 // looking at a Playwright failure and needs the one thing to do.
 func blockedError(name string) error {
-	return fmt.Errorf("starting %q is not allowed: kuhl starts only programs named with --allow-process (ERR_CHILD_PROCESS_BLOCKED)", name)
+	return fmt.Errorf(`starting "%s" is not allowed: kuhl starts only programs named with --allow-process (ERR_CHILD_PROCESS_BLOCKED)`, name)
 }
 
 // checkAllowed decides whether a program may start. A permission is matched on

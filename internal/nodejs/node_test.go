@@ -1015,10 +1015,11 @@ fs.rmdirSync(dir);
 func TestMkdtempPromise(t *testing.T) {
 	r := run(t, testdata, "-e", `
 var fs = require("fs/promises");
-fs.mkdtemp("/tmp/kuhl-promise-").then(function (dir) {
-  console.log("made:" + (require("path").basename(dir).indexOf("kuhl-promise-") === 0));
+var path = require("path");
+fs.mkdtemp(path.join(require("os").tmpdir(), "kuhl-promise-")).then(function (dir) {
+  console.log("made:" + (path.basename(dir).indexOf("kuhl-promise-") === 0));
   require("fs").rmdirSync(dir);
-});
+}, function (e) { console.log("err:" + e.code + " " + e.message); });
 `)
 	if strings.TrimSpace(r.stdout) != "made:true" {
 		t.Fatalf("mkdtemp promise: %q (stderr %q)", r.stdout, r.stderr)

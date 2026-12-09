@@ -46,7 +46,7 @@ func TestFsStatBigInt(t *testing.T) {
 	// Fixed: playwright's installer locks its directory with stat and bigint, and
 	// with Number there the lock never settled.
 	r := run(t, t.TempDir(), "-e", `
-require("fs").promises.stat("/tmp", { bigint: true }).then(function (s) {
+require("fs").promises.stat(require("os").tmpdir(), { bigint: true }).then(function (s) {
   console.log(typeof s.size, typeof s.mtimeMs);
 }, function (e) { console.log("err:" + e.message); });
 `)
