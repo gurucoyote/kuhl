@@ -23,10 +23,17 @@ const sub = path.join(dir, "sub");
 fs.mkdirSync(sub);
 
 // unlinkSync only removes files, rmdirSync only removes directories.
-console.log("unlink dir:", codeOf(() => fs.unlinkSync(sub)));
+// Linux refuses a directory with EISDIR, macOS with EPERM; "no error" is what
+// this line guards against, so both codes count as refused.
+const unlinkDir = codeOf(() => fs.unlinkSync(sub));
+console.log("unlink dir:", unlinkDir === "EISDIR" || unlinkDir === "EPERM" ? "refused" : unlinkDir);
 console.log("rmdir file:", codeOf(() => fs.rmdirSync(file)));
 
 const st = fs.statSync(file);
 console.log("mtime is Date:", st.mtime instanceof Date, typeof st.mtime.getTime);
 console.log("mtimeMs matches:", Math.abs(st.mtime.getTime() - st.mtimeMs) < 1);
-console.log("realpath file:", fs.realpathSync(file) === file);
+// The temp directory can be behind a symlink (macOS: /var -> /private/var), so
+// the resolved file is compared with the resolved directory, not with the path
+// as it was written.
+const realDir = fs.realpathSync(dir);
+console.log("realpath file:", fs.realpathSync(file) === path.join(realDir, path.basename(file)));

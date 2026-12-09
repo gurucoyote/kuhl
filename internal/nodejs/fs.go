@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dop251/goja"
@@ -127,9 +128,12 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	exports.Set("unlinkSync", func(call goja.FunctionCall) goja.Value {
 		p := arg(call, 0).String()
 		// os.Remove deletes an empty directory too; Node's unlink refuses it.
+		// The refusal is the system call's, not ours: Linux answers EISDIR,
+		// macOS answers EPERM, and node reports whatever it gets.
 		if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-			panic(newJSError(rt, fmt.Sprintf("EISDIR: illegal operation on a directory, unlink '%s'", p),
-				map[string]any{"code": "EISDIR", "syscall": "unlink", "path": p}))
+			if uerr := syscall.Unlink(p); uerr != nil {
+				throw(rt, uerr, "unlink", p)
+			}
 		}
 		if err := os.Remove(p); err != nil {
 			throw(rt, err, "unlink", p)

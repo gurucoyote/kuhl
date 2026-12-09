@@ -291,7 +291,7 @@ func TestNewCoreModules(t *testing.T) {
 		{"path_shapes.js", `""|/a/b|x.js|/x.js|/a/x|../c|c/d||a/c|true false`},
 		{"crypto_limits.js", "huge:ERR_OUT_OF_RANGE|small:4"},
 		{"crypto_cipher.js", "gcm 4d9bcf6f3508 352c1534 0 ee42ff8b9c656509495333c1a8a23e71|plain hello knot|envelope hello knot|tampered Unsupported state or unable to authenticate data|aes-128-gcm 41|key length ERR_CRYPTO_INVALID_KEYLEN|unknown ERR_CRYPTO_UNKNOWN_CIPHER|pkcs1 256 {\"user\":\"knoten\"}|oaep default 256 {\"user\":\"knoten\"}|public part of a private key {\"user\":\"knoten\"}|oaep sha256 {\"user\":\"knoten\"}|constants 1 4"},
-		{"fs_semantics.js", "realpath missing: ENOENT|unlink dir: EISDIR|rmdir file: ENOTDIR|mtime is Date: true function|mtimeMs matches: true|realpath file: true"},
+		{"fs_semantics.js", "realpath missing: ENOENT|unlink dir: refused|rmdir file: ENOTDIR|mtime is Date: true function|mtimeMs matches: true|realpath file: true"},
 		{"timers.js", "timer fired function function"},
 		{"decoder.js", "hällo||ff00"},
 		{"asserts.js", "passed|AssertionError ERR_ASSERTION strictEqual|notice:true|done"},

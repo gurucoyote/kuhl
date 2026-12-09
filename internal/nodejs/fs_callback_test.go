@@ -2,6 +2,7 @@ package nodejs_test
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -11,20 +12,28 @@ import (
 // fs.realpath(path, cb); the name was missing entirely and the install stopped
 // with "Object has no member 'realpath'".
 func TestFsCallbackForms(t *testing.T) {
-	r := run(t, t.TempDir(), "-e", `
+	// The directory the run starts in, resolved the way realpath resolves it:
+	// on macOS the temp directory sits behind a symlink (/var -> /private/var),
+	// so a hardcoded "/tmp" expectation is true on Linux and false there.
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, dir, "-e", `
 var fs = require("fs");
 var out = [];
 out.push(typeof fs.realpath, typeof fs.mkdir, typeof fs.readlink);
-fs.realpath("/tmp", function (e, p) { out.push("realpath:" + (e === null) + ":" + p); });
+fs.realpath(process.cwd(), function (e, p) { out.push("realpath:" + (e === null) + ":" + p); });
 fs.realpath("/definitely/not/here", function (e) { out.push("missing:" + (e && e.code)); });
-fs.mkdir("/tmp/kuhl-cb-" + process.pid, { recursive: true }, function (e) { out.push("mkdir:" + (e === null)); });
+fs.mkdir("kuhl-cb-" + process.pid, { recursive: true }, function (e) { out.push("mkdir:" + (e === null)); });
 setTimeout(function () {
   console.log(out.slice(0, 3).join("|") + "|" + out.slice(3).sort().join("|"));
 }, 100);
 `)
 	// Sorted after the three types: the callbacks answer in whatever order the
 	// work finishes, as in node, so the order here is not a claim.
-	want := "function|function|function|missing:ENOENT|mkdir:true|realpath:true:/tmp\n"
+	want := "function|function|function|missing:ENOENT|mkdir:true|realpath:true:" + resolved + "\n"
 	if r.stdout != want {
 		t.Fatalf("fs callback forms\n  got  %q\n  want %q\n  stderr %q", r.stdout, want, r.stderr)
 	}
