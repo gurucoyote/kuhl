@@ -1149,3 +1149,49 @@ tests {
 		t.Fatalf("OK=%v tests=%d\n%s", sum.OK(), sum.Tests, out.String())
 	}
 }
+
+// TestPreRequestVarReachesBody: a variable the pre-request script sets is
+// resolved in the same request, because Bruno interpolates after the script
+// (a login body encrypted in the script is the common case).
+func TestPreRequestVarReachesBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("content-type", "application/json")
+		w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"pre","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "post.bru"), []byte(`meta {
+  name: post
+  type: http
+  seq: 1
+}
+
+post {
+  url: `+srv.URL+`/
+  body: json
+  auth: none
+}
+
+body:json {
+  {"data": "{{sealed}}"}
+}
+
+script:pre-request {
+  bru.setVar("sealed", "abc");
+}
+
+tests {
+  test("script value sent", function () { expect(res.body.data).to.equal("abc"); });
+}
+`), 0o644)
+	var out bytes.Buffer
+	sum, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sum.OK() {
+		t.Fatalf("run failed:\n%s", out.String())
+	}
+}

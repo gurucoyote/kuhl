@@ -331,7 +331,24 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		}
 	}
 
-	// Interpolate everything after the variables are known.
+	ctx.SetRequest(req)
+	if pre, ok := r.File.Block("script:pre-request"); ok && strings.TrimSpace(pre.Text) != "" {
+		if err := ctx.RunPreRequest(pre.Text, where+" script:pre-request"); err != nil {
+			return fail(err)
+		}
+		if ctx.StopRequested() || ctx.SkipRequested() {
+			// stopExecution ends the run, skipRequest only this request; both
+			// mean it is not sent, and neither is a failure.
+			out.Skipped = true
+			return out
+		}
+	}
+	req = ctx.Request()
+	// Bruno resolves variables after the pre-request script, so a value the
+	// script sets (a signed token, an encrypted body) lands in the request.
+	for k, v := range ctx.Variables() {
+		col.Extra[k] = fmt.Sprint(v)
+	}
 	interpolated, err := col.Interpolate(where, r, rawURL)
 	if err != nil {
 		return fail(err)
@@ -374,7 +391,7 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		}
 		if len(block.Entries) == 0 {
 			multipartPending = true
-		} else {
+		} else if req.Multipart == nil {
 			data, ctype, err := buildMultipart(where, col, r, block)
 			if err != nil {
 				return fail(err)
@@ -440,19 +457,6 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 		return fail(fmt.Errorf("%s: %w", where, err))
 	}
 
-	ctx.SetRequest(req)
-	if pre, ok := r.File.Block("script:pre-request"); ok && strings.TrimSpace(pre.Text) != "" {
-		if err := ctx.RunPreRequest(pre.Text, where+" script:pre-request"); err != nil {
-			return fail(err)
-		}
-		if ctx.StopRequested() || ctx.SkipRequested() {
-			// stopExecution ends the run, skipRequest only this request; both
-			// mean it is not sent, and neither is a failure.
-			out.Skipped = true
-			return out
-		}
-	}
-	req = ctx.Request()
 	if multipartPending && req.Multipart == nil {
 		return fail(fmt.Errorf("%s: body is multipart but neither a body:multipartForm block nor a pre-request script supplied one", where))
 	}
