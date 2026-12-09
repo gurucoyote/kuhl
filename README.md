@@ -555,8 +555,9 @@ gofmt, `go vet`, `go mod tidy`, staticcheck und govulncheck. macOS ist seit
 9. Dezember 2026 nicht mehr in der Matrix: hier gibt es keinen Mac, ein rotes
 macOS-Ergebnis ließe sich also nur raten. Der Plattformcode für macOS bleibt im
 Baum (`socketpair_unix.go`, die `EvalSymlinks`-Vergleiche); wer einen Mac hat,
-trägt `macos-latest` in die Matrix zurück. Der Stand vom 9. Dezember 2026: lint
-und Ubuntu grün, Windows baut wieder und wird nachgezogen (kuhl-foq).
+trägt `macos-latest` in die Matrix zurück. Der Stand vom 9. Dezember 2026: alle
+drei Jobs grün (Lauf 48343846004), Windows seit dem ersten grünen Lauf dort
+wieder mit vollem Testlauf.
 
 Was plattformabhängig ist und deshalb eine eigene Datei hat:
 
