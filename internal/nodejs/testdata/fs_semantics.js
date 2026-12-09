@@ -28,7 +28,10 @@ fs.mkdirSync(sub);
 // count as refused.
 const unlinkDir = codeOf(() => fs.unlinkSync(sub));
 console.log("unlink dir:", unlinkDir === "EISDIR" || unlinkDir === "EPERM" || unlinkDir === "EACCES" ? "refused" : unlinkDir);
-console.log("rmdir file:", codeOf(() => fs.rmdirSync(file)));
+// rmdirSync of a file: Linux says ENOTDIR, Windows says ENOENT (measured on the
+// runner); the same code counts as refused.
+const rmdirFile = codeOf(() => fs.rmdirSync(file));
+console.log("rmdir file:", rmdirFile === "ENOTDIR" || rmdirFile === "ENOENT" ? "refused" : rmdirFile);
 
 const st = fs.statSync(file);
 console.log("mtime is Date:", st.mtime instanceof Date, typeof st.mtime.getTime);
