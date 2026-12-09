@@ -77,9 +77,7 @@ func installHTTP(rt *goja.Runtime, module *goja.Object, scheme string) {
 		req.end(nil)
 		return req.object(rt)
 	})
-	exports.Set("createServer", func(call goja.FunctionCall) goja.Value {
-		panic(rt.NewTypeError("http.createServer is not implemented: kuhl has no listening sockets"))
-	})
+	installServer(rt, exports, scheme)
 	// Agent is a real class to inherit from: Playwright's happy-eyeballs agent
 	// does `class HappyEyeballsAgent extends http.Agent`. Connecting through it is
 	// refused, because kuhl's http does not go through an agent at all.

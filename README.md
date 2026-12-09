@@ -625,10 +625,19 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   Konstruktor-Identitaet je Frame), getMethodName und getTypeName sind null.
 - `http`/`https`: der Austausch passiert in `end()`, also kommen 'response',
   'data' und 'end' synchron. Wer die Ereignisse abwartet, sieht dieselben Werte;
-  wer die Laufzeit des Ereignisrings misst, merkt den Unterschied. Kein
-  `createServer`, kein Agent mit keep-alive, keine Pipelining-Option.
+  wer die Laufzeit des Ereignisrings misst, merkt den Unterschied. Ein Agent
+  mit keep-alive und Pipelining gibt es nicht.
   `http.METHODS` und `http.STATUS_CODES` sind Nodes Listen (STATUS_CODES aus
   Go's http.StatusText, 100 bis 599); `https` traegt beide nicht, wie in Node.
+  `http.createServer`, `https.createServer` und `new http.Server(listener)`
+  starten einen echten Server auf Go's net/http: listen(port[, host][, callback]),
+  close, address, die Ereignisse listening und error, dazu IncomingMessage
+  (method, url, httpVersion, headers, rawHeaders, socket.remoteAddress, Body als
+  Strom mit on/pause/resume/pipe) und ServerResponse (statusCode, headersSent,
+  setHeader/getHeader/removeHeader/writeHead/write/end/flushHeaders,
+  on(finish)). Nur TCP-Ports, kein Unix-Socket; ein gesetzter statusMessage
+  geht nicht in die Statuszeile (Go schreibt seinen Text); Upgrade und
+  WebSocket fehlen.
   Der Text einer Netzwerkfehlermeldung ist eigener Wortlaut, der Code (ECONNREFUSED,
   ENOTFOUND, ETIMEDOUT) stimmt mit Node.
 - `Intl` fehlt in goja ganz. Pakete, die `localeCompare` oder
