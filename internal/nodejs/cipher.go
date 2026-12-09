@@ -54,6 +54,7 @@ func installCiphers(rt *goja.Runtime, exports *goja.Object) {
 		var err error
 		switch opts {
 		case rsaPKCS1Padding:
+			//lint:ignore SA1019 Node offers PKCS#1 v1.5 and API specs pass it explicitly; refusing would just move the failure into every such script. OAEP stays the default.
 			out, err = rsa.EncryptPKCS1v15(rand.Reader, &key.PublicKey, msg)
 		case rsaPKCS1OAEPPadding:
 			out, err = rsa.EncryptOAEP(h, rand.Reader, &key.PublicKey, msg, nil)
@@ -73,6 +74,7 @@ func installCiphers(rt *goja.Runtime, exports *goja.Object) {
 		var err error
 		switch opts {
 		case rsaPKCS1Padding:
+			//lint:ignore SA1019 Counterpart of EncryptPKCS1v15 above: a server that pads v1.5 can only be answered with it.
 			out, err = rsa.DecryptPKCS1v15(nil, key, msg)
 		case rsaPKCS1OAEPPadding:
 			out, err = rsa.DecryptOAEP(h, nil, key, msg, nil)
