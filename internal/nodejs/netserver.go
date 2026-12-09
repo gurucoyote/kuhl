@@ -1,0 +1,463 @@
+package nodejs
+
+// The raw TCP layer behind net.createServer and tls.createServer.
+//
+// Go owns the socket (net.Listen, net.Conn); JS owns the events. The bridge is
+// globalThis.__kuhlNet, a small object the embedded net.js and tls.js wrap in
+// their classes:
+//
+//	listen(port, host, tlsOptions|null, onConnection, onListening) -> handle
+//	handle.close(); handle.address() -> {port, family, address}
+//	connection.bind(socket); connection.write(bytes); connection.end();
+//	connection.destroy(); connection.pause(); connection.resume()
+//
+// The accepted connection calls socket.emit("data"|"end"|"close"|"error") on
+// the loop, so a script uses the same events as under node. Reading runs in its
+// own goroutine and stops while the JS side is paused.
+
+import (
+	"crypto/tls"
+	"io"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/buffer"
+	"github.com/dop251/goja_nodejs/eventloop"
+)
+
+func installNet(rt *goja.Runtime) {
+	_ = rt.Set("__kuhlNet", map[string]any{
+		"listen": func(call goja.FunctionCall) goja.Value {
+			return netListen(rt, call)
+		},
+	})
+}
+
+type netListener struct {
+	rt     *goja.Runtime
+	host   *liveHost
+	ln     net.Listener
+	conf   *tls.Config
+	onConn goja.Callable
+	obj    *goja.Object
+	keep   *eventloop.Interval
+	mu     sync.Mutex
+	closed bool
+}
+
+func netListen(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
+	port := int(call.Argument(0).ToInteger())
+	host := ""
+	if s, ok := call.Argument(1).Export().(string); ok {
+		host = s
+	}
+	var conf *tls.Config
+	if o := argObject(rt, call.Argument(2)); o != nil && !goja.IsNull(call.Argument(2)) {
+		conf = tlsConfigFrom(rt, o)
+		if conf == nil {
+			panic(rt.NewTypeError("tls.createServer needs key and cert"))
+		}
+	}
+	onConn, _ := goja.AssertFunction(call.Argument(3))
+	onListening, _ := goja.AssertFunction(call.Argument(4))
+
+	addr := net.JoinHostPort(host, itoa(port))
+	if host == "" {
+		addr = ":" + itoa(port)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		panic(rt.NewTypeError(err.Error()))
+	}
+
+	l := &netListener{rt: rt, host: hostOf(rt), ln: ln, conf: conf, onConn: onConn}
+	obj := rt.NewObject()
+	l.obj = obj
+	_ = obj.Set("close", func(goja.FunctionCall) goja.Value {
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return goja.Undefined()
+		}
+		l.closed = true
+		keep := l.keep
+		l.mu.Unlock()
+		if keep != nil && l.host != nil {
+			l.host.loop.ClearInterval(keep)
+		}
+		_ = ln.Close()
+		return goja.Undefined()
+	})
+	_ = obj.Set("address", func(goja.FunctionCall) goja.Value {
+		a, ok := ln.Addr().(*net.TCPAddr)
+		if !ok {
+			return goja.Null()
+		}
+		o := rt.NewObject()
+		_ = o.Set("address", a.IP.String())
+		_ = o.Set("family", map[bool]string{true: "IPv6", false: "IPv4"}[a.IP.To4() == nil])
+		_ = o.Set("port", a.Port)
+		return o
+	})
+	_ = obj.Set("ref", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	_ = obj.Set("unref", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+
+	if l.host != nil {
+		l.keep = l.host.loop.SetInterval(func(*goja.Runtime) {}, 200*time.Millisecond)
+	}
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if conf != nil {
+				c = tls.Server(c, conf)
+			}
+			conn := newNetConn(rt, l.host, c)
+			if l.host != nil {
+				l.host.Go(func(rt *goja.Runtime) {
+					if l.onConn != nil {
+						if _, err := l.onConn(goja.Undefined(), conn.obj); err != nil {
+							panic(err)
+						}
+					}
+				})
+			} else if l.onConn != nil {
+				_, _ = l.onConn(goja.Undefined(), conn.obj)
+			}
+		}
+	}()
+
+	ready := func(rt *goja.Runtime) {
+		if onListening != nil {
+			if _, err := onListening(goja.Undefined(), obj); err != nil {
+				panic(err)
+			}
+		}
+	}
+	if l.host != nil {
+		l.host.Go(ready)
+	} else {
+		ready(rt)
+	}
+	return obj
+}
+
+type netConn struct {
+	rt      *goja.Runtime
+	host    *liveHost
+	conn    net.Conn
+	obj     *goja.Object
+	sock    goja.Value
+	pipeTo  goja.Value
+	listen  map[string][]goja.Callable
+	mu      sync.Mutex
+	paused  bool
+	closed  bool
+	start   bool
+	pending []byte
+	wake    chan struct{}
+}
+
+// newNetConn wraps a socket that Go accepted (or hijacked) in the object a
+// script sees. Nothing is read until someone asks for data: a data listener or
+// resume() starts the reader, which is how node's paused stream behaves.
+func newNetConn(rt *goja.Runtime, host *liveHost, c net.Conn) *netConn {
+	n := &netConn{rt: rt, host: host, conn: c, listen: map[string][]goja.Callable{}, wake: make(chan struct{}, 1)}
+	obj := rt.NewObject()
+	n.obj = obj
+	_ = obj.Set("readable", true)
+	_ = obj.Set("writable", true)
+	_ = obj.Set("destroyed", false)
+	_ = obj.Set("connecting", false)
+	// Two state objects that libraries read on close (ws asks
+	// socket._readableState.endEmitted). They are thin, but a missing one is a
+	// TypeError inside the library's own close handler.
+	rstate := rt.NewObject()
+	_ = rstate.Set("endEmitted", false)
+	_ = rstate.Set("readable", true)
+	_ = rstate.Set("destroyed", false)
+	_ = obj.Set("_readableState", rstate)
+	wstate := rt.NewObject()
+	_ = wstate.Set("finished", false)
+	_ = wstate.Set("destroyed", false)
+	_ = obj.Set("_writableState", wstate)
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		_ = obj.Set("remoteAddress", a.IP.String())
+		_ = obj.Set("remotePort", a.Port)
+		_ = obj.Set("remoteFamily", map[bool]string{true: "IPv6", false: "IPv4"}[a.IP.To4() == nil])
+	}
+	if a, ok := c.LocalAddr().(*net.TCPAddr); ok {
+		_ = obj.Set("localAddress", a.IP.String())
+		_ = obj.Set("localPort", a.Port)
+	}
+	_ = obj.Set("bytesRead", 0)
+	_ = obj.Set("bytesWritten", 0)
+
+	_ = obj.Set("bind", func(call goja.FunctionCall) goja.Value {
+		n.sock = call.Argument(0)
+		n.startRead()
+		return goja.Undefined()
+	})
+	_ = obj.Set("on", func(call goja.FunctionCall) goja.Value {
+		name := arg(call, 0).String()
+		if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
+			n.listen[name] = append(n.listen[name], fn)
+			if name == "data" {
+				n.startRead()
+			}
+		}
+		return obj
+	})
+	_ = obj.Set("once", obj.Get("on"))
+	_ = obj.Set("addListener", obj.Get("on"))
+	_ = obj.Set("removeListener", func(call goja.FunctionCall) goja.Value {
+		name := arg(call, 0).String()
+		if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
+			var keep []goja.Callable
+			want := rt.ToValue(fn)
+			for _, l := range n.listen[name] {
+				if !rt.ToValue(l).SameAs(want) {
+					keep = append(keep, l)
+				}
+			}
+			n.listen[name] = keep
+		}
+		return obj
+	})
+	_ = obj.Set("emit", func(call goja.FunctionCall) goja.Value {
+		n.emit(arg(call, 0).String(), call.Arguments[1:]...)
+		return rt.ToValue(true)
+	})
+	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
+		b := argBytes(rt, call.Argument(0))
+		if len(b) > 0 {
+			if _, err := c.Write(b); err != nil {
+				n.emit("error", rt.NewGoError(err))
+				return rt.ToValue(false)
+			}
+			_ = obj.Set("bytesWritten", int64(len(b)))
+		}
+		return rt.ToValue(true)
+	})
+	_ = obj.Set("end", func(call goja.FunctionCall) goja.Value {
+		if b := argBytes(rt, call.Argument(0)); len(b) > 0 {
+			_, _ = c.Write(b)
+		}
+		if cw, ok := c.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = c.Close()
+		}
+		return goja.Undefined()
+	})
+	_ = obj.Set("destroy", func(goja.FunctionCall) goja.Value {
+		n.mu.Lock()
+		n.closed = true
+		n.mu.Unlock()
+		_ = c.Close()
+		return goja.Undefined()
+	})
+	_ = obj.Set("pause", func(goja.FunctionCall) goja.Value {
+		n.mu.Lock()
+		n.paused = true
+		n.mu.Unlock()
+		return goja.Undefined()
+	})
+	_ = obj.Set("resume", func(goja.FunctionCall) goja.Value {
+		n.mu.Lock()
+		n.paused = false
+		n.mu.Unlock()
+		select {
+		case n.wake <- struct{}{}:
+		default:
+		}
+		n.startRead()
+		return goja.Undefined()
+	})
+	_ = obj.Set("setTimeout", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("setNoDelay", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("setKeepAlive", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("setEncoding", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("address", func(goja.FunctionCall) goja.Value {
+		a, ok := c.LocalAddr().(*net.TCPAddr)
+		if !ok {
+			return goja.Null()
+		}
+		o := rt.NewObject()
+		_ = o.Set("address", a.IP.String())
+		_ = o.Set("family", map[bool]string{true: "IPv6", false: "IPv4"}[a.IP.To4() == nil])
+		_ = o.Set("port", a.Port)
+		return o
+	})
+	_ = obj.Set("ref", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("unref", func(goja.FunctionCall) goja.Value { return obj })
+	// cork/uncork are the write-batching pair ws calls around a frame; without
+	// them a frame never leaves. Go's Write already flushes per call, so they
+	// are a no-op pair.
+	_ = obj.Set("cork", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	_ = obj.Set("uncork", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	_ = obj.Set("destroySoon", func(call goja.FunctionCall) goja.Value {
+		n.closeWrite()
+		return goja.Undefined()
+	})
+	_ = obj.Set("unshift", func(call goja.FunctionCall) goja.Value {
+		// A library that got bytes together with the handshake puts them back
+		// before the stream continues (ws does this for pipelined frames).
+		n.mu.Lock()
+		n.pending = append(append([]byte(nil), argBytes(rt, call.Argument(0))...), n.pending...)
+		n.mu.Unlock()
+		return goja.Undefined()
+	})
+	_ = obj.Set("pipe", func(call goja.FunctionCall) goja.Value {
+		n.pipeTo = call.Argument(0)
+		n.startRead()
+		return n.pipeTo
+	})
+	_ = obj.Set("unpipe", func(goja.FunctionCall) goja.Value {
+		n.pipeTo = nil
+		return obj
+	})
+	return n
+}
+
+func (n *netConn) closeWrite() {
+	if cw, ok := n.conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	} else {
+		_ = n.conn.Close()
+	}
+}
+
+func (n *netConn) startRead() {
+	n.mu.Lock()
+	if n.start {
+		n.mu.Unlock()
+		return
+	}
+	n.start = true
+	n.paused = false
+	n.mu.Unlock()
+	select {
+	case n.wake <- struct{}{}:
+	default:
+	}
+	go n.readLoop()
+}
+
+func (n *netConn) emit(name string, args ...goja.Value) {
+	if n.host == nil {
+		return
+	}
+	if n.sock == nil {
+		listeners := n.listen[name]
+		if name != "data" {
+			n.listen[name] = nil
+		}
+		n.host.Go(func(rt *goja.Runtime) {
+			for _, fn := range listeners {
+				// EventEmitter calls its listener with the emitter as this; ws
+				// reads this[kWebSocket] inside its data listener.
+				if _, err := fn(n.obj, args...); err != nil {
+					panic(err)
+				}
+			}
+		})
+		return
+	}
+	n.host.Go(func(rt *goja.Runtime) {
+		if emit, ok := goja.AssertFunction(n.sock.ToObject(rt).Get("emit")); ok {
+			if _, err := emit(n.sock, append([]goja.Value{rt.ToValue(name)}, args...)...); err != nil {
+				panic(err)
+			}
+		}
+	})
+}
+
+func (n *netConn) readLoop() {
+	buf := make([]byte, 32<<10)
+	for {
+		n.mu.Lock()
+		paused, closed := n.paused, n.closed
+		n.mu.Unlock()
+		if closed {
+			return
+		}
+		if paused {
+			<-n.wake
+			continue
+		}
+		n.mu.Lock()
+		var first []byte
+		if len(n.pending) > 0 {
+			first = n.pending
+			n.pending = nil
+		}
+		n.mu.Unlock()
+		if len(first) > 0 {
+			if n.pipeTo != nil {
+				n.pipeBytes(first)
+			} else {
+				n.emit("data", buffer.WrapBytes(n.rt, first))
+			}
+			continue
+		}
+		k, err := n.conn.Read(buf)
+		if k > 0 {
+			chunk := append([]byte(nil), buf[:k]...)
+			if n.pipeTo != nil {
+				n.pipeBytes(chunk)
+			} else {
+				n.emit("data", buffer.WrapBytes(n.rt, chunk))
+			}
+			_ = n.obj.Set("bytesRead", int64(k))
+		}
+		if err != nil {
+			if err != io.EOF {
+				n.emit("error", n.rt.NewGoError(err))
+			}
+			n.emit("end")
+			n.emit("close")
+			return
+		}
+	}
+}
+
+func (n *netConn) pipeBytes(chunk []byte) {
+	dest := n.pipeTo
+	if dest == nil || n.host == nil {
+		return
+	}
+	n.host.Go(func(rt *goja.Runtime) {
+		o := dest.ToObject(rt)
+		if write, ok := goja.AssertFunction(o.Get("write")); ok {
+			_, _ = write(dest, buffer.WrapBytes(rt, chunk))
+		}
+	})
+}
+
+func itoa(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	for v > 0 {
+		i--
+		b[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
+}

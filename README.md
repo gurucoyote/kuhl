@@ -144,11 +144,11 @@ der Stolpersteine steht in docs/async-generators.md. Fuer solche Kopien gibt es
 `kpm transpile --src <paket> --out <ziel>`: es liest die Quelle nur, verlangt ein
 neues oder leeres Ziel und schreibt das JavaScript auf es2017 herunter.
 
-Davon sind net, tls, dns, constants und http2 Gestalten, keine
-Umsetzungen: die Klassen und Namen, die eine gebuendelte Bibliothek beim Laden
-liest, und jede Arbeit (Verbinden, Komprimieren, Aufloesen) wirft mit einem
-Satz, der sagt, was fehlt. Sie existieren fuer playwright-core, das ohne sie
-nicht laedt.
+Davon sind dns, constants und http2 Gestalten, keine Umsetzungen: die Klassen
+und Namen, die eine gebuendelte Bibliothek beim Laden liest, und jede Arbeit
+(Aufloesen, Komprimieren) wirft mit einem Satz, der sagt, was fehlt. Sie
+existieren fuer playwright-core, das ohne sie nicht laedt. net und tls koennen
+seit dem Server-Teil mehr als laden: sie hoeren zu (siehe naechster Abschnitt).
 
 Auch der Installer von Playwright laeuft, und zwar der von `playwright-core`
 (das Paket `playwright` bricht unter kuhl an `require.resolve` ab). kpm legt kein
@@ -540,8 +540,10 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
 
 - Prozesse ohne Erlaubnis, und `exec`/`execSync` auch mit: kein Shell-Zugriff,
   das ist der Punkt des Ganzen (siehe oben).
-- Netz: `net`/`tls`/`dns`/`http2` sind Lade-Gestalten ohne Verbindung, kein
-  `dgram`, kein eigener Server; `http`/`https` gibt es nur als Client.
+- Netz: `dns` und `http2` sind Lade-Gestalten ohne Verbindung, kein `dgram`;
+  `net` und `tls` starten Server (siehe unten), ihre Client-Seite
+  (`net.connect`, `tls.connect`) wirft weiterhin; `http`/`https` dienen als
+  Client und als Server.
 - `worker_threads`, `cluster`
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht (kein `fetch`, kein
@@ -636,8 +638,19 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   Strom mit on/pause/resume/pipe) und ServerResponse (statusCode, headersSent,
   setHeader/getHeader/removeHeader/writeHead/write/end/flushHeaders,
   on(finish)). Nur TCP-Ports, kein Unix-Socket; ein gesetzter statusMessage
-  geht nicht in die Statuszeile (Go schreibt seinen Text); Upgrade und
-  WebSocket fehlen.
+  geht nicht in die Statuszeile (Go schreibt seinen Text).
+  Ein `upgrade`-Ereignis gibt es: (req, socket, head als Buffer). Damit schreibt
+  ein WebSocket-Server seine 101 selbst, danach gehoert die Verbindung dem
+  Skript und Go fasst sie nicht mehr an. Die npm-Bibliothek ws laeuft als
+  Echo-Server unter kuhl, geprueft mit einem node-Client derselben Bibliothek
+  (TestWebSocketServer).
+- `net`/`tls`: `createServer(port[, host][, callback])` hoert auf einem echten
+  Socket; ein Verbindungsobjekt traegt write, end, destroy, pause, resume, pipe,
+  unshift, cork/uncork, setTimeout/setNoDelay/setKeepAlive als No-ops,
+  address(), remoteAddress/remotePort/localAddress/localPort, bytesRead/
+  bytesWritten, _readableState/_writableState (die Felder, die ws beim Schliessen
+  liest), und die Ereignisse data (Buffer), end, close, error. setEncoding
+  konvertiert die Chunks vor den eigenen Listenern. `tls.createServer({key, cert})` macht das Handshake in Go; `tls.connect` und `net.connect` werfen weiterhin.
   Der Text einer Netzwerkfehlermeldung ist eigener Wortlaut, der Code (ECONNREFUSED,
   ENOTFOUND, ETIMEDOUT) stimmt mit Node.
 - `Intl` fehlt in goja ganz. Pakete, die `localeCompare` oder

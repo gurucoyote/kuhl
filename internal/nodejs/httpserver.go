@@ -218,7 +218,7 @@ func (st *serverState) emit(name string, args ...goja.Value) bool {
 		st.listen[name] = nil
 	}
 	for _, fn := range listeners {
-		if _, err := fn(goja.Undefined(), args...); err != nil {
+		if _, err := fn(st.obj, args...); err != nil {
 			panic(err)
 		}
 	}
@@ -353,6 +353,10 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "kuhl: no runtime", http.StatusInternalServerError)
 		return
 	}
+	if wantsUpgrade(r) {
+		st.serveUpgrade(w, r)
+		return
+	}
 	done := make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(done) }) }
@@ -390,6 +394,47 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 	case <-done:
 	case <-r.Context().Done():
 	}
+}
+
+// wantsUpgrade is the check node makes before it emits 'upgrade': an Upgrade
+// header and the upgrade token in Connection.
+func wantsUpgrade(r *http.Request) bool {
+	if r.Header.Get("Upgrade") == "" {
+		return false
+	}
+	for _, part := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(part), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
+// serveUpgrade hands the raw connection to the script: a WebSocket server sends
+// its 101 itself and then speaks its own protocol on the socket. After Hijack
+// Go must not touch the connection again, so the handler returns at once.
+func (st *serverState) serveUpgrade(w http.ResponseWriter, r *http.Request) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "kuhl: this connection cannot be hijacked", http.StatusInternalServerError)
+		return
+	}
+	raw, brw, err := hj.Hijack()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	head := make([]byte, brw.Reader.Buffered())
+	if len(head) > 0 {
+		_, _ = brw.Reader.Read(head)
+	}
+	st.host.Go(func(rt *goja.Runtime) {
+		req := newIncomingMessage(st, rt, r)
+		conn := newNetConn(rt, st.host, raw)
+		// node hands an empty Buffer, never null: ws reads head.length.
+		headVal := buffer.WrapBytes(rt, head)
+		st.emit("upgrade", req.obj, conn.obj, headVal)
+	})
 }
 
 // tlsConfigFrom reads the https.createServer options express users pass.
@@ -635,7 +680,7 @@ func (m *incomingMessage) emit(name string, args ...goja.Value) {
 		m.listen[name] = nil
 	}
 	for _, fn := range listeners {
-		if _, err := fn(goja.Undefined(), args...); err != nil {
+		if _, err := fn(m.obj, args...); err != nil {
 			panic(err)
 		}
 	}
@@ -829,7 +874,7 @@ func (r *serverResponse) finishResponse() {
 	}
 	r.ended = true
 	for _, fn := range r.listen["finish"] {
-		if _, err := fn(goja.Undefined()); err != nil {
+		if _, err := fn(r.obj); err != nil {
 			panic(err)
 		}
 	}

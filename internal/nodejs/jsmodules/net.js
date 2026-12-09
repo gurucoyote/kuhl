@@ -1,13 +1,14 @@
-// net: the shape a bundled library loads, not a socket layer.
+// net: a real TCP server on Go's net package, behind globalThis.__kuhlNet.
 //
-// kuhl has no sockets of its own, and Playwright does not need them to start a
-// browser: the traffic runs over the child's pipes 3 and 4. What it needs is a
-// net.Socket it can inherit from and a class it can check with instanceof. So the
-// classes are real classes with the real method names, and every method that
-// would open a connection throws with a text that names the limit.
+// The classes keep node's shape; a socket without a Go handle (one built with
+// `new net.Socket()`) still names the limit when connect() is called. Listening
+// and the accepted connections are real: bytes arrive as Buffer chunks, write
+// and end reach the peer, and pause stops the reader on the Go side.
 "use strict";
 
 var EventEmitter = require("events").EventEmitter;
+
+var bridge = typeof __kuhlNet !== "undefined" ? __kuhlNet : null;
 
 function inherit(ctor, base) {
   ctor.prototype = Object.create(base.prototype);
@@ -16,24 +17,93 @@ function inherit(ctor, base) {
   return ctor;
 }
 
-function Socket(options) {
+function Socket(handle) {
   EventEmitter.call(this);
-  this._options = options || {};
   this.connecting = false;
   this.destroyed = false;
   this.readable = true;
   this.writable = true;
-  this.remoteAddress = undefined;
-  this.remotePort = undefined;
-  this.localAddress = undefined;
-  this.localPort = undefined;
+  this.encrypted = false;
   this.bytesRead = 0;
   this.bytesWritten = 0;
+  this._encoding = null;
+  if (handle) attach(this, handle);
 }
 inherit(Socket, EventEmitter);
 
+// attach ties a JS socket to the Go connection and makes setEncoding work by
+// converting each chunk before the script's listeners see it.
+function attach(sock, handle) {
+  sock._handle = handle;
+  sock.remoteAddress = handle.remoteAddress;
+  sock.remotePort = handle.remotePort;
+  sock.remoteFamily = handle.remoteFamily;
+  sock.localAddress = handle.localAddress;
+  sock.localPort = handle.localPort;
+  var raw = sock.emit;
+  sock.emit = function (name, value) {
+    if (name === "data" && value && sock._encoding) {
+      value = value.toString(sock._encoding);
+    }
+    if (name === "data" || name === "end") {
+      sock.bytesRead = handle.bytesRead;
+    }
+    return raw.call(this, name, value);
+  };
+  sock.on("end", function () {
+    sock.readable = false;
+  });
+  sock.on("close", function () {
+    sock.destroyed = true;
+    sock.readable = false;
+    sock.writable = false;
+  });
+  handle.bind(sock);
+}
+
+function noHandle(what) {
+  throw new Error(what + " is not available in kuhl: no socket layer");
+}
+
 Socket.prototype.connect = function () {
-  throw new Error("net.Socket.connect is not available in kuhl: no socket layer");
+  noHandle("net.Socket.connect");
+};
+Socket.prototype.write = function (chunk, encoding, callback) {
+  if (!this._handle) noHandle("net.Socket.write");
+  var ok = this._handle.write(chunk);
+  if (typeof encoding === "function") callback = encoding;
+  if (typeof callback === "function") callback();
+  return ok;
+};
+Socket.prototype.end = function (chunk, encoding, callback) {
+  if (typeof chunk === "function") {
+    callback = chunk;
+    chunk = null;
+  }
+  if (chunk) this.write(chunk, encoding);
+  if (this._handle) this._handle.end();
+  if (typeof callback === "function") callback();
+  return this;
+};
+Socket.prototype.destroy = function () {
+  this.destroyed = true;
+  if (this._handle) this._handle.destroy();
+  return this;
+};
+Socket.prototype.destroySoon = function () {
+  return this.destroy();
+};
+Socket.prototype.pause = function () {
+  if (this._handle) this._handle.pause();
+  return this;
+};
+Socket.prototype.resume = function () {
+  if (this._handle) this._handle.resume();
+  return this;
+};
+Socket.prototype.setEncoding = function (encoding) {
+  this._encoding = encoding;
+  return this;
 };
 Socket.prototype.setTimeout = function () {
   return this;
@@ -44,11 +114,8 @@ Socket.prototype.setNoDelay = function () {
 Socket.prototype.setKeepAlive = function () {
   return this;
 };
-Socket.prototype.setEncoding = function () {
-  return this;
-};
 Socket.prototype.address = function () {
-  return {};
+  return { address: this.localAddress, family: this.remoteFamily, port: this.localPort };
 };
 Socket.prototype.ref = function () {
   return this;
@@ -56,42 +123,81 @@ Socket.prototype.ref = function () {
 Socket.prototype.unref = function () {
   return this;
 };
-Socket.prototype.pause = function () {
-  return this;
-};
-Socket.prototype.resume = function () {
-  return this;
-};
-Socket.prototype.write = function () {
-  throw new Error("net.Socket.write is not available in kuhl: no socket layer");
-};
-Socket.prototype.end = function () {
-  return this;
-};
-Socket.prototype.destroy = function () {
-  this.destroyed = true;
-  return this;
-};
-Socket.prototype.destroySoon = function () {
-  return this.destroy();
-};
 
-function Server() {
+function Server(listener) {
   EventEmitter.call(this);
+  if (typeof listener === "function") this._listener = listener;
 }
 inherit(Server, EventEmitter);
 Server.prototype.listen = function () {
-  throw new Error("net.Server.listen is not available in kuhl: kuhl starts no server sockets");
+  if (!bridge) {
+    throw new Error("net.Server.listen is not available in kuhl: kuhl starts no sockets");
+  }
+  var args = Array.prototype.slice.call(arguments);
+  var callback = null;
+  if (typeof args[args.length - 1] === "function") callback = args.pop();
+  var port = 0;
+  var host = "";
+  if (args[0] && typeof args[0] === "object") {
+    port = args[0].port || 0;
+    host = args[0].host || "";
+  } else if (typeof args[0] === "number") {
+    port = args[0];
+    if (typeof args[1] === "string") host = args[1];
+  } else if (typeof args[0] === "string") {
+    throw new Error("net.Server.listen: only tcp ports are supported, not " + args[0]);
+  }
+  var self = this;
+  this._handle = bridge.listen(
+    port,
+    host,
+    this._tls || null,
+    function (handle) {
+      var sock = self._tls ? new TLSSocket(handle) : new Socket(handle);
+      if (self._listener) self._listener(sock);
+      self.emit("connection", sock);
+    },
+    function () {
+      self.listening = true;
+      if (callback) callback();
+      self.emit("listening");
+    },
+  );
+  return this;
 };
-Server.prototype.close = function () {
+Server.prototype.close = function (callback) {
+  if (this._handle) this._handle.close();
+  this.listening = false;
+  if (typeof callback === "function") callback();
+  this.emit("close");
   return this;
 };
 Server.prototype.address = function () {
+  return this._handle ? this._handle.address() : {};
+};
+Server.prototype.ref = function () {
+  return this;
+};
+Server.prototype.unref = function () {
+  return this;
+};
+
+// A TLS connection is the same socket with encrypted set; the handshake itself
+// runs in Go.
+function TLSSocket(handle) {
+  Socket.call(this, handle);
+  this.encrypted = true;
+}
+inherit(TLSSocket, Socket);
+TLSSocket.prototype.getPeerCertificate = function () {
   return {};
+};
+TLSSocket.prototype.getProtocol = function () {
+  return null;
 };
 
 function createConnection(options) {
-  var s = new Socket(options);
+  var s = new Socket();
   return s.connect(options);
 }
 
@@ -114,10 +220,15 @@ module.exports = {
   Socket: Socket,
   Stream: Socket,
   Server: Server,
+  TLSSocket: TLSSocket,
   createConnection: createConnection,
   connect: createConnection,
-  createServer: function () {
-    return new Server();
+  createServer: function (options, listener) {
+    if (typeof options === "function") {
+      listener = options;
+      options = {};
+    }
+    return new Server(listener);
   },
   isIP: isIP,
   isIPv4: isIPv4,
@@ -125,9 +236,6 @@ module.exports = {
   _normalizeArgs: function (args) {
     return [{}, args];
   },
-  // The auto-selection settings Node 20 added. They are read, not acted on:
-  // kuhl opens no connection of its own, so there is nothing to select between.
-  // A reader that asks still gets the values Node reports by default.
   getDefaultAutoSelectFamily: function () {
     return false;
   },

@@ -45,8 +45,19 @@ module.exports = {
   connect: function () {
     throw new Error("tls.connect is not available in kuhl: no socket layer");
   },
-  createServer: function () {
-    throw new Error("tls.createServer is not available in kuhl: kuhl starts no server sockets");
+  createServer: function (options, listener) {
+    // The TCP server is a net.Server; the TLS part runs in Go, so the options
+    // (key, cert) travel through and the accepted sockets are TLSSockets.
+    if (typeof options === "function") {
+      listener = options;
+      options = {};
+    }
+    if (!options || !options.key || !options.cert) {
+      throw new Error("tls.createServer needs key and cert");
+    }
+    var server = net.createServer(listener);
+    server._tls = options;
+    return server;
   },
   checkServerIdentity: checkServerIdentity,
   DEFAULT_MIN_VERSION: "TLSv1.2",

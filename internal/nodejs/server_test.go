@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -35,10 +36,18 @@ func TestHTTPServer(t *testing.T) {
 }
 
 // startServer runs the script in testdata and waits for the port line.
-func startServer(t *testing.T, bin, script string) string {
+func startServer(t *testing.T, bin, script string, env ...string) string {
+	return startServerIn(t, bin, testdata, script, env...)
+}
+
+// startServerIn runs a script from dir and waits for its listening line.
+func startServerIn(t *testing.T, bin, dir, script string, env ...string) string {
 	t.Helper()
 	cmd := exec.Command(bin, script)
-	cmd.Dir = testdata
+	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
