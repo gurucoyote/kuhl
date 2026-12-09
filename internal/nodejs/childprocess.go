@@ -706,9 +706,11 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		}
 		child.exitCode = code
 		child.signal = sig
-		if keep != nil && state.host != nil {
-			state.host.loop.ClearInterval(keep)
-		}
+		// The interval is cleared after the events are delivered, not here:
+		// clearing it first can leave the loop with no work at all while the
+		// exit and close events are still queued, and then the loop ends
+		// before anyone hears them (seen as "the child's events did not
+		// arrive" for a child that writes nothing, on base 29fa58b too).
 		close(child.done)
 		// The helper processes of a browser can outlive the direct child while
 		// still holding descriptor 4, so the stream would never end on its own.
@@ -720,6 +722,9 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 			emitEvent(rt, child.events, "close", code, nilIfEmpty(sig))
 			for _, fn := range child.doneFns {
 				fn(rt, code)
+			}
+			if keep != nil {
+				state.host.loop.ClearInterval(keep)
 			}
 		})
 	}()

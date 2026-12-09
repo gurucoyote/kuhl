@@ -354,3 +354,27 @@ p.stdio[4].on("close", function () { report("data", got, "closed", "yes"); });
 		t.Fatalf("close arrived after %s: it waited for the helper, not for the child", elapsed.Round(time.Millisecond))
 	}
 }
+
+// TestChildCloseWithoutOutput: twenty children in a row, each one silent and
+// gone at once. A child that writes nothing gives the loop nothing to wait for,
+// and when the idle interval that holds the loop open was cleared before the
+// exit and close events were delivered, the loop ended first and the event was
+// lost - the test then stalls instead of failing politely (seen on base
+// 29fa58b, one run in eight).
+func TestChildCloseWithoutOutput(t *testing.T) {
+	py := python(t)
+	res := runChildScript(t, py, `
+var cp = require("child_process");
+var n = 0;
+var want = 20;
+function one() {
+  if (n === want) { report("closed", String(n)); return; }
+  var p = cp.spawn(`+"`"+py+"`"+`, ["-c", "import sys;sys.exit(0)"], {stdio: ["ignore", "pipe", "pipe"]});
+  p.on("close", function () { n++; one(); });
+}
+one();
+`)
+	if got := res.get("closed"); got != "20" {
+		t.Fatalf("closed %q after twenty silent children, want 20", got)
+	}
+}
