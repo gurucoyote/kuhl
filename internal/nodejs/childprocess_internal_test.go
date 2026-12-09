@@ -52,7 +52,11 @@ func (r *result) get(key string) string {
 // runChildScript runs one script with python allowed and returns its report.
 func runChildScript(t *testing.T, py, script string) *result {
 	t.Helper()
-	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{py}, Timeout: 10 * time.Second})
+	// The limits are generous on purpose: under `go test ./...` the other
+	// packages compile at the same time, and a helper that gets no CPU for a
+	// moment then reported "never arrived" for a healthy child (seen once,
+	// 09.12.2026, test green when run alone).
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{py}, Timeout: 30 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +73,7 @@ func runChildScript(t *testing.T, py, script string) *result {
 
 	// A stuck loop does not end by itself, and a hang is not a failure with a
 	// message. The watchdog closes the session so the test can say what it saw.
-	watchdog := time.AfterFunc(9*time.Second, s.Close)
+	watchdog := time.AfterFunc(25*time.Second, s.Close)
 	defer watchdog.Stop()
 
 	if _, err := s.RunBlock("[child]", script); err != nil {
@@ -77,7 +81,7 @@ func runChildScript(t *testing.T, py, script string) *result {
 	}
 	select {
 	case <-res.done:
-	case <-time.After(8 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the script never reported: the child's events did not arrive")
 	}
 	return res
