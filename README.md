@@ -702,6 +702,12 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 - `crypto` kennt als KeyObject nur symmetrische Schlüssel (`type: "secret"`);
   PEM-Schlüssel werden erkannt, aber `createSign`/`createVerify` fehlen, also
   laufen RS256/ES256-Tokens nicht, HS256 schon.
+- `process.nextTick` hat eine eigene Warteschlange, die ein Promise-Job leert:
+  Ticks einer Runde laufen zusammen und vor Promise-Callbacks, die nach dem
+  ersten Tick angelegt wurden. Ein Promise-Callback, der vor dem ersten Tick
+  angelegt wurde, läuft aber zuerst, und ein Tick aus einem Promise-Callback
+  läuft vor den danach angelegten Promise-Callbacks; Node macht beides
+  umgekehrt. goja bietet keinen Haken zwischen seinen Microtasks.
 - `fs.promises` rechnet synchron und stellt das Ergebnis in einen 1-ms-Timer.
   Dadurch gewinnt ein `setTimeout(fn, 0)` gegen ein `await readFile` wie in
   Node, ohne dass hier echte asynchrone I/O läuft.

@@ -21,6 +21,12 @@ func init() {
 // caught in Run so that timers are cancelled and the code is returned.
 type exitSignal struct{ code int }
 
+// tickJob is one process.nextTick callback.
+type tickJob struct {
+	fn   goja.Callable
+	args []goja.Value
+}
+
 // processState is the one process object of this runtime. Scripts and the
 // require("process") answer must be the same object, otherwise
 // process.exitCode set in one place is invisible in the other.
@@ -153,44 +159,59 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 		_ = m.Set("external", 0)
 		return m
 	})
+	// nextTick callbacks wait in their own queue, drained by one promise job
+	// that is queued when the queue fills: ticks queued in one turn run
+	// together and ahead of promise callbacks queued after the first tick.
+	// shortcut: a promise callback queued before the first tick still runs
+	// first, and a tick queued inside a promise callback runs before the
+	// promise callbacks queued after it (node: the other way round in both);
+	// goja has no hook between its microtasks to do better.
+	var ticks []tickJob
+	scheduled := false
+	resolved, _ := goja.AssertFunction(rt.Get("Promise").ToObject(rt).Get("resolve"))
+	var drain goja.Value
+	schedule := func() {
+		scheduled = true
+		pv, err := resolved(rt.Get("Promise"))
+		if err != nil {
+			panic(err)
+		}
+		then, _ := goja.AssertFunction(pv.ToObject(rt).Get("then"))
+		if _, err := then(pv, drain); err != nil {
+			panic(err)
+		}
+	}
+	drain = rt.ToValue(func(goja.FunctionCall) goja.Value {
+		for len(ticks) > 0 {
+			t := ticks[0]
+			ticks = ticks[1:]
+			if _, err := t.fn(goja.Undefined(), t.args...); err != nil {
+				scheduled = false
+				if len(ticks) > 0 {
+					schedule()
+				}
+				panic(err)
+			}
+		}
+		ticks, scheduled = nil, false
+		return goja.Undefined()
+	})
 	_ = obj.Set("nextTick", func(call goja.FunctionCall) goja.Value {
 		fn, ok := goja.AssertFunction(arg(call, 0))
 		if !ok {
 			panic(rt.NewTypeError("The \"callback\" argument must be of type function"))
 		}
 		// The arguments must be copied out of the call: goja values that came in
-		// as arguments are only valid while the call is on the stack, and this
-		// callback runs later. Passing the raw slice handed out garbage (42 came
-		// out as 5), which is how ws lost its socket.
+		// as arguments are only valid while the call is on the stack, and the
+		// job runs later. Passing the raw slice handed out garbage (42 came out
+		// as 5), which is how ws lost its socket.
 		var extra []goja.Value
 		for _, a := range call.Arguments[1:] {
 			extra = append(extra, rt.ToValue(a.Export()))
 		}
-		// A resolved promise runs its callback after the current job and before
-		// timers, which is close enough to Node's nextTick order to keep
-		// libraries that rely on it working.
-		promiseFn, ok := goja.AssertFunction(rt.Get("Promise").ToObject(rt).Get("resolve"))
-		if !ok {
-			return goja.Undefined()
-		}
-		promiseCtor := rt.Get("Promise")
-		pv, err := promiseFn(promiseCtor)
-		if err != nil {
-			panic(err)
-		}
-		thenFn, ok := goja.AssertFunction(pv.ToObject(rt).Get("then"))
-		if !ok {
-			return goja.Undefined()
-		}
-		_, err = thenFn(pv, rt.ToValue(func(goja.FunctionCall) goja.Value {
-			_, callErr := fn(goja.Undefined(), extra...)
-			if callErr != nil {
-				panic(callErr)
-			}
-			return goja.Undefined()
-		}))
-		if err != nil {
-			panic(err)
+		ticks = append(ticks, tickJob{fn, extra})
+		if !scheduled {
+			schedule()
 		}
 		return goja.Undefined()
 	})
