@@ -77,10 +77,18 @@ func dgramCreate(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 			s.keep = s.host.loop.SetInterval(func(*goja.Runtime) {}, 100*time.Millisecond)
 		}
 		go s.readLoop()
+		// The callback must be taken here, not inside host.Go: a goja.Value from
+		// a FunctionCall is only valid while the call is running. Holding the
+		// call instead made the callback silently vanish as soon as the script
+		// did anything else before binding.
+		var cb goja.Callable
+		if fn, ok := goja.AssertFunction(call.Argument(2)); ok {
+			cb = fn
+		}
 		if s.host != nil {
 			s.host.Go(func(rt *goja.Runtime) {
 				s.call(s.onListening)
-				if cb, ok := goja.AssertFunction(call.Argument(2)); ok {
+				if cb != nil {
 					_, _ = cb(goja.Undefined())
 				}
 			})
