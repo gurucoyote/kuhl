@@ -6,7 +6,7 @@ var names = [
   "diagnostics_channel",
   "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util",
   "util/types", "zlib", "child_process", "dgram", "dns", "module", "perf_hooks",
-  "async_hooks", "constants", "http2",
+  "async_hooks", "constants", "http2", "sqlite",
   "worker_threads", "vm", "v8", "os/constants"
 ];
 var present = [], missing = [];

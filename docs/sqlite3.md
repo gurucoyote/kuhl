@@ -33,11 +33,39 @@ insert, html, ascii. `-version` meldet die eingebaute Version, gemessen
 
 - `.shell` und `.system`: kuhl startet keine Shell.
 - `loadExtension`: Erweiterungen werden nicht geladen.
-- `node:sqlite` als Modul: ein Skript, das `require('node:sqlite')` will,
-  bekommt weiter "Cannot find module"; die Shell und das Modul sind zwei
-  Aufgaben.
+- `createFunction`, `loadExtension`, `Session` (Changesets), `serialize` und
+  `aggregate` im Modul `node:sqlite`; der Aufruf wirft `ERR_SQLITE_UNSUPPORTED`
+  mit Namen, statt still nichts zu tun.
 - die interaktive Zeilenbearbeitung des C-Programms (Historie, Tab-Vervoll-
   ständigung); die Shell liest zeilenweise.
+
+## node:sqlite als Modul
+
+Shell und Modul teilen sich die Engine:
+
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    db.exec('create table t (v)');
+    const ins = db.prepare('insert into t values (:v)');
+    console.log(ins.run({ v: 42 }).changes);          // 1
+    console.log(db.prepare('select v from t').all()); // [ { v: 42 } ]
+
+Da ist: `DatabaseSync` (open, close, exec, prepare, location, isOpen,
+isTransaction), `StatementSync` (run, get, all, iterate, columns,
+setAllowBareNamedParameters, setAllowUnknownNamedParameters, setReadBigInts,
+setReturnArrays), die Modul-Funktion `backup` und `constants`. Ganzzahlen
+kommen als Number und werfen `ERR_OUT_OF_RANGE` ausserhalb des sicheren
+Bereichs, mit `setReadBigInts(true)` als BigInt - wie in node. Blobs sind
+`Uint8Array`.
+
+Nicht da: `createFunction`, `loadExtension`, `Session` und Changesets,
+`serialize`/`deserialize`, `aggregate`, `setAuthorizer`. Der Aufruf wirft
+`ERR_SQLITE_UNSUPPORTED` und nennt den Namen; die Oberflaeche existiert, damit
+`typeof db.function === "function"` stimmt, aber sie behauptet keine Arbeit.
+
+Messung: `internal/nodejs/testdata/sqlite_module.js` laeuft in node und in
+kuhl, und die Ausgabe ist Byte fuer Byte gleich (node v24.18.1). Der Test heisst
+`TestSameAsRealNode/sqlite_module.js`.
 
 ## Herkunft, Gewicht, Prüfung
 

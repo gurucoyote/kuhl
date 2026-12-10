@@ -34,6 +34,8 @@ var coreModules = map[string]bool{
 	"querystring": true,
 	// dgram: embedded dgram.js over the Go UDP bridge.
 	"dgram": true,
+	// sqlite: embedded sqlite.js over internal/sqlite3 (modernc, no CGO).
+	"sqlite": true,
 	// diagnostics_channel: the seam instrumented libraries publish through
 	// (router 2.x, OpenTelemetry). Without a subscriber a publish does nothing.
 	"diagnostics_channel": true,

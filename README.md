@@ -136,7 +136,7 @@ Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 `testdata/core_modules.js`): assert, buffer, console, crypto, events, fs,
 fs/promises, http, https, net, tls, zlib, dns, constants, http2, module,
 async_hooks, readline, child_process, os, path, path/posix, process, stream,
-string_decoder, timers, tty, url, util, querystring, diagnostics_channel.
+string_decoder, timers, tty, url, util, querystring, diagnostics_channel, sqlite.
 
 Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
 aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test
@@ -538,8 +538,16 @@ kuhl kann sich auch als sqlite3 ausgeben. Der Startname entscheidet:
 Es antwortet die C-Shell: dieselben Optionsnamen, dieselben Punktbefehle
 (.mode, .import, .backup, .dump, .dbtotxt, .auth, .lint, ...), 13
 Ausgabemodi, `-version` meldet 3.54.1. SQL steht als reines Go drin
-(modernc.org/sqlite), ohne CGO. Was fehlt: .shell, .system, loadExtension und
-node:sqlite als Modul. Geprüft mit 99 Goldfällen gegen das echte Programm.
+(modernc.org/sqlite), ohne CGO. Was fehlt: .shell, .system und loadExtension.
+Geprüft mit 99 Goldfällen gegen das echte Programm.
+
+Derselbe Boden traegt seit demselben Tag node:sqlite als Modul: DatabaseSync,
+StatementSync mit run/get/all/iterate/columns, Named Parameters mit und ohne
+Sigil, setReadBigInts, setReturnArrays, die Modul-Funktion backup und
+constants. Nicht da (und das sagt es): createFunction, loadExtension,
+Session/Changesets, serialize. Ein Skript, das in node laeuft, gibt unter kuhl
+Byte fuer Byte dasselbe aus (TestSameAsRealNode, testdata/sqlite_module.js,
+gemessen gegen node v24.18.1).
 Gewicht: 3,9 MB gestrippt (18,7 auf 22,6 MB). Details in
 docs/sqlite3.md.
 
@@ -583,6 +591,8 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   `dgram.connect` merkt sich nur das Gegenueber (der Kernel filtert keine
   fremden Absender, anders als in Node).
 - `worker_threads`, `cluster`
+- `node:sqlite` kennt kein createFunction, loadExtension, Session, serialize;
+  alles andere an DatabaseSync und StatementSync ist da
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht (kein `fetch`, kein
   `WebSocket`-Client; `URL`, `Headers`, `Event` und `EventTarget` gibt es)
@@ -704,11 +714,12 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 
 ## Zahlen
 
-- Binary: 26,4 MB (26.437.409 Bytes) ungestrippt, 18,7 MB (18.714.887 Bytes)
-  mit `-s -w`, statisch gelinkt, CGO aus.
+- Binary: 32,6 MB (32.562.061 Bytes) ungestrippt, 22,7 MB (22.692.103 Bytes)
+  mit `-s -w`, statisch gelinkt, CGO aus. Die Shell und node:sqlite machen
+  davon 3,9 MB (18,7 -> 22,7), die SQL-Engine selbst.
 - Start: 4,7 ms je Lauf gegen 36,8 ms bei node (je 20 Läufe, `node -e ''`,
   Median, Python-Zeitmessung, gleiche Maschine zur gleichen Zeit).
-- Tests: 190 Testfunktionen, 16 Skripte davon zusätzlich gegen echtes node,
+- Tests: 273 Testfunktionen, 16 Skripte davon zusätzlich gegen echtes node,
   dazu ein Lauf gegen ein echtes Chromium und einer gegen jsonwebtoken und
   fast-glob aus dem npm-Cache.
 - HTTP: ein echter Austausch gegen einen lokalen Testserver (GET, POST mit

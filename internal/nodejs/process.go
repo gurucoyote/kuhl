@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+
 	"github.com/dop251/goja_nodejs/require"
+	"github.com/gurucoyote/kuhl/internal/sqlite3"
 )
 
 func init() {
@@ -113,6 +115,7 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = versions.Set("v8", "")
 	_ = versions.Set("kuhl", toolVersion)
 	_ = versions.Set("goja", "")
+	_ = versions.Set("sqlite", sqlite3.Version())
 	_ = obj.Set("versions", versions)
 	_ = obj.Set("version", "v"+nodeVersion)
 
