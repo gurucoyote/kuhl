@@ -11,9 +11,20 @@ import (
 // `main` in most modern packages and also carries subpaths, so a loader that
 // only reads `main` cannot find `csv-parse/sync` or `uuid` 11.
 type packageJSON struct {
-	Main    string `json:"main"`
+	// Main is any on purpose: some packages ship "main": false to say that
+	// they only have subpaths. A string field fails to unmarshal and makes the
+	// whole manifest unreadable, which then hides their "exports".
+	Main    any    `json:"main"`
 	Exports any    `json:"exports"`
 	Type    string `json:"type"`
+}
+
+// mainPath is the "main" field when it is a usable path; "" otherwise.
+func (p packageJSON) mainPath() string {
+	if s, ok := p.Main.(string); ok {
+		return s
+	}
+	return ""
 }
 
 func readPackageJSON(p string) (packageJSON, bool) {
@@ -150,8 +161,11 @@ func withStar(target any, star string) any {
 	return target
 }
 
-// pickCondition picks the CommonJS branch. "import" is skipped on purpose: a
-// chosen ES module would not load here.
+// pickCondition picks the branch to load. "import" is not a condition require()
+// may take, even though the loader can now run an ES module: Node answers a
+// package that only lists "import" with ERR_PACKAGE_PATH_NOT_EXPORTED, and so
+// does kuhl. "default" is fine - a "type": "module" file reached that way is
+// rewritten to CommonJS before it runs.
 var conditionOrder = []string{"require", "node", "default"}
 
 func pickCondition(m map[string]any) (string, bool) {

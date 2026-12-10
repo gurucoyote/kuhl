@@ -520,6 +520,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "stream_transfer.js"},
 		{testdata, "worker_threads.js"},
 		{testdata, "stream_async_iterator.js"},
+		{testdata, "esm_require.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
@@ -1030,19 +1031,29 @@ func sameLines(a, b string) bool {
 	return true
 }
 
-// TestESMOnlyPackageMessage holds the message a package without any CommonJS
-// entry produces. "Cannot find module" would send the reader looking for the
-// package; it is there, it just cannot be require()d, and Node answers the same
-// case with ERR_PACKAGE_PATH_NOT_EXPORTED. A package that ships both entries
-// must keep loading.
-func TestESMOnlyPackageMessage(t *testing.T) {
-	r := run(t, filepath.Join(testdata, "esmonly"), "app.js")
-	if r.code != 0 {
-		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+// TestESMOnlyPackageLoads: a package that only ships ES modules is loaded by
+// rewriting it to CommonJS, the way Node 22+ does for require(esm). A package
+// that ships both entries must still take the CommonJS one. Compared against
+// node, so a regression in either direction shows up as a diff.
+func TestESMOnlyPackageLoads(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
 	}
-	want := "ERR_PACKAGE_PATH_NOT_EXPORTED\ntrue\ntrue\ncjs\n"
-	if r.stdout != want {
-		t.Fatalf("stdout %q, want %q", r.stdout, want)
+	dir := filepath.Join(testdata, "esmonly")
+	runBin := func(bin string) string {
+		t.Helper()
+		cmd := exec.Command(bin, "app.js")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", bin, err, out)
+		}
+		return string(out)
+	}
+	want := runBin(node)
+	if got := runBin(nodeBin); got != want {
+		t.Fatalf("esm-only differs\n--- node\n%s\n--- kuhl\n%s", want, got)
 	}
 }
 

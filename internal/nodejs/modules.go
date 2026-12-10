@@ -147,31 +147,40 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 		if resolved, ok := resolvePackageDir(pkgDir, sub); ok {
 			return m.loadFile(resolved)
 		}
-		// The nearest package directory wins even when nothing resolves there:
-		// Node does not keep looking further up. If the reason is that the
-		// package ships only ES modules, say so instead of "not found" - the
-		// two lead to very different fixes.
-		if fi, err := os.Stat(pkgDir); err == nil && fi.IsDir() {
-			// The ESM-only explanation comes first: it says what to do, while
-			// "not exported" only says that the path is closed.
-			if isESMOnly(pkgDir) {
-				return nil, &esmOnlyError{pkg: pkgName}
-			}
-			// A package that lists "exports" answers only for the paths it
-			// names; loading the file anyway hides the package's boundary.
-			if pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json")); ok && pkg.Exports != nil {
-				target, exported := resolveExports(pkg.Exports, sub)
-				if !exported {
-					return nil, &notExportedError{pkg: pkgName, sub: sub}
-				}
-				if !targetInside(pkgDir, target) {
-					return nil, &invalidTargetError{pkg: pkgName, sub: sub, target: target}
-				}
-			}
-			return nil, errModuleNotFound
+		// Nothing resolved: explain why, so a closed "exports" map does not
+		// surface as a plain "not found". The nearest package directory wins
+		// even then - Node does not keep looking further up.
+		if err := diagnosePackage(pkgDir, pkgName, sub); err != nil {
+			return nil, err
 		}
 	}
 	return nil, errModuleNotFound
+}
+
+// diagnosePackage explains why a package directory did not resolve to a file.
+// It returns nil when there is nothing to explain (no such directory, or the
+// package simply has no entry for that subpath in a way worth naming).
+//
+// An ES-module-only package is no longer an error by itself: the loader
+// rewrites ES modules to CommonJS, so the old "only offers ES modules" advice
+// would be wrong.
+func diagnosePackage(pkgDir, pkgName, sub string) error {
+	fi, err := os.Stat(pkgDir)
+	if err != nil || !fi.IsDir() {
+		return nil
+	}
+	// A package that lists "exports" answers only for the paths it names;
+	// loading the file anyway hides the package's boundary.
+	if pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json")); ok && pkg.Exports != nil {
+		target, exported := resolveExports(pkg.Exports, sub)
+		if !exported {
+			return &notExportedError{pkg: pkgName, sub: sub}
+		}
+		if !targetInside(pkgDir, target) {
+			return &invalidTargetError{pkg: pkgName, sub: sub, target: target}
+		}
+	}
+	return nil
 }
 
 // notExportedError marks a subpath a package did not list in "exports".
@@ -204,7 +213,7 @@ func isESMOnly(pkgDir string) bool {
 	if hasRequireCondition(pkg.Exports) {
 		return false
 	}
-	if strings.HasSuffix(pkg.Main, ".cjs") {
+	if strings.HasSuffix(pkg.mainPath(), ".cjs") {
 		return false
 	}
 	return pkg.Type == "module"
@@ -315,6 +324,38 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An ES module is rewritten to CommonJS before it runs; require() of a
+	// modern package then behaves like Node's require(esm).
+	if isESMFile(absPath) {
+		res := transformESM(absPath, src)
+		if res.err != nil {
+			return nil, res.err
+		}
+		src = res.code
+		v, err := m.runModule(absPath, absPath, filepath.Dir(absPath), src)
+		if err != nil {
+			return nil, err
+		}
+		// Node hands out a namespace: __esModule first, then the exports, all
+		// enumerable. esbuild's __esModule is not configurable, so the object is
+		// rebuilt with accessors that still read through to the module - a
+		// copied value would freeze `export let` counter at its first number.
+		if obj, ok := v.(*goja.Object); ok {
+			ns := m.rt.NewObject()
+			_ = ns.Set("__esModule", true)
+			for _, key := range obj.Keys() {
+				name := key
+				getter := m.rt.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
+				// Signature: name, getter, setter, configurable, enumerable.
+				_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+			}
+			if mod, ok := m.cache[absPath]; ok {
+				_ = mod.Set("exports", ns)
+			}
+			return ns, nil
+		}
+		return v, nil
+	}
 	return m.runModule(absPath, absPath, filepath.Dir(absPath), src)
 }
 
@@ -396,11 +437,19 @@ func resolveAsFileOrDirectory(p string) (string, bool) {
 		return "", false
 	}
 	if b, err := os.ReadFile(filepath.Join(p, "package.json")); err == nil {
+		// A manifest with "main": false must still be read; only the path part
+		// matters here.
 		var pkg struct {
-			Main string `json:"main"`
+			Main any `json:"main"`
 		}
-		if json.Unmarshal(b, &pkg) == nil && pkg.Main != "" {
-			main := filepath.Join(p, pkg.Main)
+		mainField := ""
+		if json.Unmarshal(b, &pkg) == nil {
+			if s, ok := pkg.Main.(string); ok {
+				mainField = s
+			}
+		}
+		if mainField != "" {
+			main := filepath.Join(p, mainField)
 			if isFile(main) {
 				return main, true
 			}
@@ -455,6 +504,9 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
 			return newJSError(rt, cause.Error(), map[string]any{"code": "ERR_MODULE_SYNTAX"})
 		}
+	}
+	if e, ok := cause.(*esmError); ok {
+		return newJSError(rt, e.text, map[string]any{"code": e.code})
 	}
 	if e, ok := cause.(*invalidTargetError); ok {
 		text := "Cannot require '" + id + "': package '" + e.pkg + "' has an invalid \"exports\" target '" +

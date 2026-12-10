@@ -1,13 +1,14 @@
-// A package that only ships ES modules must not look like a missing package:
-// the fix is different (compile it, or use a CommonJS version), so the message
-// says so and carries the code Node uses. A package with both entries keeps
-// loading normally.
+// require() of an ES module follows Node's rules: a package that only lists
+// "import" in its exports stays closed (ERR_PACKAGE_PATH_NOT_EXPORTED), while a
+// package that points at an ES module through "exports": "./index.js" or
+// "default" loads, because the loader rewrites it to CommonJS. A package with
+// both entries keeps taking the CommonJS one.
 try {
   require("esm-only");
-  console.log("ESM_ONLY_LOADED");
+  console.log("esm-only loaded");
 } catch (e) {
-  console.log(e.code);
-  console.log(e.message.indexOf("only offers ES modules") >= 0);
-  console.log(e.message.indexOf("kpm build") >= 0);
+  console.log("esm-only", e.code);
 }
-console.log(require("dual").wert);
+var str = require("esm-string");
+console.log("esm-string", str.wert, str.__esModule, Object.keys(str).join(","));
+console.log("dual", require("dual").wert);
