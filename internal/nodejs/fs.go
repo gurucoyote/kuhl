@@ -284,49 +284,50 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		return goja.Undefined()
 	})
 
-	exports.Set("stat", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
-		cb := lastFuncArg(call)
-		fi, err := os.Stat(p)
-		if err != nil {
-			callbackLater(rt, cb, nodeErrObj(rt, err, "stat", p), goja.Undefined())
+	// stat, lstat and readFile do their I/O on a goroutine (offLoop), so a big
+	// file does not stop the timers; the answer comes back on the loop.
+	statCallback := func(name string, statFn func(string) (os.FileInfo, error)) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			p := arg(call, 0).String()
+			cb := lastFuncArg(call)
+			bigint := argOptionBool(rt, arg(call, 1), "bigint")
+			var fi os.FileInfo
+			var err error
+			offLoop(rt, func() { fi, err = statFn(p) }, func() {
+				if err != nil {
+					callbackLater(rt, cb, nodeErrObj(rt, err, name, p), goja.Undefined())
+					return
+				}
+				callbackLater(rt, cb, goja.Null(), stats(rt, fi, bigint))
+			})
 			return goja.Undefined()
 		}
-		callbackLater(rt, cb, goja.Null(), stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint")))
-		return goja.Undefined()
-	})
-
-	exports.Set("lstat", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
-		cb := lastFuncArg(call)
-		fi, err := os.Lstat(p)
-		if err != nil {
-			callbackLater(rt, cb, nodeErrObj(rt, err, "lstat", p), goja.Undefined())
-			return goja.Undefined()
-		}
-		callbackLater(rt, cb, goja.Null(), stats(rt, fi, argOptionBool(rt, arg(call, 1), "bigint")))
-		return goja.Undefined()
-	})
+	}
+	exports.Set("stat", statCallback("stat", os.Stat))
+	exports.Set("lstat", statCallback("lstat", os.Lstat))
 
 	exports.Set("readFile", func(call goja.FunctionCall) goja.Value {
 		p := arg(call, 0).String()
 		enc := argOptionString(rt, arg(call, 1), "encoding")
 		cb := lastFuncArg(call)
-		b, err := os.ReadFile(p)
-		if err != nil {
-			callbackLater(rt, cb, nodeErrObj(rt, err, "open", p), goja.Undefined())
-			return goja.Undefined()
-		}
-		if enc != "" {
-			s, ok := encodeString(b, enc)
-			if !ok {
-				callbackLater(rt, cb, rt.NewTypeError("Unknown encoding: "+enc), goja.Undefined())
-				return goja.Undefined()
+		var b []byte
+		var err error
+		offLoop(rt, func() { b, err = os.ReadFile(p) }, func() {
+			if err != nil {
+				callbackLater(rt, cb, nodeErrObj(rt, err, "open", p), goja.Undefined())
+				return
 			}
-			callbackLater(rt, cb, goja.Null(), rt.ToValue(s))
-			return goja.Undefined()
-		}
-		callbackLater(rt, cb, goja.Null(), buffer.WrapBytes(rt, b))
+			if enc != "" {
+				s, ok := encodeString(b, enc)
+				if !ok {
+					callbackLater(rt, cb, rt.NewTypeError("Unknown encoding: "+enc), goja.Undefined())
+					return
+				}
+				callbackLater(rt, cb, goja.Null(), rt.ToValue(s))
+				return
+			}
+			callbackLater(rt, cb, goja.Null(), buffer.WrapBytes(rt, b))
+		})
 		return goja.Undefined()
 	})
 
@@ -762,6 +763,16 @@ __p.promises = {};
   __p.promises[name] = __wrapPromise(__p[name + 'Sync']);
 });
 __p.promises.constants = __p.constants;
+// These three do their I/O off the loop; their promise form is built on the
+// callback form so it does too.
+['readFile','stat','lstat'].forEach(function (name) {
+  var fn = __p[name];
+  __p.promises[name] = function (p, opts) {
+    return new Promise(function (resolve, reject) {
+      fn(p, opts, function (err, value) { if (err) reject(err); else resolve(value); });
+    });
+  };
+});
 // Node answers the same work in three shapes: sync, promise and callback. The
 // callback form is built on the promise form, so all three give the same answer;
 // it exists because libraries call fs.realpath(path, cb) and would otherwise
@@ -908,6 +919,34 @@ func drainDeferred(rt *goja.Runtime) {
 		deferred.Unlock()
 		job()
 	}
+}
+
+// offLoop runs io on a goroutine and then done on the loop. io touches only Go
+// values; done turns them into JS values. Like a dns lookup, the pending call
+// keeps the process alive until done has run. done also waits for a 1 ms timer:
+// node answers fs work in the poll phase, after the timers already due, and a
+// fast read must not overtake a setTimeout(fn, 0) made before it.
+func offLoop(rt *goja.Runtime, io, done func()) {
+	host := hostOf(rt)
+	if host == nil {
+		io()
+		done()
+		return
+	}
+	keep := host.loop.SetInterval(func(*goja.Runtime) {}, 50*time.Millisecond)
+	pending := 2 // the goroutine and the timer; both finish on the loop
+	finish := func(*goja.Runtime) {
+		pending--
+		if pending == 0 {
+			host.loop.ClearInterval(keep)
+			done()
+		}
+	}
+	host.loop.SetTimeout(finish, time.Millisecond)
+	go func() {
+		io()
+		host.Go(finish)
+	}()
 }
 
 // nodeErrObj is nodeErr as a value, for the callback form.
