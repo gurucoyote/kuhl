@@ -58,6 +58,7 @@ function attach(sock, handle) {
     sock.readable = false;
     sock.writable = false;
   });
+  if (sock._paused) handle.pause();
   handle.bind(sock);
 }
 
@@ -144,10 +145,13 @@ Socket.prototype.destroySoon = function () {
   return this.destroy();
 };
 Socket.prototype.pause = function () {
+  // Remembered for a socket still connecting: attach applies it.
+  this._paused = true;
   if (this._handle) this._handle.pause();
   return this;
 };
 Socket.prototype.resume = function () {
+  this._paused = false;
   if (this._handle) this._handle.resume();
   return this;
 };

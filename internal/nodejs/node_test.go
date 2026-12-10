@@ -6,6 +6,7 @@ package nodejs_test
 
 import (
 	"bytes"
+	"context"
 	kuhlnode "github.com/gurucoyote/kuhl/internal/nodejs"
 
 	"crypto/hmac"
@@ -1266,6 +1267,28 @@ func TestHTTPClientUpload(t *testing.T) {
 		cmd.Env = append(os.Environ(), "PORT="+port)
 		if out, _ := cmd.Output(); string(out) != want {
 			t.Fatalf("node: %q", out)
+		}
+	}
+}
+
+// TestSlowReaderDoesNotBlock: see testdata/slow_reader.js. Writes used to
+// happen on the loop, so a peer that did not read froze the whole process;
+// the run is bounded so that shows up as a failure, not a hang.
+func TestSlowReaderDoesNotBlock(t *testing.T) {
+	want := "net: write returned false timer ran true drain true got 8388608\n" +
+		"http: while big waits small\nhttp: big 8388608\n"
+	bins := []string{nodeBin}
+	if node, err := exec.LookPath("node"); err == nil {
+		bins = append(bins, node)
+	}
+	for _, bin := range bins {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, bin, "slow_reader.js")
+		cmd.Dir = testdata
+		out, err := cmd.Output()
+		cancel()
+		if string(out) != want {
+			t.Fatalf("%s: %q (%v)", bin, out, err)
 		}
 	}
 }

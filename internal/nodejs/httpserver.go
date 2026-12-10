@@ -407,14 +407,19 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 		st.serveUpgrade(w, r)
 		return
 	}
-	done := make(chan struct{})
+	// This goroutine is the response's writer: the loop queues the writes,
+	// and they happen here, so a client that does not read blocks only its
+	// own response. finish queues the end of the handler behind them.
+	q := newWriteQueue(st.host)
 	var once sync.Once
-	finish := func() { once.Do(func() { close(done) }) }
+	finish := func() { once.Do(func() { q.push(0, func() error { return errQueueDone }) }) }
 
 	// After the run ended nobody answers: say so instead of waiting forever.
 	if !st.host.Go(func(rt *goja.Runtime) {
 		req := newIncomingMessage(st, rt, r)
 		res := newServerResponse(st, rt, w, req)
+		res.out = q
+		q.onDrain = func(*goja.Runtime) { res.emit("drain") }
 		req.res = res
 		_ = res
 		defer func() {
@@ -425,7 +430,10 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		if st.handler == nil {
-			w.WriteHeader(http.StatusNotFound)
+			q.push(0, func() error {
+				w.WriteHeader(http.StatusNotFound)
+				return nil
+			})
 			finish()
 			return
 		}
@@ -444,10 +452,7 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "kuhl: the script has ended", http.StatusServiceUnavailable)
 		return
 	}
-	select {
-	case <-done:
-	case <-r.Context().Done():
-	}
+	q.run(r.Context().Done())
 }
 
 // wantsUpgrade is the check node makes before it emits 'upgrade': an Upgrade
@@ -772,6 +777,8 @@ type serverResponse struct {
 	headersSent bool
 	ended       bool
 	finish      func()
+	out         *writeQueue
+	drainOnce   []goja.Callable
 }
 
 func newServerResponse(st *serverState, rt *goja.Runtime, w http.ResponseWriter, req *incomingMessage) *serverResponse {
@@ -855,27 +862,31 @@ func newServerResponse(st *serverState, rt *goja.Runtime, w http.ResponseWriter,
 	})
 	_ = obj.Set("flushHeaders", func(goja.FunctionCall) goja.Value {
 		r.writeHeadIfNeeded()
-		if f, ok := r.w.(http.Flusher); ok {
-			f.Flush()
-		}
+		r.out.push(0, func() error {
+			if f, ok := r.w.(http.Flusher); ok {
+				f.Flush()
+			}
+			return nil
+		})
 		return goja.Undefined()
 	})
 	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
 		b := argBytes(rt, call.Argument(0))
 		r.writeHeadIfNeeded()
+		ok := true
 		if len(b) > 0 {
-			_, _ = r.w.Write(b)
+			ok = r.writeBody(b)
 		}
 		if cb, ok := goja.AssertFunction(call.Argument(len(call.Arguments) - 1)); ok {
 			_, _ = cb(goja.Undefined())
 		}
-		return rt.ToValue(true)
+		return rt.ToValue(ok)
 	})
 	_ = obj.Set("end", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) > 0 {
 			if b := argBytes(rt, call.Argument(0)); len(b) > 0 {
 				r.writeHeadIfNeeded()
-				_, _ = r.w.Write(b)
+				r.writeBody(b)
 			}
 		}
 		r.writeHeadIfNeeded()
@@ -885,14 +896,22 @@ func newServerResponse(st *serverState, rt *goja.Runtime, w http.ResponseWriter,
 		}
 		return obj
 	})
-	_ = obj.Set("on", func(call goja.FunctionCall) goja.Value {
+	on := func(call goja.FunctionCall) goja.Value {
 		name := arg(call, 0).String()
 		if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
 			r.listen[name] = append(r.listen[name], fn)
 		}
 		return obj
+	}
+	_ = obj.Set("on", on)
+	_ = obj.Set("once", func(call goja.FunctionCall) goja.Value {
+		// drain comes again with every full queue; a once listener must not.
+		if fn, ok := goja.AssertFunction(call.Argument(1)); ok && arg(call, 0).String() == "drain" {
+			r.drainOnce = append(r.drainOnce, fn)
+			return obj
+		}
+		return on(call)
 	})
-	_ = obj.Set("once", obj.Get("on"))
 	_ = obj.Set("setTimeout", func(goja.FunctionCall) goja.Value { return obj })
 	_ = obj.Set("socket", req.obj.Get("socket"))
 	_ = obj.Set("req", req.obj)
@@ -925,11 +944,7 @@ func (r *serverResponse) writeHeadIfNeeded() {
 	}
 	r.headersSent = true
 	_ = r.obj.Set("headersSent", true)
-	for k, vs := range r.header {
-		for _, v := range vs {
-			r.w.Header().Add(k, v)
-		}
-	}
+	header := r.header.Clone()
 	// The status may be assigned as a property (res.statusCode = 201), so it is
 	// read from the object at the moment the head is written, not from the field.
 	code := r.status
@@ -939,7 +954,39 @@ func (r *serverResponse) writeHeadIfNeeded() {
 	if code < 100 || code > 999 {
 		code = 200
 	}
-	r.w.WriteHeader(code)
+	r.out.push(0, func() error {
+		for k, vs := range header {
+			for _, v := range vs {
+				r.w.Header().Add(k, v)
+			}
+		}
+		r.w.WriteHeader(code)
+		return nil
+	})
+}
+
+// writeBody queues b behind what is already queued; false means the queue is
+// above the high-water mark and 'drain' follows.
+func (r *serverResponse) writeBody(b []byte) bool {
+	b = append([]byte(nil), b...)
+	return r.out.push(len(b), func() error {
+		_, err := r.w.Write(b)
+		return err
+	})
+}
+
+// emit runs the listeners of an event that may come again (drain).
+func (r *serverResponse) emit(name string) {
+	listeners := r.listen[name]
+	if name == "drain" {
+		listeners = append(listeners[:len(listeners):len(listeners)], r.drainOnce...)
+		r.drainOnce = nil
+	}
+	for _, fn := range listeners {
+		if _, err := fn(r.obj); err != nil {
+			panic(err)
+		}
+	}
 }
 
 func (r *serverResponse) finishResponse() {

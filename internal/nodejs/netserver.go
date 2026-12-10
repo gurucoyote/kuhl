@@ -17,6 +17,7 @@ package nodejs
 
 import (
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -237,13 +238,16 @@ type netConn struct {
 	// bytesRead and bytesWritten are running totals, touched on the loop only.
 	bytesRead    int64
 	bytesWritten int64
+	out          *writeQueue
 }
 
 // newNetConn wraps a socket that Go accepted (or hijacked) in the object a
 // script sees. Nothing is read until someone asks for data: a data listener or
 // resume() starts the reader, which is how node's paused stream behaves.
 func newNetConn(rt *goja.Runtime, host *liveHost, c net.Conn) *netConn {
-	n := &netConn{rt: rt, host: host, conn: c, listen: map[string][]goja.Callable{}, wake: make(chan struct{}, 1)}
+	n := &netConn{rt: rt, host: host, conn: c, listen: map[string][]goja.Callable{}, wake: make(chan struct{}, 1), out: newWriteQueue(host)}
+	n.out.onDrain = func(rt *goja.Runtime) { n.fire(rt, "drain") }
+	n.out.onError = func(rt *goja.Runtime, err error) { n.fire(rt, "error", rt.NewGoError(err)) }
 	obj := rt.NewObject()
 	n.obj = obj
 	_ = obj.Set("readable", true)
@@ -311,31 +315,25 @@ func newNetConn(rt *goja.Runtime, host *liveHost, c net.Conn) *netConn {
 	})
 	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
 		b := argBytes(rt, call.Argument(0))
-		if len(b) > 0 {
-			if _, err := c.Write(b); err != nil {
-				n.emit("error", rt.NewGoError(err))
-				return rt.ToValue(false)
-			}
-			n.bytesWritten += int64(len(b))
-			_ = obj.Set("bytesWritten", n.bytesWritten)
+		if len(b) == 0 {
+			return rt.ToValue(true)
 		}
-		return rt.ToValue(true)
+		n.bytesWritten += int64(len(b))
+		_ = obj.Set("bytesWritten", n.bytesWritten)
+		return rt.ToValue(n.write(b))
 	})
 	_ = obj.Set("end", func(call goja.FunctionCall) goja.Value {
 		if b := argBytes(rt, call.Argument(0)); len(b) > 0 {
-			_, _ = c.Write(b)
+			n.write(b)
 		}
-		if cw, ok := c.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = c.Close()
-		}
+		n.closeWrite()
 		return goja.Undefined()
 	})
 	_ = obj.Set("destroy", func(goja.FunctionCall) goja.Value {
 		n.mu.Lock()
 		n.closed = true
 		n.mu.Unlock()
+		n.out.stop()
 		_ = c.Close()
 		return goja.Undefined()
 	})
@@ -402,11 +400,34 @@ func newNetConn(rt *goja.Runtime, host *liveHost, c net.Conn) *netConn {
 	return n
 }
 
+// write queues b for the writer goroutine; false means above the high-water
+// mark, and 'drain' follows.
+func (n *netConn) write(b []byte) bool {
+	n.startWriter()
+	b = append([]byte(nil), b...)
+	return n.out.push(len(b), func() error {
+		_, err := n.conn.Write(b)
+		return err
+	})
+}
+
+// closeWrite ends the write side after everything queued has gone out.
 func (n *netConn) closeWrite() {
-	if cw, ok := n.conn.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
-	} else {
-		_ = n.conn.Close()
+	n.startWriter()
+	n.out.push(0, func() error {
+		if cw, ok := n.conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = n.conn.Close()
+		}
+		return errQueueDone
+	})
+}
+
+func (n *netConn) startWriter() {
+	if !n.out.started {
+		n.out.started = true
+		go n.out.run(nil)
 	}
 }
 
@@ -417,7 +438,6 @@ func (n *netConn) startRead() {
 		return
 	}
 	n.start = true
-	n.paused = false
 	n.mu.Unlock()
 	select {
 	case n.wake <- struct{}{}:
@@ -563,4 +583,127 @@ func itoa(v int) string {
 		b[i] = '-'
 	}
 	return string(b[i:])
+}
+
+// writeQueue moves socket and response writes off the loop: a peer that does
+// not read would otherwise block the Write, and with it every other
+// connection, timer and script. push runs on the loop; run executes the ops in
+// order on one goroutine and reports back through the host.
+type writeQueue struct {
+	host    *liveHost
+	mu      sync.Mutex
+	ops     []queuedOp
+	stopped bool
+	signal  chan struct{}
+	// Loop only: bytes not yet written, whether push answered false since the
+	// queue was last empty, whether an error was reported, and the callbacks.
+	queued    int
+	needDrain bool
+	errored   bool
+	started   bool
+	onDrain   func(*goja.Runtime)
+	onError   func(*goja.Runtime, error)
+}
+
+type queuedOp struct {
+	n  int
+	fn func() error
+}
+
+// errQueueDone is what the last op returns: run ends after it.
+var errQueueDone = errors.New("write queue done")
+
+// writeHighWater is node's default highWaterMark for sockets.
+const writeHighWater = 16 << 10
+
+func newWriteQueue(host *liveHost) *writeQueue {
+	return &writeQueue{host: host, signal: make(chan struct{}, 1)}
+}
+
+// push queues fn, which writes n bytes. It answers false at or above the
+// high-water mark; onDrain follows once everything is written.
+func (q *writeQueue) push(n int, fn func() error) bool {
+	q.mu.Lock()
+	if q.stopped {
+		q.mu.Unlock()
+		return false
+	}
+	q.ops = append(q.ops, queuedOp{n: n, fn: fn})
+	q.mu.Unlock()
+	q.queued += n
+	select {
+	case q.signal <- struct{}{}:
+	default:
+	}
+	if q.queued >= writeHighWater {
+		q.needDrain = true
+		return false
+	}
+	return true
+}
+
+// stop drops what is queued and ends run; an op in progress finishes.
+func (q *writeQueue) stop() {
+	q.mu.Lock()
+	q.stopped = true
+	q.ops = nil
+	q.mu.Unlock()
+	select {
+	case q.signal <- struct{}{}:
+	default:
+	}
+}
+
+// run executes the ops until one returns errQueueDone, stop is called or
+// cancel closes. After a failed op the rest are dropped.
+func (q *writeQueue) run(cancel <-chan struct{}) {
+	defer q.stop()
+	var failed error
+	for {
+		q.mu.Lock()
+		if q.stopped {
+			q.mu.Unlock()
+			return
+		}
+		if len(q.ops) == 0 {
+			q.mu.Unlock()
+			select {
+			case <-q.signal:
+			case <-cancel:
+				return
+			}
+			continue
+		}
+		op := q.ops[0]
+		q.ops = q.ops[1:]
+		q.mu.Unlock()
+		var err error
+		if failed == nil {
+			err = op.fn()
+		}
+		if err == errQueueDone {
+			return
+		}
+		if err != nil {
+			failed = err
+		}
+		if q.host == nil {
+			continue
+		}
+		q.host.Go(func(rt *goja.Runtime) {
+			q.queued -= op.n
+			if err != nil && !q.errored {
+				q.errored = true
+				if q.onError != nil {
+					q.onError(rt, err)
+				}
+			}
+			if q.queued == 0 && q.needDrain {
+				q.needDrain = false
+				if q.onDrain != nil {
+					q.onDrain(rt)
+				}
+			}
+		})
+	}
 }

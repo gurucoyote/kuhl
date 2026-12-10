@@ -754,6 +754,15 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   liefert bei 101 das Ereignis 'upgrade' mit (res, socket, head), der Socket
   ist die rohe Verbindung; der ws-Client laeuft unter kuhl gegen einen
   node-Server (TestWebSocketClient).
+  Schreiben geht nicht mehr über den Loop: Antwort- und Socket-Writes landen in
+  einer Warteschlange, die eine Goroutine abarbeitet; `write()` meldet `false`
+  ab 16 KiB und `drain` folgt, wenn alles draußen ist. Ein Client, der nicht
+  liest, hält nur seine eigene Antwort auf (TestSlowReaderDoesNotBlock).
+  Abweichung: der Callback von `write`/`end` und `finish` kommen sofort, nicht
+  erst wenn die Bytes geschrieben sind. Ein Request-Body über 1 MiB (oder mit
+  gesetztem Content-Length) wird gestreamt, ohne Content-Length chunked;
+  `pause()` an der Antwort hält den Lesevorgang wirklich an
+  (TestHTTPClientUpload, TestHTTPClientPause).
 - `net`/`tls`: `createServer(port[, host][, callback])` hoert auf einem echten
   Socket; ein Verbindungsobjekt traegt write, end, destroy, pause, resume, pipe,
   unshift, cork/uncork, setTimeout/setNoDelay/setKeepAlive als No-ops,
