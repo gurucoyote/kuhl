@@ -494,6 +494,9 @@
   // SSE transport; the CDP pipe does not need them, but the class must exist and
   // must be extendable.
   function ReadableStream(source, strategy) {
+    this._bytes = !!(source && source.type === "bytes");
+    this._byteQueue = [];
+    this._byobPending = null;
     this._queue = [];
     this._waiters = [];
     this._closed = false;
@@ -509,6 +512,23 @@
     var controller = {
       enqueue: function (chunk) {
         if (self._closed || self._errored) return;
+        if (self._bytes) {
+          var view = chunk instanceof ArrayBuffer ? new Uint8Array(chunk)
+            : ArrayBuffer.isView(chunk) ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : null;
+          if (view === null) {
+            self._controller.error(new TypeError("a byte source can only enqueue array buffers and views"));
+            return;
+          }
+          if (view.byteLength === 0) return;
+          if (self._byobPending) {
+            self._fillPending(view);
+          } else {
+            self._byteQueue.push(view);
+          }
+          if (self._desiredSize() > 0) self._schedulePull();
+          return;
+        }
         if (self._waiters.length) {
           var w = self._waiters.shift();
           w.resolve({ value: chunk, done: false });
@@ -545,9 +565,40 @@
   ReadableStream.prototype._desiredSize = function () {
     if (this._errored) return null;
     if (this._closed) return 0;
+    if (this._bytes) {
+      // A byte source is measured in bytes; counting the wrong queue made pull
+      // run forever because desiredSize never dropped.
+      return this._hwm - this._byteCount();
+    }
     var queued = 0;
     for (var i = 0; i < this._queue.length; i++) queued += this._size(this._queue[i]);
     return this._hwm - queued;
+  };
+  ReadableStream.prototype._byteCount = function () {
+    var n = 0;
+    for (var i = 0; i < this._byteQueue.length; i++) n += this._byteQueue[i].byteLength;
+    return n;
+  };
+  // _detach hands out a buffer of the size the reader asked for and detaches
+  // it, the way node transfers the BYOB buffer.
+  ReadableStream.prototype._detach = function (buffer) {
+    var size = buffer.byteLength;
+    if (typeof buffer.transfer === "function") return buffer.transfer(size);
+    var copy = new ArrayBuffer(size);
+    return copy;
+  };
+  ReadableStream.prototype._fillPending = function (view) {
+    var pending = this._byobPending;
+    if (!pending) return;
+    this._byobPending = null;
+    this._controller.byobRequest = null;
+    var wanted = pending.view.byteLength;
+    var take = Math.min(wanted, view.byteLength);
+    var out = this._detach(pending.view.buffer);
+    var dest = new Uint8Array(out, 0, take);
+    dest.set(view.subarray(0, take));
+    if (take < view.byteLength) this._byteQueue.unshift(view.subarray(take));
+    pending.resolve({ value: dest, done: false });
   };
   ReadableStream.prototype._schedulePull = function () {
     var self = this;
@@ -564,6 +615,9 @@
       }
       var r;
       try {
+        if (self._bytes && self._byobPending && !self._controller.byobRequest) {
+          self._controller.byobRequest = self._newByobRequest(self._byobPending.view);
+        }
         r = self._sourcePull(self._controller);
       } catch (e) {
         self._pulling = false;
@@ -581,6 +635,39 @@
         self._controller.error(e);
       });
     });
+  };
+  ReadableStream.prototype._newByobRequest = function (readerView) {
+    var self = this;
+    var req = { view: readerView, __used: false };
+    req.respond = function (bytesWritten) {
+      if (req.__used) throw new TypeError("respond() was already called");
+      req.__used = true;
+      var n = bytesWritten === undefined ? req.view.byteLength : bytesWritten;
+      // copy first: _detach transfers the buffer, the view would be gone
+      var copy = new Uint8Array(n);
+      copy.set(req.view.subarray(0, n));
+      var out = self._detach(req.view.buffer);
+      var dest = new Uint8Array(out, 0, n);
+      dest.set(copy);
+      var pending = self._byobPending;
+      self._byobPending = null;
+      self._controller.byobRequest = null;
+      if (pending) pending.resolve({ value: dest, done: false });
+    };
+    req.respondWithNewView = function (view) {
+      if (req.__used) throw new TypeError("respond() was already called");
+      req.__used = true;
+      var copy = new Uint8Array(view.byteLength);
+      copy.set(view);
+      var out = self._detach(req.view.buffer);
+      var dest = new Uint8Array(out, 0, view.byteLength);
+      dest.set(copy);
+      var pending = self._byobPending;
+      self._byobPending = null;
+      self._controller.byobRequest = null;
+      if (pending) pending.resolve({ value: dest, done: false });
+    };
+    return req;
   };
   function ReadableStreamDefaultReader(stream) {
     this._stream = stream;
@@ -604,7 +691,11 @@
   ReadableStream.prototype.getReader = function (options) {
     if (this.locked) throw new TypeError("ReadableStream is locked to a reader");
     if (options && options.mode === "byob") {
-      throw new TypeError("readable byte streams are not available in kuhl");
+      if (!this._bytes) {
+        throw new TypeError("this stream is not a byte stream");
+      }
+      this.locked = true;
+      return new ReadableStreamBYOBReader(this);
     }
     this.locked = true;
     return new ReadableStreamDefaultReader(this);
@@ -625,6 +716,54 @@
       if (self._desiredSize() > 0) self._schedulePull();
     });
   };
+  function ReadableStreamBYOBReader(stream) {
+    this._stream = stream;
+    this.closed = new Promise(function () {});
+  }
+  ReadableStreamBYOBReader.prototype.read = function (view) {
+    var stream = this._stream;
+    if (!(view instanceof Uint8Array)) {
+      return Promise.reject(new TypeError("read() needs a Uint8Array view"));
+    }
+    if (view.byteLength === 0 || view.buffer.byteLength === 0) {
+      // node: TypeError with code ERR_INVALID_STATE, for an empty or a
+      // detached view alike
+      var stateErr = new TypeError("read() needs a view with room that is not detached");
+      stateErr.code = "ERR_INVALID_STATE";
+      return Promise.reject(stateErr);
+    }
+    if (stream._errored) return Promise.reject(stream._errored);
+    if (stream._byteQueue.length) {
+      var first = stream._byteQueue[0];
+      var take = Math.min(first.byteLength, view.byteLength);
+      var out = stream._detach(view.buffer);
+      var dest = new Uint8Array(out, 0, take);
+      dest.set(first.subarray(0, take));
+      if (take < first.byteLength) stream._byteQueue[0] = first.subarray(take);
+      else stream._byteQueue.shift();
+      if (stream._desiredSize() > 0) stream._schedulePull();
+      return Promise.resolve({ value: dest, done: false });
+    }
+    if (stream._closed) {
+      var empty = stream._detach(view.buffer);
+      return Promise.resolve({ value: new Uint8Array(empty, 0, 0), done: true });
+    }
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      stream._byobPending = { view: view, resolve: resolve, reject: reject };
+      if (stream._desiredSize() > 0) stream._schedulePull();
+    });
+  };
+  ReadableStreamBYOBReader.prototype.cancel = function (reason) {
+    return this._stream.cancel(reason);
+  };
+  ReadableStreamBYOBReader.prototype.releaseLock = function () {
+    this._stream.locked = false;
+    this._stream._byobPending = null;
+  };
+  ReadableStreamBYOBReader.prototype[Symbol.toStringTag] = "ReadableStreamBYOBReader";
+  G.ReadableStreamBYOBReader = ReadableStreamBYOBReader;
+
   ReadableStream.prototype.pipeTo = function (dest, options) {
     options = options || {};
     var writer = typeof dest.getWriter === "function" ? dest.getWriter() : dest;
@@ -967,7 +1106,6 @@
   G.ReadableStreamDefaultController = notSupported("ReadableStreamDefaultController");
   G.WritableStreamDefaultController = notSupported("WritableStreamDefaultController");
   G.TransformStreamDefaultController = notSupported("TransformStreamDefaultController");
-  G.ReadableStreamBYOBReader = notSupported("ReadableStreamBYOBReader");
   G.ReadableStreamBYOBRequest = notSupported("ReadableStreamBYOBRequest");
   G.ReadableByteStreamController = notSupported("ReadableByteStreamController");
 })();

@@ -516,6 +516,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "stream_consumers.js"},
 		{testdata, "stream_web.js"},
 		{testdata, "stream_pull.js"},
+		{testdata, "stream_byob.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
