@@ -1109,3 +1109,181 @@
   G.ReadableStreamBYOBRequest = notSupported("ReadableStreamBYOBRequest");
   G.ReadableByteStreamController = notSupported("ReadableByteStreamController");
 })();
+
+// ---- structuredClone and MessageChannel ------------------------------------
+// Streams are transferable in node: handing one over without listing it in
+// transferList is a DataCloneError, and a transferred stream leaves its
+// original locked. MessagePorts hand messages over in the same thread here,
+// with a timer between post and delivery.
+(function () {
+  var G = globalThis;
+
+  function dataCloneError(message) {
+    var e = new Error(message);
+    e.name = "DataCloneError";
+    e.code = 25;
+    return e;
+  }
+
+  function isStream(v) {
+    return v instanceof G.ReadableStream || v instanceof G.WritableStream || v instanceof G.TransformStream;
+  }
+
+  function transferStream(orig) {
+    if (orig instanceof G.TransformStream) {
+      return new G.TransformStream({
+        transform: function (chunk, controller) {
+          var w = orig.writable.getWriter();
+          return w.write(chunk).then(function () {
+            return orig.readable.getReader().read();
+          }).then(function (row) {
+            if (!row.done) controller.enqueue(row.value);
+          });
+        },
+      });
+    }
+    if (orig instanceof G.WritableStream) {
+      var writer = orig.getWriter();
+      return new G.WritableStream({
+        write: function (chunk) { return writer.write(chunk); },
+        close: function () { return writer.close(); },
+        abort: function (reason) { return writer.abort(reason); },
+      });
+    }
+    var reader = orig.getReader();
+    return new G.ReadableStream({
+      pull: function (controller) {
+        return reader.read().then(function (row) {
+          if (row.done) controller.close();
+          else controller.enqueue(row.value);
+        });
+      },
+    });
+  }
+
+  function cloneValue(v, transfers, seen) {
+    if (v === null || v === undefined) return v;
+    var t = typeof v;
+    if (t === "number" || t === "string" || t === "boolean" || t === "bigint") return v;
+    if (t === "symbol" || t === "function") {
+      throw dataCloneError("function or symbol cannot be cloned");
+    }
+
+    if (isStream(v)) {
+      for (var i = 0; i < transfers.length; i++) {
+        if (transfers[i] === v) return transferStream(v);
+      }
+      throw dataCloneError("Object that needs transfer was found in message but not listed in transferList");
+    }
+    if (typeof v.transfer === "function" && typeof v.byteLength === "number" && v.constructor && v.constructor.name === "ArrayBuffer") {
+      for (var j = 0; j < transfers.length; j++) {
+        if (transfers[j] === v) return v.transfer(v.byteLength);
+      }
+      return v.slice(0);
+    }
+    if (typeof v === "object" && seen.has(v)) return seen.get(v);
+
+    if (v instanceof ArrayBuffer || Object.prototype.toString.call(v) === "[object SharedArrayBuffer]") {
+      return v.slice ? v.slice(0) : v;
+    }
+    if (ArrayBuffer.isView(v)) {
+      var buf = cloneValue(v.buffer, transfers, seen);
+      if (v instanceof DataView) return new DataView(buf, v.byteOffset, v.byteLength);
+      return new v.constructor(buf, v.byteOffset, v.length);
+    }
+    if (v instanceof Date) return new Date(v.getTime());
+    if (v instanceof RegExp) return new RegExp(v.source, v.flags);
+    if (v instanceof Error) {
+      var err = new Error(v.message);
+      err.name = v.name;
+      return err;
+    }
+
+    if (v instanceof Map) {
+      var m = new Map();
+      seen.set(v, m);
+      v.forEach(function (val, key) {
+        m.set(cloneValue(key, transfers, seen), cloneValue(val, transfers, seen));
+      });
+      return m;
+    }
+    if (v instanceof Set) {
+      var st = new Set();
+      seen.set(v, st);
+      v.forEach(function (val) { st.add(cloneValue(val, transfers, seen)); });
+      return st;
+    }
+
+    var out = Array.isArray(v) ? [] : {};
+    seen.set(v, out);
+    var keys = Object.keys(v);
+    for (var k = 0; k < keys.length; k++) {
+      out[keys[k]] = cloneValue(v[keys[k]], transfers, seen);
+    }
+    return out;
+  }
+
+  G.structuredClone = function (value, options) {
+    var transfers = (options && options.transfer) || [];
+    return cloneValue(value, transfers, new Map());
+  };
+
+  function MessagePort() {
+    this._closed = false;
+    this._other = null;
+    this._onmessage = null;
+    this._listeners = [];
+    this._started = false;
+  }
+  Object.defineProperty(MessagePort.prototype, "onmessage", {
+    get: function () { return this._onmessage; },
+    set: function (fn) { this._onmessage = fn; this._started = true; },
+    enumerable: true,
+  });
+  MessagePort.prototype.addEventListener = function (type, fn) {
+    if (type === "message") {
+      this._listeners.push(fn);
+      this._started = true;
+    }
+  };
+  MessagePort.prototype.removeEventListener = function (type, fn) {
+    if (type !== "message") return;
+    var i = this._listeners.indexOf(fn);
+    if (i >= 0) this._listeners.splice(i, 1);
+  };
+  MessagePort.prototype.start = function () { this._started = true; };
+  MessagePort.prototype.close = function () { this._closed = true; };
+  MessagePort.prototype.ref = function () {};
+  MessagePort.prototype.unref = function () {};
+  MessagePort.prototype.postMessage = function (value, transferList) {
+    if (this._closed) return;
+    var other = this._other;
+    if (!other) return;
+    var data = cloneValue(value, transferList || [], new Map());
+    setTimeout(function () {
+      if (other._closed) return;
+      var event = { data: data, type: "message", target: other };
+      if (typeof other._onmessage === "function") other._onmessage(event);
+      var listeners = other._listeners.slice();
+      for (var i = 0; i < listeners.length; i++) listeners[i](event);
+    }, 0);
+  };
+  MessagePort.prototype[Symbol.toStringTag] = "MessagePort";
+  G.MessagePort = MessagePort;
+
+  function MessageChannel() {
+    var a = new MessagePort();
+    var b = new MessagePort();
+    a._other = b;
+    b._other = a;
+    this.port1 = a;
+    this.port2 = b;
+  }
+  MessageChannel.prototype[Symbol.toStringTag] = "MessageChannel";
+  G.MessageChannel = MessageChannel;
+
+  G.receiveMessageOnPort = function (port) {
+    // Messages are delivered on a timer here, so there is no sync queue.
+    return undefined;
+  };
+})();
