@@ -40,6 +40,7 @@ func installGlobals(rt *goja.Runtime) {
 	installStackError(rt)
 	installNet(rt)
 	installDNS(rt)
+	installFetch(rt)
 	installDgram(rt)
 	installSQLite(rt)
 	installHTTP2Bridge(rt)

@@ -435,8 +435,22 @@
     r.body = this.body;
     return r;
   };
+  // node hands out a ReadableStream here; undici and friends read it. Built
+  // once, so two reads of the property give the same object.
   Object.defineProperty(Response.prototype, "body", {
-    get: function () { return this._bodyBytes === null ? null : this._bodyBytes; },
+    get: function () {
+      if (this._bodyBytes === null || this._bodyBytes === undefined) return null;
+      if (!this._bodyStream) {
+        var bytes = this._bodyBytes;
+        this._bodyStream = new ReadableStream({
+          start: function (c) {
+            if (bytes && bytes.byteLength) c.enqueue(new Uint8Array(bytes));
+            c.close();
+          },
+        });
+      }
+      return this._bodyStream;
+    },
   });
   Response.json = function (data, init) {
     init = init || {};
@@ -458,6 +472,99 @@
     return new Response(undefined, { status: s, headers: { location: String(url) }, url: String(url) });
   };
   G.Response = Response;
+  // ---- fetch ---------------------------------------------------------------
+  // The request itself goes through __kuhlFetch (Go, net/http). Everything the
+  // caller sees - Request, Response, Headers, AbortSignal - is the JS side.
+  function abortError() {
+    var e = new Error("The operation was aborted");
+    e.name = "AbortError";
+    e.code = 20;
+    return e;
+  }
+
+  G.fetch = function (input, init) {
+    init = init || {};
+    var req;
+    try {
+      req = new Request(input, init);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    try {
+      // eslint-disable-next-line no-new
+      new URL(req.url);
+    } catch (e) {
+      return Promise.reject(new TypeError("Failed to parse URL from " + req.url));
+    }
+    var signal = req.signal || init.signal;
+    if (signal && signal.aborted) {
+      return Promise.reject(abortError());
+    }
+
+    var headers = {};
+    if (req.headers && typeof req.headers.forEach === "function") {
+      req.headers.forEach(function (value, key) { headers[key] = value; });
+    }
+
+    var options = {
+      url: req.url,
+      method: req.method || "GET",
+      headers: headers,
+      body: req._bodyBytes || null,
+      redirect: req.redirect || "follow",
+      timeout: init.timeout,
+    };
+
+    var bridge = G.__kuhlFetch;
+    if (!bridge) {
+      return Promise.reject(new TypeError("fetch failed: no http bridge"));
+    }
+
+    var work = new Promise(function (resolve, reject) {
+      bridge.request(options, function (err, res) {
+        if (err) {
+          var fail = new TypeError("fetch failed");
+          var cause = new Error(err.message || "network error");
+          cause.code = err.code;
+          fail.cause = cause;
+          reject(fail);
+          return;
+        }
+        var body = res.status === 204 || res.status === 205 || res.status === 304 ? null : res.body;
+        resolve(new Response(body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers: res.headers,
+          url: res.url,
+          redirected: res.redirected,
+        }));
+      });
+    });
+
+    if (signal && typeof signal.addEventListener === "function") {
+      return new Promise(function (resolve, reject) {
+        var done = false;
+        signal.addEventListener("abort", function () {
+          if (done) return;
+          done = true;
+          // The Go request keeps running; the caller stops waiting, which is
+          // what an aborted fetch looks like from the outside.
+          reject(abortError());
+        });
+        work.then(function (value) {
+          if (done) return;
+          done = true;
+          resolve(value);
+        }, function (err) {
+          if (done) return;
+          done = true;
+          reject(err);
+        });
+      });
+    }
+    return work;
+  };
+
   G.Response.prototype[Symbol.toStringTag] = "Response";
 
   // ---- URL.canParse / URL.parse (ES2023) ------------------------------------

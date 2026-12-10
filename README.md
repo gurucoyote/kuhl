@@ -605,10 +605,11 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
 - `node:sqlite` kennt kein createFunction, loadExtension, Session, serialize;
   alles andere an DatabaseSync und StatementSync ist da
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
-- Web-APIs über das hinaus, was Playwright braucht (kein `fetch`, kein
-  `WebSocket`-Client; `URL`, `Headers`, `Event`, `EventTarget`, `structuredClone`
-  und `MessageChannel` gibt es, letzteres ohne echte Threads - siehe
-  `worker_threads`)
+- Web-APIs über das hinaus, was Playwright braucht (kein `WebSocket`-Client;
+  `fetch` gibt es über `net/http` - ohne HTTP/2, Proxy und Cookie-Jar,
+  `Response.body` ist ein Strom; `URL`, `Headers`, `Event`, `EventTarget`,
+  `structuredClone` und `MessageChannel` ebenfalls, letzteres ohne echte
+  Threads - siehe `worker_threads`)
 
 Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
 Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
