@@ -519,6 +519,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "stream_byob.js"},
 		{testdata, "stream_transfer.js"},
 		{testdata, "worker_threads.js"},
+		{testdata, "stream_async_iterator.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {

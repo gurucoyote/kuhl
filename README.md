@@ -149,6 +149,9 @@ setInterval als async iterator, scheduler.wait/yield), readline/promises ist
 readline mit question() als Promise; process.stdin ist dafuer ein lesbarer
 Strom mit data/end/close und haelt den Prozess offen, solange gelesen wird.
 
+Readable ist async-iterierbar: `for await (const chunk of strom)` laeuft, und
+wer die Schleife frueh verlaesst, zerstoert den Strom wie in node.
+
 Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
 aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test
 (TestPlaywrightLaunchesChromium). Gemessen mit 1.49.1 ohne Vorlauf und mit 1.65.2 nach `kpm transpile` (async

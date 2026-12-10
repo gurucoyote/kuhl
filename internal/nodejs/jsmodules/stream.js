@@ -75,9 +75,15 @@ function Readable(options) {
 }
 inherit(Readable, Stream);
 
+// A stream that has ended but still holds buffered chunks must flow when a
+// reader arrives; checking only !ended left those chunks unread forever.
+function shouldFlow(state) {
+  return state && (!state.ended || (state.buffer && state.buffer.length > 0));
+}
+
 Readable.prototype.on = function on(name, fn) {
   EventEmitter.prototype.on.call(this, name, fn);
-  if (name === 'data' && this._readableState && !this._readableState.ended) {
+  if (name === 'data' && shouldFlow(this._readableState)) {
     this.resume();
   }
   return this;
@@ -86,7 +92,7 @@ Readable.prototype.addListener = Readable.prototype.on;
 
 Readable.prototype.once = function once(name, fn) {
   EventEmitter.prototype.once.call(this, name, fn);
-  if (name === 'data' && this._readableState && !this._readableState.ended) {
+  if (name === 'data' && shouldFlow(this._readableState)) {
     this.resume();
   }
   return this;
@@ -296,6 +302,86 @@ Readable.prototype.destroy = function destroy(err) {
   return this;
 };
 
+// ------------------------------------------------- async iteration
+// for await over a Readable: node's shape is an iterator that waits on the
+// stream's events. Leaving the loop early destroys the stream, an error
+// rejects the pending next(), and end resolves it as done.
+function asyncIterator() {
+  var stream = this;
+  var queue = [];
+  var pending = null;
+  var ended = false;
+  var failure = null;
+  var finished = false;
+
+  // A stream that was filled and ended before the loop started has already
+  // emitted its events; take what it buffered, otherwise the first next()
+  // waits for an end that has been and gone.
+  var state = stream._readableState;
+  if (state) {
+    if (state.buffer && state.buffer.length) {
+      queue = state.buffer.splice(0, state.buffer.length);
+      state.length = 0;
+    }
+    if (state.ended) ended = true;
+  }
+
+  function deliver() {
+    if (!pending || finished) return;
+    var p = pending;
+    if (queue.length) {
+      pending = null;
+      p.resolve({ value: queue.shift(), done: false });
+      return;
+    }
+    if (failure) {
+      pending = null;
+      p.reject(failure);
+      return;
+    }
+    if (ended) {
+      pending = null;
+      p.resolve({ value: undefined, done: true });
+    }
+  }
+
+  stream.on('data', function (chunk) {
+    if (finished) return;
+    queue.push(chunk);
+    deliver();
+  });
+  stream.on('end', function () { ended = true; deliver(); });
+  stream.on('error', function (err) { failure = err; deliver(); });
+
+  var iterator = {
+    next: function () {
+      return new Promise(function (resolve, reject) {
+        pending = { resolve: resolve, reject: reject };
+        deliver();
+      });
+    },
+    return: function (value) {
+      finished = true;
+      if (pending) {
+        var p = pending;
+        pending = null;
+        p.resolve({ value: undefined, done: true });
+      }
+      if (typeof stream.destroy === 'function') stream.destroy();
+      return Promise.resolve({ value: value, done: true });
+    },
+    throw: function (err) {
+      finished = true;
+      if (typeof stream.destroy === 'function') stream.destroy(err);
+      return Promise.reject(err);
+    },
+  };
+  iterator[Symbol.asyncIterator] = function () { return this; };
+  return iterator;
+}
+
+Readable.prototype[Symbol.asyncIterator] = asyncIterator;
+
 // ---------------------------------------------------------------- pipe
 
 function pipe(source, dest, options) {
@@ -499,6 +585,8 @@ inherit(Duplex, Stream);
   Duplex.prototype.once = Readable.prototype.once;
   Duplex.prototype.pipe = Readable.prototype.pipe;
   Duplex.prototype.destroy = Readable.prototype.destroy;
+  // for-in does not carry symbol keys, so the iterator is copied by hand.
+  Duplex.prototype[Symbol.asyncIterator] = asyncIterator;
 })();
 
 // ---------------------------------------------------------------- Transform
@@ -741,7 +829,11 @@ Readable.from = function from(iterable) {
           self.push(items[index]);
           if (index + 1 >= items.length) self.push(null);
         });
+        return;
       }
+      // An empty iterable used to leave the stream open: read() did nothing and
+      // no end ever came, so for await waited forever.
+      self.push(null);
     }
   });
 };
