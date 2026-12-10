@@ -512,6 +512,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "punycode_module.js"},
 		{testdata, "path_win32.js"},
 		{testdata, "util_types.js"},
+		{testdata, "timers_promises.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {

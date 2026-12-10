@@ -18,7 +18,8 @@ import (
 var coreModules = map[string]bool{
 	"fs": true, "fs/promises": true,
 	"path": true, "path/posix": true, "path/win32": true,
-	"util/types": true,
+	"util/types":      true,
+	"timers/promises": true, "readline/promises": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
 	"buffer": true,
@@ -58,9 +59,11 @@ var coreModules = map[string]bool{
 // slashedModules maps module names that contain a slash onto the flat file
 // name in jsmodules.
 var slashedModules = map[string]string{
-	"stream/promises": "stream_promises",
-	"assert/strict":   "assert_strict",
-	"util/types":      "util_types",
+	"stream/promises":   "stream_promises",
+	"assert/strict":     "assert_strict",
+	"util/types":        "util_types",
+	"timers/promises":   "timers_promises",
+	"readline/promises": "readline_promises",
 }
 
 // moduleSystem is a CommonJS loader that resolves relative to the requiring

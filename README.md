@@ -135,14 +135,19 @@ Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
 Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 `testdata/core_modules.js`): assert, assert/strict, buffer, console, crypto,
 events, fs, fs/promises, http, https, net, tls, zlib, dns, constants, http2,
-module, async_hooks, readline, child_process, os, path, path/posix, path/win32,
-process, punycode, stream, string_decoder, sys, timers, tty, url, util,
-util/types, querystring, diagnostics_channel, sqlite.
+module, async_hooks, readline, readline/promises, child_process, os, path,
+path/posix, path/win32, process, punycode, stream, string_decoder, sys, timers,
+timers/promises, tty, url, util, util/types, querystring, diagnostics_channel,
+sqlite.
 
 path/win32 ist nicht der Host: es antwortet auf jeder Plattform mit
 Backslashes, Laufwerken und ";" als Listen-Trenner, wie node es tut; path,
 path/win32 und path/posix zeigen aufeinander (path.posix.win32 === path.win32).
 assert/strict ist dasselbe Objekt wie assert.strict, sys dasselbe wie util.
+timers/promises haengt an denselben Zeitgebern (Abbruch ueber AbortSignal,
+setInterval als async iterator, scheduler.wait/yield), readline/promises ist
+readline mit question() als Promise; process.stdin ist dafuer ein lesbarer
+Strom mit data/end/close und haelt den Prozess offen, solange gelesen wird.
 
 Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
 aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test

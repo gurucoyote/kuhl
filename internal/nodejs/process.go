@@ -190,11 +190,13 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 
 	_ = obj.Set("stdout", stream(rt, stdout))
 	_ = obj.Set("stderr", stream(rt, stderr))
-	_ = obj.Set("stdin", func() *goja.Object {
-		s := rt.NewObject()
-		_ = s.Set("isTTY", IsTerminal(stdin))
-		return s
-	}())
+	// process.stdin is a readable: readline reads a pipe through it, and a
+	// script that asks a question needs the same path node gives it.
+	var host *liveHost
+	if st := stateOf(rt); st != nil {
+		host = st.host
+	}
+	installStdin(rt, obj, stdin, host)
 
 	p.obj = obj
 	// A forked child speaks over descriptor 3 (NODE_CHANNEL_FD): process.send and
