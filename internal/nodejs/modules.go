@@ -19,7 +19,7 @@ var coreModules = map[string]bool{
 	"fs": true, "fs/promises": true,
 	"path": true, "path/posix": true, "path/win32": true,
 	"util/types":      true,
-	"timers/promises": true, "readline/promises": true,
+	"timers/promises": true, "readline/promises": true, "dns/promises": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
 	"buffer": true,
@@ -64,6 +64,7 @@ var slashedModules = map[string]string{
 	"util/types":        "util_types",
 	"timers/promises":   "timers_promises",
 	"readline/promises": "readline_promises",
+	"dns/promises":      "dns_promises",
 }
 
 // moduleSystem is a CommonJS loader that resolves relative to the requiring

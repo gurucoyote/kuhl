@@ -44,7 +44,7 @@ function resolve(hostname, rrtype, callback) {
   }
   if (typeof callback !== "function") throw new TypeError("dns.resolve requires a callback");
   if (!bridge) return callback(noBridge("resolve"));
-  bridge.resolve(String(hostname), String(rrtype || "A"), callback);
+  bridge.resolve(String(hostname), String(rrtype || "A"), null, callback);
 }
 
 function resolverFor(type) {
@@ -56,7 +56,7 @@ function resolverFor(type) {
 function reverse(ip, callback) {
   if (typeof callback !== "function") throw new TypeError("dns.reverse requires a callback");
   if (!bridge) return callback(noBridge("reverse"));
-  bridge.reverse(String(ip), callback);
+  bridge.reverse(String(ip), null, callback);
 }
 
 // lookupService answers (err, hostname, service); the service name comes from
@@ -93,23 +93,17 @@ function promisify(fn) {
   };
 }
 
-var promises = {
-  lookup: function (hostname, options) {
-    return new Promise(function (resolvePromise, rejectPromise) {
-      lookup(hostname, options || {}, function (err, address, family) {
-        if (err) return rejectPromise(err);
-        if (options && options.all) resolvePromise(address);
-        else resolvePromise({ address: address, family: family });
-      });
-    });
-  },
-  resolve: promisify(function (hostname, rrtype, cb) {
-    resolve(hostname, rrtype || "A", cb);
-  }),
-  reverse: promisify(reverse),
-  resolve4: promisify(resolverFor("A")),
-  resolve6: promisify(resolverFor("AAAA")),
-};
+// resolveOn is the internal form a Resolver instance uses: its own server
+// list travels with the call, so two resolvers do not fight over one global.
+function resolveOn(hostname, rrtype, servers, callback) {
+  if (!bridge) return callback(noBridge("resolve"));
+  bridge.resolve(String(hostname), String(rrtype || "A"), servers || null, callback);
+}
+
+function reverseOn(ip, servers, callback) {
+  if (!bridge) return callback(noBridge("reverse"));
+  bridge.reverse(String(ip), servers || null, callback);
+}
 
 module.exports = {
   lookup: lookup,
@@ -133,5 +127,17 @@ module.exports = {
     }
     bridge.setServers(servers);
   },
-  promises: promises,
+  __resolveOn: resolveOn,
+  __reverseOn: reverseOn,
 };
+
+// dns.promises is node:dns/promises, the same object: packages compare them.
+// A getter, not a value: dns/promises loads dns itself, and requiring it while
+// dns is still loading would loop in the loader.
+Object.defineProperty(module.exports, "promises", {
+  enumerable: true,
+  configurable: true,
+  get: function () {
+    return require("dns/promises");
+  },
+});

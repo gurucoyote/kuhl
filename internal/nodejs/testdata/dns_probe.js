@@ -30,3 +30,11 @@ dns.setServers(before);
 dns.promises.lookup('localhost', { all: true }).then(function (list) {
   console.log('promise ' + list.map(function (x) { return x.address + '/' + x.family; }).sort().join(','));
 });
+
+const dp = require('dns/promises');
+console.log('order ' + dp.getDefaultResultOrder());
+const resolver = new dp.Resolver();
+console.log('resolver-shared ' + JSON.stringify(resolver.getServers()) + '/' + JSON.stringify(dp.getServers()));
+resolver.setServers(['127.0.0.1:5353']);
+console.log('resolver-own ' + JSON.stringify(resolver.getServers()));
+console.log('resolver-global ' + JSON.stringify(dp.getServers()));

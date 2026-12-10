@@ -7,8 +7,8 @@ package nodejs
 // Bridge: globalThis.__kuhlDns
 //
 //	lookup(host, family, all, cb)      cb(err, [{address, family}])
-//	resolve(host, type, cb)            cb(err, records)
-//	reverse(ip, cb)                    cb(err, [names])
+//	resolve(host, type, servers, cb)   cb(err, records)
+//	reverse(ip, servers, cb)           cb(err, [names])
 //	servers()                          ["10.0.2.3"]
 //
 // Node's error shape (code, syscall, hostname) is kept: libraries branch on
@@ -43,6 +43,12 @@ func dnsResolver() *net.Resolver {
 	dnsServers.Lock()
 	list := append([]string(nil), dnsServers.list...)
 	dnsServers.Unlock()
+	return dnsResolverFor(list)
+}
+
+// dnsResolverFor is the same resolver over a given server list. A Resolver
+// instance carries its own list, so it must not read the global one.
+func dnsResolverFor(list []string) *net.Resolver {
 	if len(list) == 0 {
 		return net.DefaultResolver
 	}
@@ -50,9 +56,12 @@ func dnsResolver() *net.Resolver {
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			var d net.Dialer
-			// setServers stores host:port already; joining again made
-			// "[[fec0::1]:53]:53" and every lookup on that server failed.
-			return d.DialContext(ctx, "udp", list[0])
+			// A server without a port gets 53 here, once, at the dial.
+			target := list[0]
+			if _, _, err := net.SplitHostPort(target); err != nil {
+				target = net.JoinHostPort(strings.Trim(target, "[]"), "53")
+			}
+			return d.DialContext(ctx, "udp", target)
 		},
 	}
 }
@@ -72,17 +81,19 @@ func installDNS(rt *goja.Runtime) {
 		"resolve": func(call goja.FunctionCall) goja.Value {
 			host := arg(call, 0).String()
 			rrtype := strings.ToUpper(arg(call, 1).String())
-			cb, _ := goja.AssertFunction(call.Argument(2))
+			servers := dnsServerList(rt, call.Argument(2))
+			cb, _ := goja.AssertFunction(call.Argument(3))
 			runDNS(rt, cb, func() (goja.Value, error) {
-				return dnsResolveValue(rt, host, rrtype)
+				return dnsResolveValue(rt, host, rrtype, servers)
 			})
 			return goja.Undefined()
 		},
 		"reverse": func(call goja.FunctionCall) goja.Value {
 			ip := arg(call, 0).String()
-			cb, _ := goja.AssertFunction(call.Argument(1))
+			servers := dnsServerList(rt, call.Argument(1))
+			cb, _ := goja.AssertFunction(call.Argument(2))
 			runDNS(rt, cb, func() (goja.Value, error) {
-				names, err := dnsResolver().LookupAddr(dnsContext(), ip)
+				names, err := dnsResolverFor(servers).LookupAddr(dnsContext(), ip)
 				if err != nil {
 					return nil, err
 				}
@@ -118,12 +129,13 @@ func installDNS(rt *goja.Runtime) {
 			}
 			list := make([]string, 0, len(raw))
 			for _, v := range raw {
-				ip := fmt.Sprint(v)
+				// The list keeps what the script wrote - node's getServers
+				// answers the same way - and the port is added when dialling.
+				ip := strings.TrimSpace(fmt.Sprint(v))
 				if _, _, err := net.SplitHostPort(ip); err != nil {
-					ip = net.JoinHostPort(ip, "53")
-				}
-				if _, _, err := net.SplitHostPort(ip); err != nil {
-					panic(rt.NewTypeError("dns.setServers: not an address: " + fmt.Sprint(v)))
+					if net.ParseIP(strings.Trim(ip, "[]")) == nil {
+						panic(rt.NewTypeError("dns.setServers: not an address: " + fmt.Sprint(v)))
+					}
 				}
 				list = append(list, ip)
 			}
@@ -225,8 +237,26 @@ func dnsLookupValue(rt *goja.Runtime, host string, family int, all bool) (goja.V
 	return rt.ToValue([]any{out[0]["address"], out[0]["family"]}), nil
 }
 
-func dnsResolveValue(rt *goja.Runtime, host, rrtype string) (goja.Value, error) {
-	res := dnsResolver()
+// dnsServerList reads the optional per-call server list: a Resolver instance
+// passes its own, the module functions pass null for the global list.
+func dnsServerList(rt *goja.Runtime, v goja.Value) []string {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	obj := v.ToObject(rt)
+	if obj == nil {
+		return nil
+	}
+	length := int(obj.Get("length").ToInteger())
+	out := make([]string, 0, length)
+	for i := 0; i < length; i++ {
+		out = append(out, obj.Get(fmt.Sprint(i)).String())
+	}
+	return out
+}
+
+func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (goja.Value, error) {
+	res := dnsResolverFor(servers)
 	ctx := dnsContext()
 	switch rrtype {
 	case "A", "AAAA":

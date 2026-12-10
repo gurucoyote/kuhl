@@ -5,7 +5,7 @@ var names = [
   "http", "https", "net", "os", "path", "path/posix", "path/win32", "process", "punycode", "querystring",
   "diagnostics_channel",
   "readline", "readline/promises", "stream", "string_decoder", "timers", "timers/promises", "tls", "tty", "url", "util",
-  "util/types", "zlib", "child_process", "dgram", "dns", "module", "perf_hooks",
+  "util/types", "zlib", "child_process", "dgram", "dns", "dns/promises", "module", "perf_hooks",
   "async_hooks", "constants", "http2", "sqlite",
   "worker_threads", "vm", "v8", "os/constants"
 ];
