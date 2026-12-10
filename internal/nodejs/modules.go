@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/require"
@@ -359,6 +360,27 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 	return m.runModule(absPath, absPath, filepath.Dir(absPath), src)
 }
 
+// embeddedPrograms caches the compiled embedded modules (key "node:internal/...")
+// for the whole process: their source never changes, and a *goja.Program can
+// run in any number of runtimes. Compiling chai alone costs about 50ms per
+// session.
+var embeddedPrograms sync.Map
+
+// compileModule wraps a module body in its function and compiles it.
+func compileModule(key, filename string, src []byte) (*goja.Program, error) {
+	embedded := strings.HasPrefix(key, "node:internal/")
+	if p, ok := embeddedPrograms.Load(key); ok && embedded {
+		return p.(*goja.Program), nil
+	}
+	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
+		string(src) + "\n})"
+	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
+	if err == nil && embedded {
+		embeddedPrograms.Store(key, prog)
+	}
+	return prog, err
+}
+
 // runModule executes one module body. Both a file and an embedded module go
 // through here, so the __filename/__dirname and the require they see are the
 // same no matter where the source came from.
@@ -384,9 +406,7 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Va
 		return v, nil
 	}
 
-	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
-		string(src) + "\n})"
-	prog, perr := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
+	prog, perr := compileModule(key, filename, src)
 	if perr != nil {
 		delete(m.cache, key)
 		return nil, perr
