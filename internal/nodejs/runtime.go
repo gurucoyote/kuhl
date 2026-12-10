@@ -23,7 +23,7 @@ const DefaultNodeVersion = "22.11.0"
 
 // ToolVersion is this runtime's own version, in semantic versioning. It is a
 // variable so a release build can stamp it: -X .../internal/nodejs.ToolVersion.
-var ToolVersion = "0.2.0"
+var ToolVersion = "0.3.0"
 
 var startTime = time.Now()
 

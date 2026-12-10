@@ -5,6 +5,8 @@ package nodejs_test
 // called Run() would miss exactly the part that matters.
 
 import (
+	kuhlnode "github.com/gurucoyote/kuhl/internal/nodejs"
+
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -115,7 +117,9 @@ func TestVersion(t *testing.T) {
 // own version separately. Two questions, two answers - a script that reads
 // process.version must not suddenly get a semantic version of this program.
 func TestToolVersion(t *testing.T) {
-	const want = "0.2.0"
+	// The number lives in ToolVersion; a release stamps the same variable, so
+	// the test follows a bump instead of being edited with it.
+	want := kuhlnode.ToolVersion
 	r := run(t, testdata, "-V")
 	if strings.TrimSpace(r.stdout) != "kuhl v"+want || r.code != 0 {
 		t.Fatalf("-V got %q code %d", r.stdout, r.code)
