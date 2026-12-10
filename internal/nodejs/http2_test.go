@@ -59,7 +59,14 @@ func http2Client(t *testing.T, bin, port string, env ...string) string {
 	t.Helper()
 	cmd := exec.Command(bin, "h2_client.js")
 	cmd.Dir = testdata
-	cmd.Env = append(append(os.Environ(), env...), "PORT="+port)
+	base := []string{}
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "H2_KEY=") || strings.HasPrefix(kv, "H2_CERT=") {
+			continue
+		}
+		base = append(base, kv)
+	}
+	cmd.Env = append(append(base, env...), "PORT="+port)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("h2 client %s: %v\n%s", bin, err, out)

@@ -180,6 +180,15 @@ func newH2Session(rt *goja.Runtime, authority string, opts *goja.Object) *h2Sess
 	}
 	s.scheme, s.sessHost = u.Scheme, u.Host
 	s.tr = &http2.Transport{AllowHTTP: u.Scheme == "http"}
+	if u.Scheme == "http" {
+		// AllowHTTP alone still dials TLS (the transport has no cleartext dial
+		// of its own); a DialTLSContext that returns a plain connection is the
+		// documented way to speak h2 with prior knowledge.
+		s.tr.DialTLSContext = func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}
+	}
 	if u.Scheme == "https" {
 		s.tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: insecure}
 	}

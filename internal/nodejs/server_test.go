@@ -45,9 +45,16 @@ func startServerIn(t *testing.T, bin, dir, script string, env ...string) string 
 	t.Helper()
 	cmd := exec.Command(bin, script)
 	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
+	// The H2_* names belong to the test that sets them; an inherited value
+	// would silently turn the cleartext test into a TLS test.
+	base := []string{}
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "H2_KEY=") || strings.HasPrefix(kv, "H2_CERT=") {
+			continue
+		}
+		base = append(base, kv)
 	}
+	cmd.Env = append(base, env...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
