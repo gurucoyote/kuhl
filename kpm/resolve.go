@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
 
 // pkgJSON is the part of package.json kpm reads.
@@ -83,52 +84,110 @@ func resolveGraph(c *Client, roots map[string]string) (*Lock, error) {
 	}
 	cache := map[string]*Packument{}
 
+	// One level of the breadth-first walk at a time: its packuments are fetched
+	// in parallel, then the level is processed in queue order exactly as a
+	// sequential walk would, so the lock and the first error stay the same.
 	for len(queue) > 0 {
-		r := queue[0]
-		queue = queue[1:]
-		specsOf[r.name] = append(specsOf[r.name], r)
-
-		if v, done := chosen[r.name]; done {
-			if MatchSpec(v, r.spec) {
-				continue
+		level := queue
+		queue = nil
+		var names []string
+		for _, r := range level {
+			if _, done := chosen[r.name]; !done && cache[r.name] == nil && !slices.Contains(names, r.name) {
+				names = append(names, r.name)
 			}
-			var asked []string
-			for _, s := range specsOf[r.name] {
-				asked = append(asked, s.spec+" ("+s.from+")")
-			}
-			return nil, fmt.Errorf("no single version of %q fits %v: %s is already pinned",
-				r.name, asked, v)
 		}
+		fetched := fetchPackuments(c, names)
+		for _, r := range level {
+			specsOf[r.name] = append(specsOf[r.name], r)
 
-		p, ok := cache[r.name]
-		if !ok {
-			var err error
-			p, err = c.Packument(r.name)
+			if v, done := chosen[r.name]; done {
+				if MatchSpec(v, r.spec) {
+					continue
+				}
+				var asked []string
+				for _, s := range specsOf[r.name] {
+					asked = append(asked, s.spec+" ("+s.from+")")
+				}
+				return nil, fmt.Errorf("no single version of %q fits %v: %s is already pinned",
+					r.name, asked, v)
+			}
+
+			p, ok := cache[r.name]
+			if !ok {
+				var err error
+				if f, ok := fetched[r.name]; ok {
+					p, err = f.p, f.err
+				} else {
+					p, err = c.Packument(r.name) // skipped after another fetch failed
+				}
+				if err != nil {
+					return nil, fmt.Errorf("%s (wanted by %s): %w", r.name, r.from, err)
+				}
+				cache[r.name] = p
+			}
+			m, err := p.PickVersion(r.spec)
 			if err != nil {
 				return nil, fmt.Errorf("%s (wanted by %s): %w", r.name, r.from, err)
 			}
-			cache[r.name] = p
-		}
-		m, err := p.PickVersion(r.spec)
-		if err != nil {
-			return nil, fmt.Errorf("%s (wanted by %s): %w", r.name, r.from, err)
-		}
-		if m.Dist.Integrity == "" {
-			if m.Dist.Shasum == "" {
-				return nil, fmt.Errorf("%s@%s has no integrity in the registry", r.name, m.Version)
+			if m.Dist.Integrity == "" {
+				if m.Dist.Shasum == "" {
+					return nil, fmt.Errorf("%s@%s has no integrity in the registry", r.name, m.Version)
+				}
+				return nil, fmt.Errorf("%s@%s has only a sha1 checksum; kpm refuses sha1", r.name, m.Version)
 			}
-			return nil, fmt.Errorf("%s@%s has only a sha1 checksum; kpm refuses sha1", r.name, m.Version)
-		}
-		chosen[r.name] = m.Version
-		lock.Packages[r.name] = LockedPackage{
-			Version:      m.Version,
-			Resolved:     m.Dist.Tarball,
-			Integrity:    m.Dist.Integrity,
-			Dependencies: m.Deps,
-		}
-		for _, dep := range sortedKeys(m.Deps) {
-			queue = append(queue, request{name: dep, spec: m.Deps[dep], from: r.name + "@" + m.Version})
+			chosen[r.name] = m.Version
+			lock.Packages[r.name] = LockedPackage{
+				Version:      m.Version,
+				Resolved:     m.Dist.Tarball,
+				Integrity:    m.Dist.Integrity,
+				Dependencies: m.Deps,
+			}
+			for _, dep := range sortedKeys(m.Deps) {
+				queue = append(queue, request{name: dep, spec: m.Deps[dep], from: r.name + "@" + m.Version})
+			}
 		}
 	}
 	return lock, nil
+}
+
+// fetchWorkers bounds the requests kpm has in flight at once.
+const fetchWorkers = 16
+
+type fetchResult struct {
+	p   *Packument
+	err error
+}
+
+// fetchPackuments fetches names in parallel. After the first failure no new
+// fetch starts; names left out are missing from the result.
+func fetchPackuments(c *Client, names []string) map[string]fetchResult {
+	var (
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		failed bool
+	)
+	out := make(map[string]fetchResult, len(names))
+	sem := make(chan struct{}, fetchWorkers)
+	for _, name := range names {
+		sem <- struct{}{}
+		mu.Lock()
+		stop := failed
+		mu.Unlock()
+		if stop {
+			<-sem
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			p, err := c.Packument(name)
+			mu.Lock()
+			out[name] = fetchResult{p, err}
+			failed = failed || err != nil
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return out
 }

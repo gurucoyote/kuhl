@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // runInstall materialises node_modules. frozen (kpm ci) refuses to resolve
@@ -38,56 +39,110 @@ func installLock(o *Options, lock *Lock, stdout, stderr *os.File) int {
 	client := NewClient(o.Registry)
 	store := NewStore(o.Store)
 	downloaded, cached := 0, 0
+	nmRoot := filepath.Join(o.Dir, "node_modules")
+	sums := map[string]string{} // name -> hex sha512
+	var missing []string        // names whose version is not unpacked yet
+	queued := map[string]bool{} // hex sums already in missing: one fetch per version
 	for _, name := range lock.Names() {
-		pkg := lock.Packages[name]
-		hexSum, _, err := IntegrityHex(pkg.Integrity)
+		hexSum, _, err := IntegrityHex(lock.Packages[name].Integrity)
 		if err != nil {
 			return fail(stderr, fmt.Errorf("%s: %w", name, err))
 		}
-		if store.Has(hexSum) {
-			// Already unpacked in the store: nothing to fetch, nothing to
-			// unpack. Leaving this out made a second install report
-			// "0 from the store" for every package.
-			cached++
-		} else {
-			data, err := store.LoadTarball(hexSum)
-			if err != nil {
-				data, err = client.FetchTarball(pkg.Resolved, o.AllowHost)
-				if err != nil {
-					return fail(stderr, fmt.Errorf("%s: %w", name, err))
-				}
-				if err := CheckIntegrity(data, pkg.Integrity); err != nil {
-					return fail(stderr, fmt.Errorf("%s: %w", name, err))
-				}
-				if err := store.SaveTarball(hexSum, data); err != nil {
-					return fail(stderr, err)
-				}
-				downloaded++
-			} else {
-				if err := CheckIntegrity(data, pkg.Integrity); err != nil {
-					return fail(stderr, fmt.Errorf("%s (store copy): %w", name, err))
-				}
-				cached++
-			}
-			if err := store.Put(hexSum, data); err != nil {
-				return fail(stderr, fmt.Errorf("%s: %w", name, err))
-			}
-		}
 		// The name was checked in ReadLock; this second check is the one that
 		// holds if a caller ever builds a Lock in memory and skips ReadLock.
-		nmRoot := filepath.Join(o.Dir, "node_modules")
 		dest := filepath.Join(nmRoot, filepath.FromSlash(name))
 		if rel, err := filepath.Rel(nmRoot, dest); err != nil || rel == "." || rel == ".." ||
 			strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			return fail(stderr, fmt.Errorf("%s: invalid package path", name))
 		}
-		if err := store.Materialize(hexSum, dest); err != nil {
+		sums[name] = hexSum
+		if store.Has(hexSum) || queued[hexSum] {
+			// Already unpacked in the store (or about to be, by another name):
+			// nothing to fetch, nothing to unpack. Leaving this out made a
+			// second install report "0 from the store" for every package.
+			cached++
+			continue
+		}
+		queued[hexSum] = true
+		missing = append(missing, name)
+	}
+
+	// Download, verify and unpack in parallel; the first error wins and no new
+	// download starts after it. Each version is handled by one worker only.
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		firstErr error
+	)
+	sem := make(chan struct{}, fetchWorkers)
+	for _, name := range missing {
+		sem <- struct{}{}
+		mu.Lock()
+		stop := firstErr != nil
+		mu.Unlock()
+		if stop {
+			<-sem
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			fromNet, err := fetchIntoStore(client, store, o.AllowHost, name, lock.Packages[name], sums[name])
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				if firstErr == nil {
+					firstErr = err
+				}
+			case fromNet:
+				downloaded++
+			default:
+				cached++
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return fail(stderr, firstErr)
+	}
+
+	for _, name := range lock.Names() {
+		dest := filepath.Join(nmRoot, filepath.FromSlash(name))
+		if err := store.Materialize(sums[name], dest); err != nil {
 			return fail(stderr, fmt.Errorf("%s: %w", name, err))
 		}
 	}
 	fmt.Fprintf(stdout, "kpm: %d packages (%d downloaded, %d from the store)\n",
 		len(lock.Packages), downloaded, cached)
 	return 0
+}
+
+// fetchIntoStore unpacks one version into the store, from the saved tarball if
+// there is one, else from the registry. The integrity is checked before
+// anything is unpacked. fromNet says whether it was downloaded.
+func fetchIntoStore(client *Client, store *Store, allowHost, name string, pkg LockedPackage, hexSum string) (fromNet bool, err error) {
+	data, err := store.LoadTarball(hexSum)
+	if err != nil {
+		data, err = client.FetchTarball(pkg.Resolved, allowHost)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", name, err)
+		}
+		if err := CheckIntegrity(data, pkg.Integrity); err != nil {
+			return false, fmt.Errorf("%s: %w", name, err)
+		}
+		if err := store.SaveTarball(hexSum, data); err != nil {
+			return false, err
+		}
+		fromNet = true
+	} else if err := CheckIntegrity(data, pkg.Integrity); err != nil {
+		return false, fmt.Errorf("%s (store copy): %w", name, err)
+	}
+	if err := store.Put(hexSum, data); err != nil {
+		return false, fmt.Errorf("%s: %w", name, err)
+	}
+	return fromNet, nil
 }
 
 // runAdd resolves the given specs into the lock file, then installs.

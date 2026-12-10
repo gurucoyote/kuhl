@@ -6,14 +6,17 @@ import (
 	"compress/gzip"
 	"crypto/sha512"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // makeTarball builds an npm-shaped archive ("package/" prefix) in memory.
@@ -659,3 +662,105 @@ func TestResolveGraphRefusesConflict(t *testing.T) {
 
 // srvURL is the scheme and host of a request, so a fixture can name itself.
 func srvURL(r *http.Request) string { return "http://" + r.Host }
+
+// slowRegistry serves p0, which depends on p1..p<n-1>, plus their tarballs.
+// Every request waits delay(path) and the server records the most requests it
+// had in flight at once. Names in missing answer 404.
+func slowRegistry(t *testing.T, n int, delay func(path string) time.Duration, missing ...string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	tars := map[string][]byte{}
+	for i := range n {
+		name := fmt.Sprintf("p%d", i)
+		tars[name] = makeTarball(t, map[string]string{"package.json": `{"name":"` + name + `","version":"1.0.0"}`})
+	}
+	var inflight, peak atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := inflight.Add(1)
+		defer inflight.Add(-1)
+		for p := peak.Load(); now > p && !peak.CompareAndSwap(p, now); p = peak.Load() {
+		}
+		time.Sleep(delay(r.URL.Path))
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if tgz, ok := strings.CutSuffix(strings.TrimPrefix(name, "t/"), ".tgz"); ok {
+			w.Write(tars[tgz])
+			return
+		}
+		if _, ok := tars[name]; !ok || slices.Contains(missing, name) {
+			http.NotFound(w, r)
+			return
+		}
+		deps := ""
+		if name == "p0" {
+			var d []string
+			for i := 1; i < n; i++ {
+				d = append(d, fmt.Sprintf(`"p%d":"^1.0.0"`, i))
+			}
+			deps = `"dependencies":{` + strings.Join(d, ",") + `},`
+		}
+		fmt.Fprintf(w, `{"name":%q,"dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":%q,"version":"1.0.0",%s`+
+			`"dist":{"tarball":"%s/t/%s.tgz","integrity":%q}}}}`, name, name, deps, srvURL(r), name, integrityOf(tars[name]))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &peak
+}
+
+// TestInstallFetchesInParallel: 21 packages behind 50ms of latency take 2.1s
+// one request at a time. Packuments of one level and the tarballs are fetched
+// in parallel, and the lock must not depend on which answer came first.
+func TestInstallFetchesInParallel(t *testing.T) {
+	const n, lat = 21, 50 * time.Millisecond
+	var locks []string
+	for _, reverse := range []bool{false, true} {
+		// The second run answers in the opposite order: p20 first, p1 last.
+		srv, peak := slowRegistry(t, n, func(path string) time.Duration {
+			var i int
+			fmt.Sscanf(strings.TrimPrefix(strings.TrimPrefix(path, "/t"), "/"), "p%d", &i)
+			if reverse {
+				i = n - i
+			}
+			return lat + time.Duration(i)*time.Millisecond
+		})
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"dependencies":{"p0":"^1.0.0"}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, errw := streams(t)
+		start := time.Now()
+		if code := Main([]string{"install", "--dir", dir, "--registry", srv.URL, "--store", filepath.Join(dir, "store")}, out, errw); code != 0 {
+			t.Fatalf("install exit %d: %s", code, contents(t, errw))
+		}
+		took := time.Since(start)
+		if peak.Load() < 2 {
+			t.Fatalf("at most %d request in flight: downloads are sequential", peak.Load())
+		}
+		if seq := 2 * n * lat; took > seq/2 {
+			t.Fatalf("install took %v, sequential would be %v", took, seq)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "node_modules", fmt.Sprintf("p%d", n-1), "package.json")); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, LockName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		locks = append(locks, strings.ReplaceAll(string(b), srv.URL, "REG"))
+	}
+	if locks[0] != locks[1] {
+		t.Fatalf("lock depends on download order:\n%s\n---\n%s", locks[0], locks[1])
+	}
+}
+
+// TestResolveParallelErrorIsDeterministic: with two missing packages, the one
+// a sequential walk meets first is reported, even when the other fails first.
+func TestResolveParallelErrorIsDeterministic(t *testing.T) {
+	srv, _ := slowRegistry(t, 10, func(path string) time.Duration {
+		if path == "/p3" {
+			return 100 * time.Millisecond
+		}
+		return 0
+	}, "p3", "p7")
+	_, err := resolveGraph(NewClient(srv.URL), map[string]string{"p0": "^1.0.0"})
+	if err == nil || !strings.HasPrefix(err.Error(), "p3 (wanted by p0@1.0.0): package \"p3\" does not exist") {
+		t.Fatalf("error %v, want the p3 failure", err)
+	}
+}
