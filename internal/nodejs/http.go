@@ -126,6 +126,32 @@ type clientRequest struct {
 	aborted bool
 	listen  map[string][]goja.Callable
 	obj     *goja.Object
+	// up is set once the body streams instead of being buffered.
+	up        *uploadStream
+	drainOnce []goja.Callable
+}
+
+// Request bodies stream once they pass requestStreamThreshold or when the
+// script set Content-Length: a 512 MiB upload would otherwise sit in memory
+// twice. Below that the body is buffered and sent with its length, as before.
+// Variables, so a test can lower them.
+var (
+	requestStreamThreshold = 1 << 20
+	requestHighWater       = 16 << 10
+)
+
+// uploadStream feeds a streaming request body. The loop appends chunks to
+// pending; a writer goroutine copies them into the pipe the transport reads.
+type uploadStream struct {
+	pw      *io.PipeWriter
+	mu      sync.Mutex
+	pending [][]byte
+	closing bool
+	signal  chan struct{}
+	// queued and needDrain are loop only: bytes not yet taken by the transport,
+	// and whether write() answered false since the queue was last empty.
+	queued    int
+	needDrain bool
 }
 
 func newClientRequest(rt *goja.Runtime, scheme string, call goja.FunctionCall) *clientRequest {
@@ -264,15 +290,11 @@ func (cr *clientRequest) object(rt *goja.Runtime) goja.Value {
 	_ = obj.Set("method", cr.opts.method)
 	_ = obj.Set("path", cr.opts.path)
 	_ = obj.Set("write", func(call goja.FunctionCall) goja.Value {
-		b := argBytes(rt, arg(call, 0))
-		cr.body.Write(b)
-		cr.bytes += int64(len(b))
-		return rt.ToValue(true)
+		return rt.ToValue(cr.write(argBytes(rt, arg(call, 0))))
 	})
 	_ = obj.Set("end", func(call goja.FunctionCall) goja.Value {
 		if b := argBytes(rt, arg(call, 0)); len(b) > 0 {
-			cr.body.Write(b)
-			cr.bytes += int64(len(b))
+			cr.write(b)
 		}
 		cr.end(nil)
 		return goja.Undefined()
@@ -290,16 +312,28 @@ func (cr *clientRequest) object(rt *goja.Runtime) goja.Value {
 	})
 	_ = obj.Set("abort", func(call goja.FunctionCall) goja.Value {
 		cr.aborted = true
+		if cr.up != nil {
+			cr.up.pw.CloseWithError(errors.New("socket hang up"))
+		}
 		return goja.Undefined()
 	})
-	_ = obj.Set("on", func(call goja.FunctionCall) goja.Value {
+	on := func(call goja.FunctionCall) goja.Value {
 		name := arg(call, 0).String()
 		if fn, ok := goja.AssertFunction(arg(call, 1)); ok {
 			cr.listen[name] = append(cr.listen[name], fn)
 		}
 		return obj
+	}
+	_ = obj.Set("on", on)
+	_ = obj.Set("once", func(call goja.FunctionCall) goja.Value {
+		// Every event but drain fires once anyway; once('drain') must not
+		// stay, or each drain runs all earlier pump callbacks again.
+		if fn, ok := goja.AssertFunction(arg(call, 1)); ok && arg(call, 0).String() == "drain" {
+			cr.drainOnce = append(cr.drainOnce, fn)
+			return obj
+		}
+		return on(call)
 	})
-	_ = obj.Set("once", obj.Get("on"))
 	_ = obj.Set("setTimeout", func(call goja.FunctionCall) goja.Value {
 		cr.opts.timeout = time.Duration(arg(call, 0).ToInteger()) * time.Millisecond
 		return obj
@@ -343,10 +377,117 @@ func (cr *clientRequest) end(_ goja.Value) {
 		return
 	}
 	cr.ended = true
+	if cr.up != nil {
+		// The exchange runs already; the writer closes the pipe once the
+		// queue is empty.
+		cr.up.mu.Lock()
+		cr.up.closing = true
+		cr.up.mu.Unlock()
+		cr.up.wake()
+		return
+	}
 	if cr.aborted {
 		cr.emitError(fmt.Errorf("socket hang up"))
 		return
 	}
+	var body io.Reader
+	if cr.body.Len() > 0 {
+		body = bytes.NewReader(cr.body.Bytes())
+	}
+	cr.exchange(body, cr.bytes)
+}
+
+// write buffers a body chunk, or queues it for the upload once the body
+// streams. It answers false when the queue is above the high-water mark;
+// 'drain' follows when the transport has taken everything.
+func (cr *clientRequest) write(b []byte) bool {
+	if cr.ended || len(b) == 0 {
+		return true
+	}
+	cr.bytes += int64(len(b))
+	if cr.up == nil {
+		cr.body.Write(b)
+		if cr.body.Len() <= requestStreamThreshold && !cr.opts.headersSet["content-length"] {
+			return true
+		}
+		if cr.aborted || hostOf(cr.rt) == nil {
+			return true
+		}
+		cr.startUpload()
+		b = append([]byte(nil), cr.body.Bytes()...)
+		cr.body = bytes.Buffer{}
+	} else {
+		b = append([]byte(nil), b...)
+	}
+	u := cr.up
+	u.queued += len(b)
+	u.mu.Lock()
+	u.pending = append(u.pending, b)
+	u.mu.Unlock()
+	u.wake()
+	if u.queued >= requestHighWater {
+		u.needDrain = true
+		return false
+	}
+	return true
+}
+
+// startUpload starts the exchange with a pipe as the body. Its length is the
+// script's Content-Length, or unknown, which Go sends chunked.
+func (cr *clientRequest) startUpload() {
+	pr, pw := io.Pipe()
+	u := &uploadStream{pw: pw, signal: make(chan struct{}, 1)}
+	cr.up = u
+	length := int64(-1)
+	if n, err := strconv.ParseInt(cr.opts.headers.Get("Content-Length"), 10, 64); err == nil {
+		length = n
+	}
+	host := hostOf(cr.rt)
+	go func() {
+		var failed error
+		for {
+			u.mu.Lock()
+			if len(u.pending) == 0 {
+				closing := u.closing
+				u.mu.Unlock()
+				if closing {
+					_ = pw.Close()
+					return
+				}
+				<-u.signal
+				continue
+			}
+			chunk := u.pending[0]
+			u.pending = u.pending[1:]
+			u.mu.Unlock()
+			if failed == nil {
+				// A failed write means the exchange is over; its error reaches
+				// the script through the response side. The rest is dropped.
+				_, failed = pw.Write(chunk)
+			}
+			n := len(chunk)
+			host.Go(func(*goja.Runtime) {
+				u.queued -= n
+				if u.queued == 0 && u.needDrain {
+					u.needDrain = false
+					cr.emit("drain")
+				}
+			})
+		}
+	}()
+	cr.exchange(pr, length)
+}
+
+func (u *uploadStream) wake() {
+	select {
+	case u.signal <- struct{}{}:
+	default:
+	}
+}
+
+// exchange runs the request with the given body off the loop and delivers the
+// answer on it.
+func (cr *clientRequest) exchange(body io.Reader, length int64) {
 	host := hostOf(cr.rt)
 	// The transport lives in the runtime, so it must be looked up on the loop.
 	transport := transportFor(cr.rt, cr.opts.insecure)
@@ -355,7 +496,7 @@ func (cr *clientRequest) end(_ goja.Value) {
 		keep = host.loop.SetInterval(func(*goja.Runtime) {}, 100*time.Millisecond)
 	}
 	go func() {
-		data, err := cr.do(transport)
+		data, err := cr.do(transport, body, length)
 		if host == nil {
 			if data != nil && data.body != nil {
 				_ = data.body.Close()
@@ -436,7 +577,7 @@ type responseData struct {
 	timeout    time.Duration
 }
 
-func (cr *clientRequest) do(transport *http.Transport) (*responseData, error) {
+func (cr *clientRequest) do(transport *http.Transport, body io.Reader, length int64) (*responseData, error) {
 	port := cr.opts.port
 	if port == "" {
 		switch cr.opts.scheme {
@@ -462,10 +603,6 @@ func (cr *clientRequest) do(transport *http.Transport) (*responseData, error) {
 		target.User = url.UserPassword(splitAuth(cr.opts.auth))
 	}
 	method := cr.opts.method
-	var body io.Reader
-	if cr.body.Len() > 0 {
-		body = bytes.NewReader(cr.body.Bytes())
-	}
 	ctx := context.Background()
 	var cancel context.CancelFunc
 	var headerTimer *time.Timer
@@ -494,8 +631,8 @@ func (cr *clientRequest) do(transport *http.Transport) (*responseData, error) {
 			req.Header.Add(k, v)
 		}
 	}
-	if cr.bytes > 0 && req.Header.Get("Content-Length") == "" {
-		req.ContentLength = cr.bytes
+	if body != nil {
+		req.ContentLength = length
 	}
 	if cr.opts.insecure {
 		// A private transport per request: its TLS setting must not leak into
@@ -903,12 +1040,20 @@ func (r *clientResponse) chunkOf(b []byte) goja.Value {
 // sends the chunks as they arrive and finish() says when the body is over.
 
 func (cr *clientRequest) emit(name string, args ...goja.Value) {
-	for _, fn := range cr.listen[name] {
+	listeners := cr.listen[name]
+	if name == "drain" {
+		listeners = append(listeners[:len(listeners):len(listeners)], cr.drainOnce...)
+		cr.drainOnce = nil
+	}
+	for _, fn := range listeners {
 		if _, err := fn(goja.Undefined(), args...); err != nil {
 			panic(err)
 		}
 	}
-	cr.listen[name] = nil
+	// drain comes again with every full queue; the others happen once.
+	if name != "drain" {
+		cr.listen[name] = nil
+	}
 }
 
 // bodyLimitError is ours, not the network's: the body was too large. Sending it

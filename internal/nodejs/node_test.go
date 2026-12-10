@@ -1245,3 +1245,27 @@ func TestChildStdoutPause(t *testing.T) {
 		}
 	}
 }
+
+// TestHTTPClientUpload: see testdata/http_upload.js. Real node, when
+// installed, must print the same.
+func TestHTTPClientUpload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		fmt.Fprintf(w, "got %d te %q cl %d", n, r.TransferEncoding, r.ContentLength)
+	}))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	want := "chunked: got 8388608 te [\"chunked\"] cl -1 waited for drain true once true\n" +
+		"length: got 8388608 te [] cl 8388608 waited for drain true once true\n"
+	if r := runEnv(t, testdata, []string{"PORT=" + port}, "http_upload.js"); r.stdout != want {
+		t.Fatalf("kuhl: %q (stderr %q)", r.stdout, r.stderr)
+	}
+	if node, err := exec.LookPath("node"); err == nil {
+		cmd := exec.Command(node, "http_upload.js")
+		cmd.Dir = testdata
+		cmd.Env = append(os.Environ(), "PORT="+port)
+		if out, _ := cmd.Output(); string(out) != want {
+			t.Fatalf("node: %q", out)
+		}
+	}
+}
