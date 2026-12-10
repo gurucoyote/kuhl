@@ -234,6 +234,9 @@ type netConn struct {
 	start   bool
 	pending []byte
 	wake    chan struct{}
+	// bytesRead and bytesWritten are running totals, touched on the loop only.
+	bytesRead    int64
+	bytesWritten int64
 }
 
 // newNetConn wraps a socket that Go accepted (or hijacked) in the object a
@@ -313,7 +316,8 @@ func newNetConn(rt *goja.Runtime, host *liveHost, c net.Conn) *netConn {
 				n.emit("error", rt.NewGoError(err))
 				return rt.ToValue(false)
 			}
-			_ = obj.Set("bytesWritten", int64(len(b)))
+			n.bytesWritten += int64(len(b))
+			_ = obj.Set("bytesWritten", n.bytesWritten)
 		}
 		return rt.ToValue(true)
 	})
@@ -430,8 +434,10 @@ func (n *netConn) emitData(chunk []byte) {
 		return
 	}
 	n.host.Go(func(rt *goja.Runtime) {
-		n.emit("data", buffer.WrapBytes(rt, chunk))
-		_ = n.obj.Set("bytesRead", int64(len(chunk)))
+		// Counted before the listeners run: net.js copies bytesRead in emit.
+		n.bytesRead += int64(len(chunk))
+		_ = n.obj.Set("bytesRead", n.bytesRead)
+		n.fire(rt, "data", buffer.WrapBytes(rt, chunk))
 	})
 }
 
@@ -440,37 +446,40 @@ func (n *netConn) emitErr(err error) {
 		return
 	}
 	n.host.Go(func(rt *goja.Runtime) {
-		n.emit("error", rt.NewGoError(err))
+		n.fire(rt, "error", rt.NewGoError(err))
 	})
 }
 
+// emit queues the event for the loop. Every event takes exactly one hop, so
+// data, end and close keep the order in which the reader saw them.
 func (n *netConn) emit(name string, args ...goja.Value) {
 	if n.host == nil {
 		return
 	}
+	n.host.Go(func(rt *goja.Runtime) { n.fire(rt, name, args...) })
+}
+
+// fire runs the listeners now; it must be called on the loop.
+func (n *netConn) fire(rt *goja.Runtime, name string, args ...goja.Value) {
 	if n.sock == nil {
 		listeners := n.listen[name]
 		if name != "data" {
 			n.listen[name] = nil
 		}
-		n.host.Go(func(rt *goja.Runtime) {
-			for _, fn := range listeners {
-				// EventEmitter calls its listener with the emitter as this; ws
-				// reads this[kWebSocket] inside its data listener.
-				if _, err := fn(n.obj, args...); err != nil {
-					panic(err)
-				}
-			}
-		})
-		return
-	}
-	n.host.Go(func(rt *goja.Runtime) {
-		if emit, ok := goja.AssertFunction(n.sock.ToObject(rt).Get("emit")); ok {
-			if _, err := emit(n.sock, append([]goja.Value{rt.ToValue(name)}, args...)...); err != nil {
+		for _, fn := range listeners {
+			// EventEmitter calls its listener with the emitter as this; ws
+			// reads this[kWebSocket] inside its data listener.
+			if _, err := fn(n.obj, args...); err != nil {
 				panic(err)
 			}
 		}
-	})
+		return
+	}
+	if emit, ok := goja.AssertFunction(n.sock.ToObject(rt).Get("emit")); ok {
+		if _, err := emit(n.sock, append([]goja.Value{rt.ToValue(name)}, args...)...); err != nil {
+			panic(err)
+		}
+	}
 }
 
 func (n *netConn) readLoop() {
