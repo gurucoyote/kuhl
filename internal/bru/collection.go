@@ -38,6 +38,11 @@ type Collection struct {
 	Env string
 	// Extra holds variables set on the command line, highest precedence.
 	Extra map[string]string
+	// Runtime holds variables scripts set (bru.setVar), above Extra. Their
+	// values often come from a server's response, so they are used as they
+	// are: a {{...}} inside one is never expanded, or the server under test
+	// could ask for {{process.env.SECRET}} in the next request.
+	Runtime map[string]string
 }
 
 // Request is one .bru file in the collection.
@@ -59,7 +64,7 @@ func OpenCollection(dir string) (*Collection, error) {
 		return nil, err
 	}
 	c := &Collection{Root: abs, Vars: map[string]string{}, Envs: map[string]map[string]string{},
-		FolderVars: map[string]map[string]string{}, Extra: map[string]string{},
+		FolderVars: map[string]map[string]string{}, Extra: map[string]string{}, Runtime: map[string]string{},
 		Headers: map[string]string{}, missing: map[string]bool{}}
 
 	if raw, err := os.ReadFile(filepath.Join(abs, "bruno.json")); err == nil {
@@ -282,6 +287,9 @@ func (c *Collection) VarsFor(r Request) map[string]string {
 	for k, v := range c.Extra {
 		out[k] = v
 	}
+	for k, v := range c.Runtime {
+		out[k] = v
+	}
 	return out
 }
 
@@ -317,10 +325,10 @@ func (c *Collection) Undefined() []string {
 // to stop a cycle.
 func (c *Collection) Interpolate(where string, r Request, s string) (string, error) {
 	vars := c.VarsFor(r)
-	return interpolate(where, vars, s, 0, c.missing)
+	return interpolate(where, vars, c.Runtime, s, 0, c.missing)
 }
 
-func interpolate(where string, vars map[string]string, s string, depth int, missing map[string]bool) (string, error) {
+func interpolate(where string, vars, literal map[string]string, s string, depth int, missing map[string]bool) (string, error) {
 	if depth > 5 {
 		return "", fmt.Errorf("%s: variable expansion does not settle (cycle?)", where)
 	}
@@ -343,7 +351,10 @@ func interpolate(where string, vars map[string]string, s string, depth int, miss
 			firstErr = err
 			return m
 		}
-		val, err = interpolate(where, vars, val, depth+1, missing)
+		if _, lit := literal[inner]; lit {
+			return val
+		}
+		val, err = interpolate(where, vars, literal, val, depth+1, missing)
 		if err != nil {
 			firstErr = err
 			return m

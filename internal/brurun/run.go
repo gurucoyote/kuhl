@@ -295,7 +295,7 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 	// Runtime variables a previous request set win over the file's variables,
 	// like Bruno's runtime scope.
 	for k, v := range ctx.Variables() {
-		col.Extra[k] = fmt.Sprint(v)
+		col.Runtime[k] = fmt.Sprint(v)
 	}
 	ctx.SetVars(col.VarsFor(r))
 
@@ -347,7 +347,7 @@ func runOne(o Options, col *bru.Collection, ctx *brunort.Context, r bru.Request)
 	// Bruno resolves variables after the pre-request script, so a value the
 	// script sets (a signed token, an encrypted body) lands in the request.
 	for k, v := range ctx.Variables() {
-		col.Extra[k] = fmt.Sprint(v)
+		col.Runtime[k] = fmt.Sprint(v)
 	}
 	interpolated, err := col.Interpolate(where, r, rawURL)
 	if err != nil {

@@ -102,33 +102,78 @@ func blockedError(name string) error {
 	return fmt.Errorf(`starting "%s" is not allowed: kuhl starts only programs named with --allow-process (ERR_CHILD_PROCESS_BLOCKED)`, name)
 }
 
-// checkAllowed decides whether a program may start. A permission is matched on
-// the name as written, the resolved path and the base name, so "chromium",
-// "/usr/bin/chromium" and a symlink are one permission. "*" allows everything;
-// a permission ending in "/" covers a directory.
-func checkAllowed(st *runtimeState, command string) error {
+// checkAllowed decides whether a program may start and returns the absolute
+// path that was checked; the caller must start exactly that file. A permission
+// is matched on the name as written, the resolved path and, for a bare name
+// found through PATH, the base name, so "chromium", "/usr/bin/chromium" and a
+// symlink are one permission. "*" allows everything; a permission ending in "/"
+// covers a directory. dir is the child's cwd: a relative path is resolved
+// against it, as the start itself would. Starting kuhl itself must not widen
+// the permissions, so its arguments may not carry --allow-process.
+func checkAllowed(st *runtimeState, command, dir string, args []string) (string, error) {
 	if st == nil || len(st.allow) == 0 {
-		return blockedError(command)
+		return "", blockedError(command)
 	}
+	bare := !strings.ContainsAny(command, `/\`)
 	resolved := command
-	if p, err := exec.LookPath(command); err == nil {
-		resolved = p
+	if bare {
+		if p, err := exec.LookPath(command); err == nil {
+			resolved = p
+		}
+	} else if dir != "" && !filepath.IsAbs(command) {
+		resolved = filepath.Join(dir, command)
 	}
 	if abs, err := filepath.Abs(resolved); err == nil {
 		resolved = abs
+	}
+	if isSelf(st, resolved) {
+		for _, a := range args {
+			if strings.HasPrefix(a, "--allow-process") {
+				return "", fmt.Errorf(`starting kuhl with --allow-process is not allowed: a child gets no more permissions than its parent (ERR_CHILD_PROCESS_BLOCKED)`)
+			}
+		}
 	}
 	base := filepath.Base(resolved)
 	for _, want := range st.allow {
 		switch {
 		case want == "*":
-			return nil
-		case want == command || want == resolved || want == base:
-			return nil
+			return resolved, nil
+		case want == command || want == resolved || (bare && want == base):
+			return resolved, nil
 		case strings.HasSuffix(want, string(filepath.Separator)) && strings.HasPrefix(resolved, want):
-			return nil
+			return resolved, nil
 		}
 	}
-	return blockedError(command)
+	return "", blockedError(command)
+}
+
+// isSelf reports whether path is this binary, symlinks followed.
+func isSelf(st *runtimeState, path string) bool {
+	self := st.execPath
+	if self == "" {
+		self, _ = os.Executable()
+	}
+	a, err1 := filepath.EvalSymlinks(path)
+	b, err2 := filepath.EvalSymlinks(self)
+	return err1 == nil && err2 == nil && a == b
+}
+
+// loaderVars are environment variables that make any program load foreign
+// code; a script may not hand them to a child it was allowed to start.
+func loaderVar(key string) bool {
+	k := strings.ToUpper(key)
+	return strings.HasPrefix(k, "LD_") || strings.HasPrefix(k, "DYLD_")
+}
+
+// optDir reads options.cwd.
+func optDir(opts *goja.Object) string {
+	if opts == nil {
+		return ""
+	}
+	if v := opts.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+		return v.String()
+	}
+	return ""
 }
 
 // childEvents is the event list of one JS object. Listeners are kept as
@@ -467,6 +512,9 @@ func envList(rt *goja.Runtime, v goja.Value) []string {
 	}
 	out := make([]string, 0, 32)
 	for _, k := range obj.Keys() {
+		if loaderVar(k) {
+			continue
+		}
 		out = append(out, k+"="+obj.Get(k).String())
 	}
 	return out
@@ -490,11 +538,13 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		}
 	}
 	state := stateOf(rt)
-	if err := checkAllowed(state, command); err != nil {
+	path, err := checkAllowed(state, command, optDir(opts), args)
+	if err != nil {
 		return nil, err
 	}
 
-	cmd := exec.Command(command, args...)
+	cmd := exec.Command(path, args...)
+	cmd.Args[0] = command
 	// A multicall host decides from argv[0] which command it runs. Starting
 	// this binary again by its file name would lose the command name, so the
 	// child gets the name the host knows us by (empty in the standalone case).
@@ -850,11 +900,13 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	args := stringList(call.Argument(1))
 	opts := argObject(rt, call.Argument(2))
 	state := stateOf(rt)
-	if err := checkAllowed(state, command); err != nil {
+	path, err := checkAllowed(state, command, optDir(opts), args)
+	if err != nil {
 		return nil, err
 	}
 
-	cmd := exec.Command(command, args...)
+	cmd := exec.Command(path, args...)
+	cmd.Args[0] = command
 	// Same rule as spawnChildFrom: the child must learn the command name the
 	// multicall host knows, not the file name on disk.
 	if state.selfName != "" && command == state.execPath {
@@ -874,7 +926,7 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 		}
 	}
 	start := time.Now()
-	err := cmd.Run()
+	err = cmd.Run()
 	status := 0
 	if cmd.ProcessState != nil {
 		status = cmd.ProcessState.ExitCode()

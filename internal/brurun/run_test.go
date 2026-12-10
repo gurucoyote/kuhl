@@ -1195,3 +1195,60 @@ tests {
 		t.Fatalf("run failed:\n%s", out.String())
 	}
 }
+
+// TestResponseCannotPullEnvSecrets: a value a script took from a response is
+// sent as it is. Expanding the {{...}} inside it would let the server under
+// test read the runner's environment (audit 2026-12-10).
+func TestResponseCannotPullEnvSecrets(t *testing.T) {
+	t.Setenv("KUHL_TEST_SECRET", "s3cret")
+	var seen string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login" {
+			w.Header().Set("content-type", "application/json")
+			w.Write([]byte(`{"token":"{{process.env.KUHL_TEST_SECRET}}"}`))
+			return
+		}
+		seen = r.Header.Get("Authorization")
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bruno.json"), []byte(`{"version":"1","name":"leak","type":"collection"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.bru"), []byte(`meta {
+  name: login
+  type: http
+  seq: 1
+}
+
+get {
+  url: `+srv.URL+`/login
+}
+
+script:post-response {
+  bru.setVar("token", res.body.token);
+}
+`), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.bru"), []byte(`meta {
+  name: use
+  type: http
+  seq: 2
+}
+
+get {
+  url: `+srv.URL+`/use
+}
+
+headers {
+  Authorization: Bearer {{token}}
+}
+`), 0o644)
+	var out bytes.Buffer
+	if _, err := Run(Options{Dir: dir, Out: &out, ErrOut: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(seen, "s3cret") {
+		t.Fatalf("the server read the runner's environment: %q", seen)
+	}
+	if seen != "Bearer {{process.env.KUHL_TEST_SECRET}}" {
+		t.Fatalf("Authorization = %q, want the token as the server sent it", seen)
+	}
+}

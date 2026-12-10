@@ -158,11 +158,11 @@ func forkChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error) 
 		execPath = e
 	}
 	// A fork starts a program too, so it needs the same permission.
-	if err := checkAllowed(stateOf(rt), execPath); err != nil {
+	argv := append([]string{modulePath}, args...)
+	if _, err := checkAllowed(stateOf(rt), execPath, optDir(opts), argv); err != nil {
 		return nil, err
 	}
 
-	argv := append([]string{modulePath}, args...)
 	// The child gets descriptor 3 for the channel; the environment says so, which
 	// is how Node tells its child as well.
 	child, err := spawnChildFrom(rt, call, execPath, argv, opts, true)
