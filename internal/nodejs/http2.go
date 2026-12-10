@@ -28,7 +28,6 @@ import (
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/eventloop"
 	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // installHTTP2Bridge puts the module behind globalThis.__kuhlHTTP2; the
@@ -105,13 +104,11 @@ func installHTTP2Bridge(rt *goja.Runtime) {
 // h2Emitter is the event surface of a session or a stream. Listeners run on the
 // loop, never on the goroutine that reads the wire.
 type h2Emitter struct {
-	rt    *goja.Runtime
-	host  *liveHost
-	obj   *goja.Object
-	mu    sync.Mutex
-	ev    map[string][]goja.Callable
-	ends  bool
-	ended bool
+	rt   *goja.Runtime
+	host *liveHost
+	obj  *goja.Object
+	mu   sync.Mutex
+	ev   map[string][]goja.Callable
 }
 
 func newH2Emitter(rt *goja.Runtime) *h2Emitter {
@@ -151,6 +148,8 @@ func (e *h2Emitter) emit(name string, args ...goja.Value) {
 // are ordinary RoundTrips on it.
 type h2Session struct {
 	*h2Emitter
+	//lint:ignore SA1019 the session object, its ping and stream control only
+	// exist in x/net's transport; stdlib http.Transport has no session.
 	tr       *http2.Transport
 	scheme   string
 	sessHost string
@@ -179,17 +178,20 @@ func newH2Session(rt *goja.Runtime, authority string, opts *goja.Object) *h2Sess
 		s.keep = e.host.loop.SetInterval(func(*goja.Runtime) {}, 100*time.Millisecond)
 	}
 	s.scheme, s.sessHost = u.Scheme, u.Host
+	//lint:ignore SA1019 see the field note: the client is a session.
 	s.tr = &http2.Transport{AllowHTTP: u.Scheme == "http"}
 	if u.Scheme == "http" {
 		// AllowHTTP alone still dials TLS (the transport has no cleartext dial
 		// of its own); a DialTLSContext that returns a plain connection is the
 		// documented way to speak h2 with prior knowledge.
+		//lint:ignore SA1019 below: the deprecated field is the h2c dial hook.
 		s.tr.DialTLSContext = func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, addr)
 		}
 	}
 	if u.Scheme == "https" {
+		//lint:ignore SA1019 see the field note.
 		s.tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: insecure}
 	}
 	// Dial once so connect and connection errors belong to the session, as in
@@ -218,6 +220,8 @@ func newH2Session(rt *goja.Runtime, authority string, opts *goja.Object) *h2Sess
 	_ = e.obj.Set("close", func(goja.FunctionCall) goja.Value {
 		s.closed = true
 		s.stopKeep()
+		//lint:ignore SA1019 the client is a session with request streams and ping;
+		// net/http.Transport offers no session object to hang that on.
 		s.tr.CloseIdleConnections()
 		e.emit("close")
 		return goja.Undefined()
@@ -311,6 +315,7 @@ func (s *h2Session) request(headers *goja.Object) goja.Value {
 
 	host := s.host
 	go func() {
+		//lint:ignore SA1019 see CloseIdleConnections: the transport is the session.
 		resp, err := s.tr.RoundTrip(req)
 		if host == nil {
 			if err == nil {
@@ -377,7 +382,6 @@ func headerObject(rt *goja.Runtime, resp *http.Response) goja.Value {
 	return o
 }
 
-// The h2c handler and the TLS path are wired in httpserver.go through the h2
-// flag; context is only here for the dial timeout of the transport.
+// The servers are wired in httpserver.go through the h2 flag (http.Server
+// Protocols); context is only here for the dial timeout of the transport.
 var _ = context.Background
-var _ = h2c.NewHandler

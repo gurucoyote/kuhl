@@ -27,8 +27,6 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/eventloop"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // serverState is one listening (or created) http.Server in JS. The JS object
@@ -291,20 +289,19 @@ func (st *serverState) listenOn(call goja.FunctionCall) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st.serve(w, r)
 	})
-	srv := &http.Server{}
+	srv := &http.Server{Handler: handler}
 	if st.h2 {
+		// net/http speaks HTTP/2 itself since Go 1.24: Protocols covers both
+		// the TLS case (ALPN already offered by st.tlsConf.NextProtos) and h2c
+		// with prior knowledge, which x/net's h2c handler used to provide.
+		protos := new(http.Protocols)
+		protos.SetHTTP1(true)
 		if st.tlsConf != nil {
-			// The listener already negotiates via st.tlsConf.NextProtos; the
-			// server only needs the h2 handler attached to the protocol.
-			if err := http2.ConfigureServer(srv, &http2.Server{}); err != nil {
-				panic(st.rt.NewTypeError("http2: " + err.Error()))
-			}
-			srv.Handler = handler
+			protos.SetHTTP2(true)
 		} else {
-			srv.Handler = h2c.NewHandler(handler, &http2.Server{})
+			protos.SetUnencryptedHTTP2(true)
 		}
-	} else {
-		srv.Handler = handler
+		srv.Protocols = protos
 	}
 	st.srv = srv
 
@@ -729,7 +726,6 @@ type serverResponse struct {
 	headersSent bool
 	ended       bool
 	finish      func()
-	chunks      []byte
 }
 
 func newServerResponse(st *serverState, rt *goja.Runtime, w http.ResponseWriter, req *incomingMessage) *serverResponse {
