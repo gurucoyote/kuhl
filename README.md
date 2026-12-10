@@ -158,6 +158,11 @@ der Stolpersteine steht in docs/async-generators.md. Fuer solche Kopien gibt es
 `kpm transpile --src <paket> --out <ziel>`: es liest die Quelle nur, verlangt ein
 neues oder leeres Ziel und schreibt das JavaScript auf es2017 herunter.
 
+Wer wissen will, ob ein Paket unter kuhl laedt, prueft die transpilierte Kopie,
+nicht das Rohpaket: das Original bleibt absichtlich unparsbar, weil goja
+`async function*` nicht kennt. Ein `require` auf das unveraenderte Paket endet
+mit "Async generators are not supported yet" und sagt nichts ueber kuhl aus.
+
 Davon ist constants eine Gestalt, keine Umsetzung: die Namen, die eine
 gebuendelte Bibliothek beim Laden liest, und jede Arbeit wirft mit einem Satz,
 der sagt, was fehlt. Es existiert fuer playwright-core, das ohne es nicht laedt.
