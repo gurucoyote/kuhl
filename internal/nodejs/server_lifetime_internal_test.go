@@ -56,3 +56,25 @@ func TestServersCloseWithTheirRun(t *testing.T) {
 		t.Fatalf("%d server states left after the runs", n)
 	}
 }
+
+// TestBootProgramsAreShared: the bootstrap scripts are compiled once and the
+// same programs serve every runtime; two runs in one process both work.
+func TestBootProgramsAreShared(t *testing.T) {
+	if bootPrograms()["bootstrap"] != bootPrograms()["bootstrap"] {
+		t.Fatal("bootstrap compiled twice")
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for i := 0; i < 2; i++ {
+		if code := Run(Options{Source: "console.log(typeof EventTarget, typeof AbortController)", Filename: "[eval]", Stdout: f, Stderr: f}); code != 0 {
+			t.Fatalf("run %d: code %d", i+1, code)
+		}
+	}
+	out, _ := os.ReadFile(f.Name())
+	if string(out) != "function function\nfunction function\n" {
+		t.Fatalf("output %q", out)
+	}
+}
