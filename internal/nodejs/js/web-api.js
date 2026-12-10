@@ -659,4 +659,187 @@
   }
   G.TransformStream = TransformStream;
   G.TransformStream.prototype[Symbol.toStringTag] = "TransformStream";
+
+  // ---- stream/web, the rest of the surface --------------------------------
+  // from and tee are real; the queuing strategies and the text/filter streams
+  // are thin; the BYOB side and the controllers have the name and refuse,
+  // because there is no byte-level source here.
+  ReadableStream.from = function (iterable) {
+    if (iterable === null || iterable === undefined) {
+      throw new TypeError("ReadableStream.from needs an iterable");
+    }
+    return new ReadableStream({
+      start: function (controller) {
+        function finish() {
+          controller.close();
+        }
+        function fail(err) {
+          controller.error(err);
+        }
+        var it;
+        if (typeof iterable[Symbol.asyncIterator] === "function") {
+          it = iterable[Symbol.asyncIterator]();
+          (function pump() {
+            it.next().then(function (row) {
+              if (row.done) {
+                finish();
+                return;
+              }
+              controller.enqueue(row.value);
+              pump();
+            }, fail);
+          })();
+          return;
+        }
+        if (typeof iterable[Symbol.iterator] !== "function") {
+          throw new TypeError("ReadableStream.from needs an iterable");
+        }
+        var iterator = iterable[Symbol.iterator]();
+        for (;;) {
+          var step = iterator.next();
+          if (step.done) {
+            finish();
+            return;
+          }
+          controller.enqueue(step.value);
+        }
+      },
+    });
+  };
+
+  ReadableStream.prototype.tee = function () {
+    var reader = this.getReader();
+    var left = new ReadableStream();
+    var right = new ReadableStream();
+    (function pump() {
+      reader.read().then(function (row) {
+        if (row.done) {
+          left._controller.close();
+          right._controller.close();
+          return;
+        }
+        left._controller.enqueue(row.value);
+        right._controller.enqueue(row.value);
+        pump();
+      }, function (err) {
+        left._controller.error(err);
+        right._controller.error(err);
+      });
+    })();
+    return [left, right];
+  };
+
+  function CountQueuingStrategy(init) {
+    this.highWaterMark = init && init.highWaterMark !== undefined ? init.highWaterMark : 1;
+  }
+  CountQueuingStrategy.prototype.size = function () {
+    return 1;
+  };
+  G.CountQueuingStrategy = CountQueuingStrategy;
+
+  function ByteLengthQueuingStrategy(init) {
+    this.highWaterMark = init && init.highWaterMark !== undefined ? init.highWaterMark : 0;
+  }
+  ByteLengthQueuingStrategy.prototype.size = function (chunk) {
+    return chunk && chunk.byteLength ? chunk.byteLength : 0;
+  };
+  G.ByteLengthQueuingStrategy = ByteLengthQueuingStrategy;
+
+  function TextEncoderStream() {
+    var encoder = new TextEncoder();
+    TransformStream.call(this, {
+      transform: function (chunk, controller) {
+        controller.enqueue(encoder.encode(chunk));
+      },
+    });
+  }
+  TextEncoderStream.prototype = Object.create(TransformStream.prototype);
+  TextEncoderStream.prototype.constructor = TextEncoderStream;
+  TextEncoderStream.prototype[Symbol.toStringTag] = "TextEncoderStream";
+  G.TextEncoderStream = TextEncoderStream;
+
+  function TextDecoderStream(label, options) {
+    var decoder = new TextDecoder(label, options);
+    TransformStream.call(this, {
+      transform: function (chunk, controller) {
+        var text = decoder.decode(chunk, { stream: true });
+        if (text !== "") controller.enqueue(text);
+      },
+      flush: function (controller) {
+        var rest = decoder.decode();
+        if (rest !== "") controller.enqueue(rest);
+      },
+    });
+  }
+  TextDecoderStream.prototype = Object.create(TransformStream.prototype);
+  TextDecoderStream.prototype.constructor = TextDecoderStream;
+  TextDecoderStream.prototype[Symbol.toStringTag] = "TextDecoderStream";
+  G.TextDecoderStream = TextDecoderStream;
+
+  // Compression collects the whole stream and compresses in flush. That is not
+  // streaming, but the bytes are right; chunk-wise gzip would need a stateful
+  // compressor, and kuhl's zlib speaks the one-shot form.
+  function compressionTransformer(format, decompress) {
+    var zlib = require("zlib");
+    var parts = [];
+    return {
+      transform: function (chunk) {
+        parts.push(chunk);
+      },
+      flush: function (controller) {
+        var total = 0;
+        var buffers = parts.map(function (p) {
+          if (Buffer.isBuffer(p)) return p;
+          if (p instanceof ArrayBuffer) return Buffer.from(new Uint8Array(p));
+          if (ArrayBuffer.isView(p)) return Buffer.from(p.buffer, p.byteOffset, p.byteLength);
+          return Buffer.from(String(p), "utf8");
+        });
+        buffers.forEach(function (b) { total += b.length; });
+        var input = Buffer.concat(buffers, total);
+        var out;
+        if (format === "gzip") out = decompress ? zlib.gunzipSync(input) : zlib.gzipSync(input);
+        else if (format === "deflate") out = decompress ? zlib.inflateSync(input) : zlib.deflateSync(input);
+        else if (format === "deflate-raw") out = decompress ? zlib.inflateRawSync(input) : zlib.deflateRawSync(input);
+        else throw new TypeError("unsupported compression format: " + format);
+        var bytes = new Uint8Array(out.length);
+        for (var i = 0; i < out.length; i++) bytes[i] = out[i];
+        controller.enqueue(bytes);
+      },
+    };
+  }
+
+  function CompressionStream(format) {
+    TransformStream.call(this, compressionTransformer(format, false));
+  }
+  CompressionStream.prototype = Object.create(TransformStream.prototype);
+  CompressionStream.prototype.constructor = CompressionStream;
+  CompressionStream.prototype[Symbol.toStringTag] = "CompressionStream";
+  G.CompressionStream = CompressionStream;
+
+  function DecompressionStream(format) {
+    TransformStream.call(this, compressionTransformer(format, true));
+  }
+  DecompressionStream.prototype = Object.create(TransformStream.prototype);
+  DecompressionStream.prototype.constructor = DecompressionStream;
+  DecompressionStream.prototype[Symbol.toStringTag] = "DecompressionStream";
+  G.DecompressionStream = DecompressionStream;
+
+  // The names node exports from stream/web that kuhl cannot construct. They are
+  // here so that require('stream/web') lists what node lists; asking for a byte
+  // source or a controller throws.
+  function notSupported(name) {
+    var fn = function () {
+      throw new TypeError(name + " is not available in kuhl");
+    };
+    Object.defineProperty(fn, "name", { value: name });
+    return fn;
+  }
+  G.ReadableStreamDefaultReader = notSupported("ReadableStreamDefaultReader");
+  G.WritableStreamDefaultWriter = notSupported("WritableStreamDefaultWriter");
+  G.ReadableStreamDefaultController = notSupported("ReadableStreamDefaultController");
+  G.WritableStreamDefaultController = notSupported("WritableStreamDefaultController");
+  G.TransformStreamDefaultController = notSupported("TransformStreamDefaultController");
+  G.ReadableStreamBYOBReader = notSupported("ReadableStreamBYOBReader");
+  G.ReadableStreamBYOBRequest = notSupported("ReadableStreamBYOBRequest");
+  G.ReadableByteStreamController = notSupported("ReadableByteStreamController");
 })();

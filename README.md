@@ -138,7 +138,7 @@ events, fs, fs/promises, http, https, net, tls, zlib, dns, constants, http2,
 module, async_hooks, readline, readline/promises, child_process, os, path,
 path/posix, path/win32, process, punycode, stream, string_decoder, sys, timers,
 timers/promises, tty, url, util, util/types, dns/promises, querystring,
-diagnostics_channel, sqlite, stream/consumers.
+diagnostics_channel, sqlite, stream/consumers, stream/web.
 
 path/win32 ist nicht der Host: es antwortet auf jeder Plattform mit
 Backslashes, Laufwerken und ";" als Listen-Trenner, wie node es tut; path,
