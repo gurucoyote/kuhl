@@ -764,3 +764,48 @@ func TestResolveParallelErrorIsDeterministic(t *testing.T) {
 		t.Fatalf("error %v, want the p3 failure", err)
 	}
 }
+
+// TestFetchTarballIdleNotTotalDeadline: a body that keeps arriving must finish
+// however long it takes, and a body that stops must fail after Idle. The
+// steady body here takes six idle periods.
+func TestFetchTarballIdleNotTotalDeadline(t *testing.T) {
+	const idle = 200 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for range 24 {
+			w.Write(make([]byte, 1024))
+			w.(http.Flusher).Flush()
+			if r.URL.Path == "/stall.tgz" {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * idle):
+				}
+				return
+			}
+			time.Sleep(idle / 4)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL)
+	if c.HTTP.Timeout != 0 {
+		t.Fatalf("NewClient sets a total deadline of %v; it cuts slow downloads", c.HTTP.Timeout)
+	}
+	c.Idle = idle
+
+	start := time.Now()
+	data, err := c.FetchTarball(srv.URL+"/steady.tgz", "")
+	if err != nil || len(data) != 24*1024 {
+		t.Fatalf("steady body: %d bytes, %v", len(data), err)
+	}
+	if took := time.Since(start); took < 4*idle {
+		t.Fatalf("steady body took %v, the test needs it longer than the idle limit", took)
+	}
+
+	start = time.Now()
+	_, err = c.FetchTarball(srv.URL+"/stall.tgz", "")
+	if err == nil || !strings.Contains(err.Error(), "no data for") {
+		t.Fatalf("stalled body: err %v, want the idle failure", err)
+	}
+	if took := time.Since(start); took > 5*idle {
+		t.Fatalf("stalled body failed after %v, want about %v", took, idle)
+	}
+}
