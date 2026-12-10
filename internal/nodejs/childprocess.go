@@ -250,6 +250,10 @@ type childStream struct {
 	obj  *goja.Object
 	done bool
 	buf  [][]byte
+	// wake lets a paused readLoop go on; credit caps the chunks on their way
+	// to the loop. Both are made on first use, under mu.
+	wake   chan struct{}
+	credit chan struct{}
 	// collect, when set, also keeps a copy of everything for execFile's callback.
 	collect *bytes.Buffer
 }
@@ -288,9 +292,14 @@ func (st *childStream) attach(rt *goja.Runtime) *goja.Object {
 		st.paused = false
 		pending := st.buf
 		st.buf = nil
+		wake := st.wakeLocked()
 		st.mu.Unlock()
 		for _, chunk := range pending {
 			st.deliverData(chunk)
+		}
+		select {
+		case wake <- struct{}{}:
+		default:
 		}
 		return obj
 	})
@@ -363,6 +372,19 @@ func bytesOf(rt *goja.Runtime, v goja.Value) []byte {
 func (st *childStream) readLoop(r io.Reader) {
 	buf := make([]byte, 64*1024)
 	for {
+		// A paused stream stops reading: the child then blocks on a full pipe
+		// instead of this process buffering everything it writes.
+		st.mu.Lock()
+		paused, wake := st.paused, st.wakeLocked()
+		if st.credit == nil {
+			st.credit = make(chan struct{}, 4)
+		}
+		credit := st.credit
+		st.mu.Unlock()
+		if paused {
+			<-wake
+			continue
+		}
 		n, err := r.Read(buf)
 		if n > 0 {
 			chunk := make([]byte, n)
@@ -370,6 +392,7 @@ func (st *childStream) readLoop(r io.Reader) {
 			if st.collect != nil {
 				st.collect.Write(chunk)
 			}
+			credit <- struct{}{}
 			st.deliverData(chunk)
 		}
 		if err != nil {
@@ -377,6 +400,13 @@ func (st *childStream) readLoop(r io.Reader) {
 		}
 	}
 	st.deliverClose()
+}
+
+func (st *childStream) wakeLocked() chan struct{} {
+	if st.wake == nil {
+		st.wake = make(chan struct{}, 1)
+	}
+	return st.wake
 }
 
 func (st *childStream) deliverData(chunk []byte) {
@@ -390,8 +420,12 @@ func (st *childStream) deliverData(chunk []byte) {
 		st.mu.Unlock()
 		return
 	}
+	credit := st.credit
 	st.mu.Unlock()
 	st.host.Go(func(rt *goja.Runtime) {
+		if credit != nil {
+			<-credit
+		}
 		emitEvent(rt, st.events, "data", jsBuffer(rt, chunk))
 	})
 }

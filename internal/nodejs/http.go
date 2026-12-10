@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -593,11 +594,23 @@ type clientResponse struct {
 	// guards. A data listener does not count - a script that collects chunks is
 	// still holding them, and that is what the cap is for.
 	consumed atomic.Bool
+	// paused stops the reader goroutine until resume() wakes it; inflight caps
+	// the chunks queued for the loop, so a slow consumer holds a few chunks
+	// instead of the whole download.
+	mu       sync.Mutex
+	paused   bool
+	wake     chan struct{}
+	inflight chan struct{}
+	// held keeps chunks that reached the loop after pause(), and heldEnd an
+	// end that came behind them; resume() delivers both. Loop only.
+	held    [][]byte
+	heldEnd bool
 }
 
 func newResponse(rt *goja.Runtime, status int, text string, headers map[string][]string, raw []string, body io.ReadCloser, cancel context.CancelFunc, timeout time.Duration) *clientResponse {
 	state := stateOf(rt)
-	r := &clientResponse{rt: rt, status: status, text: text, headers: headers, raw: raw, body: body, listen: map[string][]goja.Callable{}, cancel: cancel, idleTimeout: timeout}
+	r := &clientResponse{rt: rt, status: status, text: text, headers: headers, raw: raw, body: body, listen: map[string][]goja.Callable{}, cancel: cancel, idleTimeout: timeout,
+		wake: make(chan struct{}, 1), inflight: make(chan struct{}, 4)}
 	if state != nil {
 		r.host = state.host
 	}
@@ -642,6 +655,19 @@ func (r *clientResponse) stream() {
 		buf := make([]byte, 64<<10)
 		var total int64
 		for {
+			r.mu.Lock()
+			paused := r.paused
+			r.mu.Unlock()
+			if paused {
+				if idle != nil {
+					idle.Stop()
+				}
+				<-r.wake
+				if idle != nil {
+					idle.Reset(r.idleTimeout)
+				}
+				continue
+			}
 			n, err := r.body.Read(buf)
 			if idle != nil {
 				idle.Reset(r.idleTimeout)
@@ -666,7 +692,15 @@ func (r *clientResponse) stream() {
 				}
 				chunk := append([]byte(nil), buf[:n]...)
 				if r.host != nil {
-					r.host.Go(func(rt *goja.Runtime) { r.emitTo("data", r.chunkOf(chunk)) })
+					r.inflight <- struct{}{}
+					r.host.Go(func(rt *goja.Runtime) {
+						<-r.inflight
+						if r.isPaused() {
+							r.held = append(r.held, chunk)
+							return
+						}
+						r.emitTo("data", r.chunkOf(chunk))
+					})
 				}
 			}
 			if err != nil {
@@ -688,6 +722,10 @@ func (r *clientResponse) stream() {
 // finish emits end (and close) once, after the last chunk.
 func (r *clientResponse) finish() {
 	if r.closed {
+		return
+	}
+	if len(r.held) > 0 {
+		r.heldEnd = true
 		return
 	}
 	r.closed = true
@@ -766,9 +804,18 @@ func (r *clientResponse) object() goja.Value {
 		r.consumed.Store(true)
 		write, _ := goja.AssertFunction(destObj.Get("write"))
 		end, _ := goja.AssertFunction(destObj.Get("end"))
+		resume := r.rt.ToValue(func(goja.FunctionCall) goja.Value {
+			r.resume()
+			return goja.Undefined()
+		})
+		once, _ := goja.AssertFunction(destObj.Get("once"))
 		if fn, ok := goja.AssertFunction(r.rt.ToValue(func(call goja.FunctionCall) goja.Value {
 			if write != nil {
-				_, _ = write(destObj, call.Argument(0))
+				// write() answering false is backpressure: wait for 'drain'.
+				if ok, _ := write(destObj, call.Argument(0)); ok != nil && !ok.ToBoolean() && once != nil {
+					r.pause()
+					_, _ = once(destObj, r.rt.ToValue("drain"), resume)
+				}
 			}
 			return goja.Undefined()
 		})); ok {
@@ -784,10 +831,52 @@ func (r *clientResponse) object() goja.Value {
 		}
 		return dest
 	})
-	_ = obj.Set("pause", func(call goja.FunctionCall) goja.Value { return obj })
-	_ = obj.Set("resume", func(call goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("pause", func(call goja.FunctionCall) goja.Value {
+		r.pause()
+		return obj
+	})
+	_ = obj.Set("resume", func(call goja.FunctionCall) goja.Value {
+		r.resume()
+		return obj
+	})
+	_ = obj.Set("isPaused", func(call goja.FunctionCall) goja.Value {
+		return r.rt.ToValue(r.isPaused())
+	})
 	_ = obj.Set("destroy", func(call goja.FunctionCall) goja.Value { return goja.Undefined() })
 	return obj
+}
+
+func (r *clientResponse) pause() {
+	r.mu.Lock()
+	r.paused = true
+	r.mu.Unlock()
+}
+
+func (r *clientResponse) isPaused() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.paused
+}
+
+// resume runs on the loop: it hands over what was held back, then lets the
+// reader go on.
+func (r *clientResponse) resume() {
+	r.mu.Lock()
+	r.paused = false
+	r.mu.Unlock()
+	for len(r.held) > 0 && !r.isPaused() {
+		chunk := r.held[0]
+		r.held = r.held[1:]
+		r.emitTo("data", r.chunkOf(chunk))
+	}
+	if r.heldEnd && len(r.held) == 0 {
+		r.heldEnd = false
+		r.finish()
+	}
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
 }
 
 // serveLate hands the events to a listener that was attached after the body had

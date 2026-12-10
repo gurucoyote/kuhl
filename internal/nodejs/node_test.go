@@ -5,6 +5,7 @@ package nodejs_test
 // called Run() would miss exactly the part that matters.
 
 import (
+	"bytes"
 	kuhlnode "github.com/gurucoyote/kuhl/internal/nodejs"
 
 	"crypto/hmac"
@@ -1201,5 +1202,46 @@ func TestUnhandledRejectionFails(t *testing.T) {
 	r = run(t, testdata, "unhandled_hook.js")
 	if r.code != 0 || r.stdout != "hook seen\nstill running\n" {
 		t.Fatalf("hook: code %d\nstdout %q\nstderr %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestHTTPClientPause: pause() holds data back until resume(), and pipe()
+// waits for 'drain' instead of filling a slow destination with the whole body.
+// Real node, when installed, must print the same.
+func TestHTTPClientPause(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const size = 4 << 20
+		w.Header().Set("Content-Length", strconv.Itoa(size))
+		_, _ = w.Write(bytes.Repeat([]byte("x"), size))
+	}))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	want := "pause: total 4194304 data while paused 0\npipe: got 4194304 bounded true\n"
+	if r := runEnv(t, testdata, []string{"PORT=" + port}, "http_pause.js"); r.stdout != want {
+		t.Fatalf("kuhl: %q (stderr %q)", r.stdout, r.stderr)
+	}
+	if node, err := exec.LookPath("node"); err == nil {
+		cmd := exec.Command(node, "http_pause.js")
+		cmd.Dir = testdata
+		cmd.Env = append(os.Environ(), "PORT="+port)
+		if out, _ := cmd.Output(); string(out) != want {
+			t.Fatalf("node: %q", out)
+		}
+	}
+}
+
+// TestChildStdoutPause: see testdata/child_pause.js. Real node, when
+// installed, must print the same.
+func TestChildStdoutPause(t *testing.T) {
+	want := "exited while paused false\ngot 8388608\n"
+	if r := run(t, testdata, "--allow-process", nodeBin, "child_pause.js"); r.stdout != want {
+		t.Fatalf("kuhl: %q (stderr %q)", r.stdout, r.stderr)
+	}
+	if node, err := exec.LookPath("node"); err == nil {
+		cmd := exec.Command(node, "child_pause.js")
+		cmd.Dir = testdata
+		if out, _ := cmd.Output(); string(out) != want {
+			t.Fatalf("node: %q", out)
+		}
 	}
 }
