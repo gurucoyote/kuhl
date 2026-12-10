@@ -630,6 +630,17 @@ einem Node-Ersatz.
 Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
 Politik): perf_hooks, vm, v8.
 
+Bewusst ausgelassen beim Kompatibilitäts-Audit (Dezember 2026):
+
+- `crypto.scrypt`/`scryptSync`: scrypt steht nicht in Go's Standardbibliothek,
+  und `golang.org/x/crypto` kommt dafür nicht in den Modulgraphen. `pbkdf2`
+  und `hkdf` gibt es; beide rechnen auf dem Loop und liefern den Callback
+  danach.
+- `fs.readFileSync(0)` und `'/dev/stdin'`: stdin gibt es als Strom
+  (`process.stdin`), nicht als Datei. `process.stdin` liest ohne Gegendruck:
+  ein pausierter Strom puffert weiter, was nachkommt.
+- `path.posix.dirname('//a')` ist `/`, in Node `//`.
+
 ## Plattformen und CI
 
 ![ci](https://github.com/gurucoyote/kuhl/actions/workflows/ci.yml/badge.svg)
