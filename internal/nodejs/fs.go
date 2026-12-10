@@ -45,30 +45,11 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("writeFileSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
-		data := argBytes(rt, arg(call, 1))
-		mode := os.FileMode(argOptionInt(rt, arg(call, 2), "mode", 0o666))
-		if err := os.WriteFile(p, data, mode.Perm()); err != nil {
-			throw(rt, err, "open", p)
-		}
-		return goja.Undefined()
+		return writeFile(rt, call, "w")
 	})
 
 	exports.Set("appendFileSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
-		data := argBytes(rt, arg(call, 1))
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
-		if err != nil {
-			throw(rt, err, "open", p)
-		}
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			throw(rt, err, "write", p)
-		}
-		if err := f.Close(); err != nil {
-			throw(rt, err, "close", p)
-		}
-		return goja.Undefined()
+		return writeFile(rt, call, "a")
 	})
 
 	exports.Set("existsSync", func(call goja.FunctionCall) goja.Value {
@@ -641,6 +622,30 @@ func numberArg(v goja.Value) (int64, bool) {
 // presentArg says whether an argument was given at all.
 func presentArg(v goja.Value) bool {
 	return v != nil && !goja.IsUndefined(v) && !goja.IsNull(v)
+}
+
+// writeFile is writeFileSync and appendFileSync: the options (or the encoding
+// string) choose how a string becomes bytes and how the file is opened.
+func writeFile(rt *goja.Runtime, call goja.FunctionCall, flag string) goja.Value {
+	p := arg(call, 0).String()
+	opts := arg(call, 2)
+	data := argData(rt, arg(call, 1), argOptionString(rt, opts, "encoding"))
+	if f := argOptionString(rt, opts, "flag"); f != "" {
+		flag = f
+	}
+	mode := os.FileMode(argOptionInt(rt, opts, "mode", 0o666))
+	f, err := os.OpenFile(p, openFlags(flag), mode.Perm())
+	if err != nil {
+		throw(rt, err, "open", p)
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		throw(rt, err, "write", p)
+	}
+	if err := f.Close(); err != nil {
+		throw(rt, err, "close", p)
+	}
+	return goja.Undefined()
 }
 
 // openFlags turns node's flag string into the Go flag bits.

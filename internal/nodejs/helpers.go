@@ -39,6 +39,22 @@ func argBytes(rt *goja.Runtime, v goja.Value) []byte {
 	return buffer.Bytes(rt, v)
 }
 
+// argData is argBytes for data that comes with an encoding: a string is
+// turned into bytes the way Buffer.from(s, enc) does it ("ff00" in hex is two
+// bytes, not four characters).
+func argData(rt *goja.Runtime, v goja.Value, enc string) []byte {
+	if _, ok := v.Export().(string); !ok || enc == "" || enc == "utf8" || enc == "utf-8" {
+		return argBytes(rt, v)
+	}
+	bufCtor := rt.Get("Buffer").ToObject(rt)
+	from, _ := goja.AssertFunction(bufCtor.Get("from"))
+	b, err := from(bufCtor, v, rt.ToValue(enc))
+	if err != nil {
+		panic(err)
+	}
+	return buffer.Bytes(rt, b)
+}
+
 func argObject(rt *goja.Runtime, v goja.Value) *goja.Object {
 	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
 		return nil
@@ -91,13 +107,20 @@ func argOptionInt(rt *goja.Runtime, v goja.Value, name string, def int64) int64 
 }
 
 // encodeString turns raw bytes into the string form the caller asked for.
-// Unknown encodings fall back to utf8 instead of throwing: a script that asks
-// for "ascii" or "latin1" is better served with an approximation than with a
-// crash, and the approximation is documented in the README.
 func encodeString(b []byte, enc string) (string, bool) {
 	switch enc {
-	case "", "utf8", "utf-8", "ascii", "latin1", "binary":
+	case "", "utf8", "utf-8":
 		return string(b), true
+	case "latin1", "binary", "ascii":
+		// One byte is one character; ascii also drops the high bit, as node does.
+		r := make([]rune, len(b))
+		for i, c := range b {
+			if enc == "ascii" {
+				c &= 0x7f
+			}
+			r[i] = rune(c)
+		}
+		return string(r), true
 	case "base64":
 		return base64Encode(b), true
 	case "hex":
@@ -125,6 +148,9 @@ func nodeErr(rt *goja.Runtime, err error, syscallName string, path string) *goja
 		code, errno, msg = "ENOENT", -int(syscall.ENOENT), "no such file or directory"
 	case errors.Is(err, fs.ErrPermission):
 		code, errno, msg = "EACCES", -int(syscall.EACCES), "permission denied"
+	// Before ErrExist: Go counts ENOTEMPTY as "exists", node does not.
+	case errors.Is(err, syscall.ENOTEMPTY):
+		code, errno, msg = "ENOTEMPTY", -int(syscall.ENOTEMPTY), "directory not empty"
 	case errors.Is(err, fs.ErrExist):
 		code, errno, msg = "EEXIST", -int(syscall.EEXIST), "file already exists"
 	// Network errors first, by identity: on Windows the number is
