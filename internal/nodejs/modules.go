@@ -17,7 +17,7 @@ import (
 // because for these names require() must not look at the filesystem at all.
 var coreModules = map[string]bool{
 	"fs": true, "fs/promises": true,
-	"path": true, "path/posix": true,
+	"path": true, "path/posix": true, "path/win32": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
 	"buffer": true,

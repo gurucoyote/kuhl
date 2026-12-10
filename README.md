@@ -133,10 +133,16 @@ Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
 - ESM: cross-spawn 8.0.0 laedt nicht, `import`/`export` kennt der Lader nicht
 
 Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
-`testdata/core_modules.js`): assert, buffer, console, crypto, events, fs,
-fs/promises, http, https, net, tls, zlib, dns, constants, http2, module,
-async_hooks, readline, child_process, os, path, path/posix, process, stream,
-string_decoder, timers, tty, url, util, querystring, diagnostics_channel, sqlite.
+`testdata/core_modules.js`): assert, assert/strict, buffer, console, crypto,
+events, fs, fs/promises, http, https, net, tls, zlib, dns, constants, http2,
+module, async_hooks, readline, child_process, os, path, path/posix, path/win32,
+process, punycode, stream, string_decoder, sys, timers, tty, url, util,
+querystring, diagnostics_channel, sqlite.
+
+path/win32 ist nicht der Host: es antwortet auf jeder Plattform mit
+Backslashes, Laufwerken und ";" als Listen-Trenner, wie node es tut; path,
+path/win32 und path/posix zeigen aufeinander (path.posix.win32 === path.win32).
+assert/strict ist dasselbe Objekt wie assert.strict, sys dasselbe wie util.
 
 Playwright: playwright-core laeuft unter kuhl. Ein Skript, das chromium.launch
 aufruft, eine Seite oeffnet, auswertet und wieder schliesst, ist ein Test
