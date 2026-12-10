@@ -216,11 +216,12 @@ func rtNull(rt *goja.Runtime) goja.Value { return goja.Null() }
 
 // emit calls the listeners of one event. A listener that throws ends the script,
 // which is what node does for an uncaught throw inside a listener.
+// emit calls every listener registered for the event. Listeners stay: node
+// keeps them for the server's whole life, and dropping them here made the
+// upgrade handler disappear after the first WebSocket connection, so the
+// second one hung without an answer.
 func (st *serverState) emit(name string, args ...goja.Value) bool {
 	listeners := st.listen[name]
-	if name != "data" {
-		st.listen[name] = nil
-	}
 	for _, fn := range listeners {
 		if _, err := fn(st.obj, args...); err != nil {
 			panic(err)

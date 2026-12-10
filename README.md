@@ -427,6 +427,21 @@ Drei Dinge sind kuhl-spezifisch, und keines davon steht im Skript:
 Ohne `--allow-process` bricht der Start mit `ERR_CHILD_PROCESS_BLOCKED` ab und
 nennt den Pfad, den man freigeben müsste. Das ist die Policy, nicht ein Fehler.
 
+## Beispiele: Server, Netz, Playwright-Zustand
+
+Neben den Playwright- und Bruno-Beispielen oben liegen vier, die zu den neuen
+Modulen gehören:
+
+- `examples/netz-selbsttest.js` prüft http, h2c, net, dgram und dns über
+  Loopback in einem Prozess: `kuhl examples/netz-selbsttest.js`, Ende
+  `SELFTEST OK`.
+- `examples/express-demo.js` und `examples/ws-server.js` mit
+  `examples/ws-client.js` zeigen express und die npm-Bibliothek ws unter kuhl;
+  was dabei klemmt, steht in `docs/express-auf-kuhl.md`.
+- `examples/profiles/` trägt Zustand über Läufe: storageState, persistentes
+  Profil und eine echte Anmeldung, mit einem Anmeldeserver als Go-File. Die
+  Messung und die Tabelle dazu stehen in `docs/playwright-profilzustand.md`.
+
 ## kpm: Pakete aus der Registry in node_modules (2026-12-06)
 
 `kpm` ist das Installations- und Bauwerkzeug zu kuhl - ein eigenes Binary,
@@ -631,10 +646,11 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   aus gojas Stack: getFileName, getLineNumber, getColumnNumber mit Datei, Zeile
   und Spalte des Aufrufs; der ctor-Parameter wird ignoriert (goja kennt keine
   Konstruktor-Identitaet je Frame), getMethodName und getTypeName sind null.
-- `http`/`https`: der Austausch passiert in `end()`, also kommen 'response',
-  'data' und 'end' synchron. Wer die Ereignisse abwartet, sieht dieselben Werte;
-  wer die Laufzeit des Ereignisrings misst, merkt den Unterschied. Ein Agent
-  mit keep-alive und Pipelining gibt es nicht.
+- `http`/`https`: der Client wartet den Antwortkopf in einer Goroutine ab, die
+  Antwort wird über den Loop zugestellt. Anfragen laufen dadurch parallel wie in
+  Node, und ein Server im selben Prozess kann antworten
+  (TestHTTPClientSameProcess). Ein Agent mit keep-alive und Pipelining gibt es
+  nicht.
   `http.METHODS` und `http.STATUS_CODES` sind Nodes Listen (STATUS_CODES aus
   Go's http.StatusText, 100 bis 599); `https` traegt beide nicht, wie in Node.
   `http.createServer`, `https.createServer` und `new http.Server(listener)`
@@ -653,16 +669,16 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   liefert bei 101 das Ereignis 'upgrade' mit (res, socket, head), der Socket
   ist die rohe Verbindung; der ws-Client laeuft unter kuhl gegen einen
   node-Server (TestWebSocketClient).
-  Der Client wartet auf den Antwortkopf in einer eigenen Goroutine: Anfragen
-  laufen dadurch parallel wie in Node, und ein Server im selben Prozess kann
-  antworten, weil der Loop nicht mehr blockiert (TestHTTPClientSameProcess).
 - `net`/`tls`: `createServer(port[, host][, callback])` hoert auf einem echten
   Socket; ein Verbindungsobjekt traegt write, end, destroy, pause, resume, pipe,
   unshift, cork/uncork, setTimeout/setNoDelay/setKeepAlive als No-ops,
   address(), remoteAddress/remotePort/localAddress/localPort, bytesRead/
   bytesWritten, _readableState/_writableState (die Felder, die ws beim Schliessen
   liest), und die Ereignisse data (Buffer), end, close, error. setEncoding
-  konvertiert die Chunks vor den eigenen Listenern. `tls.createServer({key, cert})` macht das Handshake in Go; `tls.connect` und `net.connect` werfen weiterhin.
+  konvertiert die Chunks vor den eigenen Listenern. `tls.createServer({key, cert})` macht das Handshake in Go;
+  `net.connect(port[, host][, cb])` und `tls.connect` sind echte Clients, mit
+  denselben Methoden und Ereignissen wie serverseitig (`TestNetClient`,
+  `TestTLSClient`).
   Der Text einer Netzwerkfehlermeldung ist eigener Wortlaut, der Code (ECONNREFUSED,
   ENOTFOUND, ETIMEDOUT) stimmt mit Node.
 - `Intl` fehlt in goja ganz. Pakete, die `localeCompare` oder
@@ -671,11 +687,11 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 
 ## Zahlen
 
-- Binary: 21,9 MB (21.882.524 Bytes) ungestrippt, 15,7 MB (15.692.041 Bytes)
+- Binary: 26,4 MB (26.437.409 Bytes) ungestrippt, 18,7 MB (18.714.887 Bytes)
   mit `-s -w`, statisch gelinkt, CGO aus.
 - Start: 4,7 ms je Lauf gegen 36,8 ms bei node (je 20 Läufe, `node -e ''`,
   Median, Python-Zeitmessung, gleiche Maschine zur gleichen Zeit).
-- Tests: 27 Testfunktionen, 16 Skripte davon zusätzlich gegen echtes node,
+- Tests: 190 Testfunktionen, 16 Skripte davon zusätzlich gegen echtes node,
   dazu ein Lauf gegen ein echtes Chromium und einer gegen jsonwebtoken und
   fast-glob aus dem npm-Cache.
 - HTTP: ein echter Austausch gegen einen lokalen Testserver (GET, POST mit

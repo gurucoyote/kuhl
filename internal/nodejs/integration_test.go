@@ -107,6 +107,25 @@ func TestWebSocketServer(t *testing.T) {
 	}
 }
 
+// TestWebSocketServerTwoConnections: the upgrade listener must stay for the
+// server's life. It was dropped after the first emit, so the second client
+// hung without an answer.
+func TestWebSocketServerTwoConnections(t *testing.T) {
+	dir := npmDir(t, "ws", "ws_server.js", "ws_client.js")
+	port := startServerIn(t, nodeBin, dir, "ws_server.js")
+	for i := 1; i <= 2; i++ {
+		client := exec.Command("node", filepath.Join(dir, "ws_client.js"), port)
+		client.Dir = dir
+		out, err := client.CombinedOutput()
+		if err != nil {
+			t.Fatalf("connection %d: %v\n%s", i, err, out)
+		}
+		if got, want := strings.TrimSpace(string(out)), "got hello\ngot echo:hi"; got != want {
+			t.Fatalf("connection %d\n kuhl: %q\n want: %q", i, got, want)
+		}
+	}
+}
+
 // TestWebSocketClient runs the node ws server and the client under kuhl: the
 // client side needs net.connect and the client upgrade path in http.
 func TestWebSocketClient(t *testing.T) {
