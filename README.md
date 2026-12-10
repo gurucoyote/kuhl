@@ -600,7 +600,8 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   Server. `dns.resolve` kennt kein SOA, UDP kennt kein Multicast-Tuning,
   `dgram.connect` merkt sich nur das Gegenueber (der Kernel filtert keine
   fremden Absender, anders als in Node).
-- `worker_threads`, `cluster`
+- `cluster`; `worker_threads` gibt es ohne Threads: die Namen stimmen, `new
+  Worker` und `postMessageToThread` sagen ab
 - `node:sqlite` kennt kein createFunction, loadExtension, Session, serialize;
   alles andere an DatabaseSync und StatementSync ist da
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte

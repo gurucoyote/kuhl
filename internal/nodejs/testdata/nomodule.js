@@ -1,8 +1,8 @@
-// child_process is no longer a good example of a missing module: kuhl has it.
-// worker_threads is one kuhl does not have, and does not want.
+// child_process and worker_threads are no good examples of a missing module
+// any more: kuhl has both. v8 is one kuhl does not have.
 try {
-  require("worker_threads");
+  require("v8");
   console.log("loaded");
 } catch (e) {
-  console.log(e.code, /worker_threads/.test(e.message));
+  console.log(e.code, /v8/.test(e.message));
 }

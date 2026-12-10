@@ -73,8 +73,8 @@ func installDNS(rt *goja.Runtime) {
 			family := int(call.Argument(1).ToInteger())
 			all := call.Argument(2).ToBoolean()
 			cb, _ := goja.AssertFunction(call.Argument(3))
-			runDNS(rt, cb, func() (goja.Value, error) {
-				return dnsLookupValue(rt, host, family, all)
+			runDNS(rt, cb, func() (any, error) {
+				return dnsLookupValue(host, family, all)
 			})
 			return goja.Undefined()
 		},
@@ -83,8 +83,8 @@ func installDNS(rt *goja.Runtime) {
 			rrtype := strings.ToUpper(arg(call, 1).String())
 			servers := dnsServerList(rt, call.Argument(2))
 			cb, _ := goja.AssertFunction(call.Argument(3))
-			runDNS(rt, cb, func() (goja.Value, error) {
-				return dnsResolveValue(rt, host, rrtype, servers)
+			runDNS(rt, cb, func() (any, error) {
+				return dnsResolveValue(host, rrtype, servers)
 			})
 			return goja.Undefined()
 		},
@@ -92,7 +92,7 @@ func installDNS(rt *goja.Runtime) {
 			ip := arg(call, 0).String()
 			servers := dnsServerList(rt, call.Argument(1))
 			cb, _ := goja.AssertFunction(call.Argument(2))
-			runDNS(rt, cb, func() (goja.Value, error) {
+			runDNS(rt, cb, func() (any, error) {
 				names, err := dnsResolverFor(servers).LookupAddr(dnsContext(), ip)
 				if err != nil {
 					return nil, err
@@ -100,7 +100,7 @@ func installDNS(rt *goja.Runtime) {
 				for i := range names {
 					names[i] = strings.TrimSuffix(names[i], ".")
 				}
-				return rt.ToValue(names), nil
+				return names, nil
 			})
 			return goja.Undefined()
 		},
@@ -148,7 +148,7 @@ func installDNS(rt *goja.Runtime) {
 			ip := arg(call, 0).String()
 			port := int(call.Argument(1).ToInteger())
 			cb, _ := goja.AssertFunction(call.Argument(2))
-			runDNS(rt, cb, func() (goja.Value, error) {
+			runDNS(rt, cb, func() (any, error) {
 				names, err := dnsSystem().LookupAddr(dnsContext(), ip)
 				if err != nil {
 					return nil, err
@@ -157,7 +157,7 @@ func installDNS(rt *goja.Runtime) {
 				if len(names) > 0 {
 					host = strings.TrimSuffix(names[0], ".")
 				}
-				return rt.ToValue([]any{host, serviceName(port)}), nil
+				return []any{host, serviceName(port)}, nil
 			})
 			return goja.Undefined()
 		},
@@ -166,7 +166,11 @@ func installDNS(rt *goja.Runtime) {
 
 // runDNS answers on the loop; the callback form of node is asynchronous, so a
 // script that waits for it always gets the answer after its own call returned.
-func runDNS(rt *goja.Runtime, cb goja.Callable, fn func() (goja.Value, error)) {
+// runDNS runs fn off the loop and hands its result back on the loop. fn must
+// return plain Go values: calling rt.ToValue from the worker goroutine touches
+// goja's method cache while the loop reads it, and Go dies with "concurrent map
+// read and map write".
+func runDNS(rt *goja.Runtime, cb goja.Callable, fn func() (any, error)) {
 	host := hostOf(rt)
 	// A lookup is a handle the way a socket is: node keeps the process alive
 	// until the answer is delivered. Without this keep timer kuhl exits while
@@ -175,7 +179,7 @@ func runDNS(rt *goja.Runtime, cb goja.Callable, fn func() (goja.Value, error)) {
 	if host != nil {
 		keep = host.loop.SetInterval(func(*goja.Runtime) {}, 50*time.Millisecond)
 	}
-	deliver := func(val goja.Value, err error) {
+	deliver := func(val any, err error) {
 		if host == nil {
 			return
 		}
@@ -192,7 +196,11 @@ func runDNS(rt *goja.Runtime, cb goja.Callable, fn func() (goja.Value, error)) {
 				}
 				return
 			}
-			if _, e := cb(goja.Undefined(), goja.Null(), val); e != nil {
+			var jsVal goja.Value = goja.Null()
+			if val != nil {
+				jsVal = rt.ToValue(val)
+			}
+			if _, e := cb(goja.Undefined(), goja.Null(), jsVal); e != nil {
 				panic(e)
 			}
 		})
@@ -209,7 +217,7 @@ func dnsContext() context.Context {
 	return ctx
 }
 
-func dnsLookupValue(rt *goja.Runtime, host string, family int, all bool) (goja.Value, error) {
+func dnsLookupValue(host string, family int, all bool) (any, error) {
 	addrs, err := dnsSystem().LookupIPAddr(dnsContext(), host)
 	if err != nil {
 		return nil, err
@@ -231,10 +239,10 @@ func dnsLookupValue(rt *goja.Runtime, host string, family int, all bool) (goja.V
 		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 	}
 	if all {
-		return rt.ToValue(out), nil
+		return out, nil
 	}
 	// Node's short form: (err, address, family). The module splits this again.
-	return rt.ToValue([]any{out[0]["address"], out[0]["family"]}), nil
+	return []any{out[0]["address"], out[0]["family"]}, nil
 }
 
 // dnsServerList reads the optional per-call server list: a Resolver instance
@@ -255,7 +263,7 @@ func dnsServerList(rt *goja.Runtime, v goja.Value) []string {
 	return out
 }
 
-func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (goja.Value, error) {
+func dnsResolveValue(host, rrtype string, servers []string) (any, error) {
 	res := dnsResolverFor(servers)
 	ctx := dnsContext()
 	switch rrtype {
@@ -268,13 +276,13 @@ func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (g
 		for _, ip := range ips {
 			out = append(out, ip.String())
 		}
-		return rt.ToValue(out), nil
+		return out, nil
 	case "CNAME":
 		cname, err := res.LookupCNAME(ctx, host)
 		if err != nil {
 			return nil, err
 		}
-		return rt.ToValue([]string{strings.TrimSuffix(cname, ".")}), nil
+		return []string{strings.TrimSuffix(cname, ".")}, nil
 	case "NS":
 		ns, err := res.LookupNS(ctx, host)
 		if err != nil {
@@ -284,7 +292,7 @@ func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (g
 		for _, n := range ns {
 			out = append(out, n.Host)
 		}
-		return rt.ToValue(out), nil
+		return out, nil
 	case "MX":
 		mx, err := res.LookupMX(ctx, host)
 		if err != nil {
@@ -294,7 +302,7 @@ func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (g
 		for _, m := range mx {
 			out = append(out, map[string]any{"exchange": m.Host, "priority": m.Pref})
 		}
-		return rt.ToValue(out), nil
+		return out, nil
 	case "TXT":
 		txt, err := res.LookupTXT(ctx, host)
 		if err != nil {
@@ -305,7 +313,7 @@ func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (g
 		for _, t := range txt {
 			out = append(out, []string{t})
 		}
-		return rt.ToValue(out), nil
+		return out, nil
 	case "SRV":
 		_, srv, err := res.LookupSRV(ctx, "", "", host)
 		if err != nil {
@@ -317,7 +325,7 @@ func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (g
 				"name": s.Target, "port": s.Port, "priority": s.Priority, "weight": s.Weight,
 			})
 		}
-		return rt.ToValue(out), nil
+		return out, nil
 	case "PTR":
 		names, err := res.LookupAddr(ctx, host)
 		if err != nil {
@@ -326,7 +334,7 @@ func dnsResolveValue(rt *goja.Runtime, host, rrtype string, servers []string) (g
 		for i := range names {
 			names[i] = strings.TrimSuffix(names[i], ".")
 		}
-		return rt.ToValue(names), nil
+		return names, nil
 	case "SOA":
 		// Go has no SOA lookup; the record is rare in application code.
 		return nil, fmt.Errorf("dns.resolve SOA is not supported in kuhl")
