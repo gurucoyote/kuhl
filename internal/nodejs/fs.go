@@ -417,6 +417,36 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		return goja.Undefined()
 	})
 
+	// readSync(fd, buffer, offset, length, position): what createReadStream
+	// reads its chunks with, so a range of a big file is not the whole file.
+	exports.Set("readSync", func(call goja.FunctionCall) goja.Value {
+		fd := int(arg(call, 0).ToInteger())
+		f := lookupFD(fd)
+		if f == nil {
+			panic(rt.NewTypeError("EBADF: bad file descriptor " + strconv.Itoa(fd)))
+		}
+		raw := bytesOf(rt, arg(call, 1))
+		off := int(arg(call, 2).ToInteger())
+		length := len(raw) - off
+		if v := arg(call, 3); presentArg(v) {
+			length = int(v.ToInteger())
+		}
+		if off < 0 || length < 0 || off+length > len(raw) {
+			panic(rt.NewTypeError("The value of \"offset\" is out of range"))
+		}
+		var n int
+		var err error
+		if pos, ok := numberArg(arg(call, 4)); ok && pos >= 0 {
+			n, err = f.ReadAt(raw[off:off+length], pos)
+		} else {
+			n, err = f.Read(raw[off : off+length])
+		}
+		if err != nil && err != io.EOF {
+			throw(rt, err, "read", f.Name())
+		}
+		return rt.ToValue(n)
+	})
+
 	exports.Set("read", func(call goja.FunctionCall) goja.Value {
 		fd := int(arg(call, 0).ToInteger())
 		bufVal := arg(call, 1)

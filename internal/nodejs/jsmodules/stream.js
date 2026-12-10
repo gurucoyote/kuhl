@@ -642,15 +642,16 @@ inherit(PassThrough, Transform);
 // ---------------------------------------------------------------- fs streams
 
 function createReadStream(path, options) {
+  if (typeof options === 'string') options = { encoding: options };
   options = options || {};
   var hwm = options.highWaterMark || 64 * 1024;
   var fs = require('fs');
   // Node answers a missing file with an "error" event on the returned stream,
   // not with a throw: callers attach the listener after the call.
-  var data = null;
+  var fd = null;
   var readErr = null;
   try {
-    data = fs.readFileSync(path);
+    fd = fs.openSync(path, options.flags || 'r');
   } catch (e) {
     readErr = e;
   }
@@ -662,30 +663,44 @@ function createReadStream(path, options) {
     setTimeout(function () { failed.emit("error", readErr); }, 0);
     return failed;
   }
-  var start = options.start || 0;
-  var end = options.end === undefined ? data.length : options.end + 1;
-  data = data.subarray(start, end);
+  // The file is read a chunk at a time from pos up to end (exclusive), so a
+  // range of a big file costs the range, not the file.
+  var pos = options.start || 0;
+  var end = options.end === undefined ? Infinity : options.end + 1;
 
-  var pos = 0;
+  function closeFd() {
+    if (fd === null) return;
+    try { fs.closeSync(fd); } catch (e) { /* already gone */ }
+    fd = null;
+  }
+
   var stream = new Readable({
     highWaterMark: hwm,
     encoding: options.encoding || null,
-    read: function () { pump(); }
+    read: function () { pump(); },
+    destroy: function (err, cb) { closeFd(); cb(err); }
   });
   stream.path = path;
 
   function pump() {
-    if (pos >= data.length) {
+    if (fd === null) return;
+    var want = Math.min(hwm, end - pos);
+    var chunk = Buffer.alloc(want);
+    var n;
+    try {
+      n = want > 0 ? fs.readSync(fd, chunk, 0, want, pos) : 0;
+    } catch (e) {
+      stream.destroy(e);
+      return;
+    }
+    if (n === 0) {
+      closeFd();
       stream.push(null);
       return;
     }
-    var chunk = data.subarray(pos, pos + hwm);
-    pos += chunk.length;
-    if (options.encoding) chunk = chunk.toString(options.encoding);
-    var ok = stream.push(chunk);
-    if (!ok) return; // read() calls pump again once the buffer drains
-    if (pos < data.length) process.nextTick(pump);
-    else stream.push(null);
+    pos += n;
+    var ok = stream.push(n < want ? chunk.subarray(0, n) : chunk);
+    if (ok) process.nextTick(pump); // else read() calls pump once the buffer drains
   }
 
   process.nextTick(pump);
@@ -717,14 +732,6 @@ function createWriteStream(path, options) {
       try {
         var enc = typeof encoding === 'string' ? encoding : (options.encoding || undefined);
         fs.writeSync(ensureOpen(), chunk, 0, chunk.length, null, enc);
-        cb();
-      } catch (e) {
-        cb(e);
-      }
-    },
-    final: function (cb) {
-      try {
-        if (fd !== null) { fs.fsyncSync(fd); }
         cb();
       } catch (e) {
         cb(e);

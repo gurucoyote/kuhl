@@ -529,6 +529,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "fs_error.js"},
 		{testdata, "fs_semantics.js"},
 		{testdata, "fs_encoding.js"},
+		{testdata, "fs_streams.js"},
 		{testdata, "shebang.js"},
 		{testdata, "streams_extra.js"},
 		{testdata, "assert_extra.js"},
