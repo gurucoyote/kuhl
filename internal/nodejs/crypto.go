@@ -1,14 +1,20 @@
 package nodejs
 
 import (
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/md5"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
-	"encoding/hex"
+	"fmt"
 	"hash"
+	"maps"
+	"math/big"
+	"slices"
+	"strings"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
@@ -31,82 +37,98 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		if h == nil {
 			panic(newJSError(rt, "Digest method not supported: "+alg, map[string]any{"code": "ERR_OSSL_EVP_UNSUPPORTED"}))
 		}
-		state := &hashState{}
-		o := rt.NewObject()
-		_ = o.Set("update", func(call goja.FunctionCall) goja.Value {
-			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
-			}
-			h.Write(argBytes(rt, arg(call, 0)))
-			return o
-		})
-		_ = o.Set("digest", func(call goja.FunctionCall) goja.Value {
-			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
-			}
-			state.done = true
-			sum := h.Sum(nil)
-			enc := argEncoding(call, 0)
-			if enc == "" {
-				return buffer.WrapBytes(rt, sum)
-			}
-			if enc == "hex" {
-				return rt.ToValue(hex.EncodeToString(sum))
-			}
-			s, ok := encodeString(sum, enc)
-			if !ok {
-				panic(rt.NewTypeError("Unknown encoding: " + enc))
-			}
-			return rt.ToValue(s)
-		})
-		return o
+		return newDigester(rt, h)
 	})
 
 	exports.Set("createHmac", func(call goja.FunctionCall) goja.Value {
 		alg := arg(call, 0).String()
-		key := argBytes(rt, unwrapKey(rt, exports, arg(call, 1)))
-		var h hash.Hash
-		switch alg {
-		case "sha256":
-			h = hmac.New(sha256.New, key)
-		case "sha512":
-			h = hmac.New(sha512.New, key)
-		case "sha1":
-			h = hmac.New(sha1.New, key)
-		case "md5":
-			h = hmac.New(md5.New, key)
-		default:
-			panic(newJSError(rt, "Digest method not supported: "+alg, map[string]any{"code": "ERR_OSSL_EVP_UNSUPPORTED"}))
+		if newHash(alg) == nil {
+			panic(invalidDigest(rt, alg))
 		}
-		state := &hashState{}
-		o := rt.NewObject()
-		_ = o.Set("update", func(call goja.FunctionCall) goja.Value {
-			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+		key := argBytes(rt, unwrapKey(rt, exports, arg(call, 1)))
+		return newDigester(rt, hmac.New(func() hash.Hash { return newHash(alg) }, key))
+	})
+
+	exports.Set("getHashes", func(call goja.FunctionCall) goja.Value {
+		return rt.ToValue(slices.Sorted(maps.Keys(hashes)))
+	})
+
+	pbkdf2Sync := func(call goja.FunctionCall) goja.Value {
+		alg := arg(call, 4).String()
+		if newHash(alg) == nil {
+			panic(invalidDigest(rt, alg))
+		}
+		iter, keyLen := int(arg(call, 2).ToInteger()), int(arg(call, 3).ToInteger())
+		if iter < 1 || keyLen < 0 || keyLen > 64<<20 {
+			panic(newRangeError(rt, "The value of \"iterations\" or \"keylen\" is out of range.", "ERR_OUT_OF_RANGE"))
+		}
+		key, err := pbkdf2.Key(func() hash.Hash { return newHash(alg) }, string(argBytes(rt, arg(call, 0))), argBytes(rt, arg(call, 1)), iter, keyLen)
+		if err != nil {
+			panic(newJSError(rt, err.Error(), nil))
+		}
+		return buffer.WrapBytes(rt, key)
+	}
+	exports.Set("pbkdf2Sync", pbkdf2Sync)
+	// shortcut: pbkdf2 derives on the loop and only delivers later; a worker goroutine when a caller needs a large iteration count.
+	exports.Set("pbkdf2", func(call goja.FunctionCall) goja.Value {
+		key := pbkdf2Sync(call)
+		nextTick(rt, arg(call, 5), goja.Null(), key)
+		return goja.Undefined()
+	})
+
+	// hkdfSync answers an ArrayBuffer, not a Buffer, as in Node.
+	hkdfSync := func(call goja.FunctionCall) goja.Value {
+		alg := arg(call, 0).String()
+		if newHash(alg) == nil {
+			panic(invalidDigest(rt, alg))
+		}
+		key, err := hkdf.Key(func() hash.Hash { return newHash(alg) }, argBytes(rt, unwrapKey(rt, exports, arg(call, 1))), argBytes(rt, arg(call, 2)), string(argBytes(rt, arg(call, 3))), int(arg(call, 4).ToInteger()))
+		if err != nil {
+			panic(newRangeError(rt, "Invalid key length", "ERR_CRYPTO_INVALID_KEYLEN"))
+		}
+		return rt.ToValue(rt.NewArrayBuffer(key))
+	}
+	exports.Set("hkdfSync", hkdfSync)
+	exports.Set("hkdf", func(call goja.FunctionCall) goja.Value {
+		key := hkdfSync(call)
+		nextTick(rt, arg(call, 5), goja.Null(), key)
+		return goja.Undefined()
+	})
+
+	// randomInt([min, ]max[, callback]): uniform in [min, max), as in Node.
+	exports.Set("randomInt", func(call goja.FunctionCall) goja.Value {
+		args := call.Arguments
+		var cb goja.Value
+		if n := len(args); n > 0 {
+			if _, ok := goja.AssertFunction(args[n-1]); ok {
+				cb, args = args[n-1], args[:n-1]
 			}
-			h.Write(argBytes(rt, arg(call, 0)))
-			return o
-		})
-		_ = o.Set("digest", func(call goja.FunctionCall) goja.Value {
-			if state.done {
-				panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
-			}
-			state.done = true
-			sum := h.Sum(nil)
-			enc := argEncoding(call, 0)
-			if enc == "" {
-				return buffer.WrapBytes(rt, sum)
-			}
-			if enc == "hex" {
-				return rt.ToValue(hex.EncodeToString(sum))
-			}
-			s, ok := encodeString(sum, enc)
-			if !ok {
-				panic(rt.NewTypeError("Unknown encoding: " + enc))
-			}
-			return rt.ToValue(s)
-		})
-		return o
+		}
+		lo, hi := int64(0), int64(0)
+		switch len(args) {
+		case 1:
+			hi = args[0].ToInteger()
+		case 2:
+			lo, hi = args[0].ToInteger(), args[1].ToInteger()
+		default:
+			panic(newJSError(rt, "The \"max\" argument must be a safe integer.", map[string]any{"code": "ERR_INVALID_ARG_TYPE"}))
+		}
+		if hi <= lo {
+			panic(newRangeError(rt, fmt.Sprintf("The value of \"max\" is out of range. It must be greater than the value of \"min\" (%d). Received %d", lo, hi), "ERR_OUT_OF_RANGE"))
+		}
+		if hi-lo > 1<<48-1 {
+			panic(newRangeError(rt, "The value of \"max - min\" is out of range. It must be <= 281474976710655.", "ERR_OUT_OF_RANGE"))
+		}
+		n, err := rand.Int(rand.Reader, big.NewInt(hi-lo))
+		if err != nil {
+			panic(newJSError(rt, err.Error(), nil))
+		}
+		v := rt.ToValue(lo + n.Int64())
+		if cb != nil {
+			nextTick(rt, cb, goja.Undefined(), v)
+			return goja.Undefined()
+		}
+		return v
 	})
 
 	exports.Set("randomBytes", func(call goja.FunctionCall) goja.Value {
@@ -272,20 +294,89 @@ func unwrapKey(rt *goja.Runtime, exports *goja.Object, v goja.Value) goja.Value 
 	return out
 }
 
-type hashState struct{ done bool }
+// hashes are the digests createHash, createHmac and pbkdf2 know, by Node's
+// lower-case name; newHash folds the case as OpenSSL does.
+var hashes = map[string]func() hash.Hash{
+	"md5":        md5.New,
+	"sha1":       sha1.New,
+	"sha":        sha1.New,
+	"sha224":     sha256.New224,
+	"sha256":     sha256.New,
+	"sha2-256":   sha256.New,
+	"sha384":     sha512.New384,
+	"sha512":     sha512.New,
+	"sha2-512":   sha512.New,
+	"sha512-224": sha512.New512_224,
+	"sha512-256": sha512.New512_256,
+}
 
 func newHash(alg string) hash.Hash {
-	switch alg {
-	case "sha256", "sha2-256":
-		return sha256.New()
-	case "sha512", "sha2-512":
-		return sha512.New()
-	case "sha1", "sha":
-		return sha1.New()
-	case "md5":
-		return md5.New()
+	if f := hashes[strings.ToLower(alg)]; f != nil {
+		return f()
 	}
 	return nil
+}
+
+func invalidDigest(rt *goja.Runtime, alg string) *goja.Object {
+	return newJSError(rt, "Invalid digest: "+alg, map[string]any{"code": "ERR_CRYPTO_INVALID_DIGEST"})
+}
+
+// newDigester is the object createHash and createHmac return: update(data[,
+// inputEncoding]) and digest([encoding]). The encodings are Buffer's (see
+// js/bootstrap.js), so hex, base64url, latin1 and the rest mean the same in
+// both places; an unknown one is utf8 on input and a Buffer on output, as in Node.
+func newDigester(rt *goja.Runtime, h hash.Hash) *goja.Object {
+	done := false
+	o := rt.NewObject()
+	_ = o.Set("update", func(call goja.FunctionCall) goja.Value {
+		if done {
+			panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+		}
+		data := arg(call, 0)
+		if goja.IsString(data) && isEncoding(rt, arg(call, 1)) {
+			data = callMethod(rt, rt.Get("Buffer"), "from", data, arg(call, 1))
+		}
+		h.Write(argBytes(rt, data))
+		return o
+	})
+	_ = o.Set("digest", func(call goja.FunctionCall) goja.Value {
+		if done {
+			panic(newJSError(rt, "Digest already called", map[string]any{"code": "ERR_CRYPTO_HASH_FINALIZED"}))
+		}
+		done = true
+		sum := buffer.WrapBytes(rt, h.Sum(nil))
+		if enc := arg(call, 0); isEncoding(rt, enc) {
+			return callMethod(rt, sum, "toString", enc)
+		}
+		return sum
+	})
+	return o
+}
+
+func isEncoding(rt *goja.Runtime, enc goja.Value) bool {
+	return goja.IsString(enc) && callMethod(rt, rt.Get("Buffer"), "isEncoding", enc).ToBoolean()
+}
+
+// callMethod calls this[method](args...) and turns a JS exception into a panic.
+func callMethod(rt *goja.Runtime, this goja.Value, method string, args ...goja.Value) goja.Value {
+	fn, ok := goja.AssertFunction(this.ToObject(rt).Get(method))
+	if !ok {
+		panic(rt.NewTypeError(method + " is not a function"))
+	}
+	v, err := fn(this, args...)
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// nextTick calls cb(args...) through process.nextTick, the way Node delivers
+// the callback of a call that finished synchronously.
+func nextTick(rt *goja.Runtime, cb goja.Value, args ...goja.Value) {
+	if _, ok := goja.AssertFunction(cb); !ok {
+		panic(newJSError(rt, "The \"callback\" argument must be of type function.", map[string]any{"code": "ERR_INVALID_ARG_TYPE"}))
+	}
+	callMethod(rt, rt.Get("process"), "nextTick", append([]goja.Value{cb}, args...)...)
 }
 
 func uuidV4() string {
