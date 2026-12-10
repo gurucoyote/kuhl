@@ -575,6 +575,9 @@ type clientResponse struct {
 	obj     *goja.Object
 	host    *liveHost
 	closed  bool
+	// failed says an error ended the body: then there is no 'end', or a
+	// truncated download would look complete.
+	failed bool
 	// cancel ends the request context; it is called once the body is over, so a
 	// timeout covers what it says it covers.
 	cancel context.CancelFunc
@@ -652,6 +655,7 @@ func (r *clientResponse) stream() {
 					if r.host != nil {
 						r.host.Go(func(rt *goja.Runtime) {
 							err := &bodyLimitError{max: httpMaxBodyBytes}
+							r.failed = true
 							r.emitTo("error", rt.NewGoError(err))
 							if r.onRequestError != nil {
 								r.onRequestError(err)
@@ -671,6 +675,7 @@ func (r *clientResponse) stream() {
 				if err != io.EOF && r.host != nil {
 					e := err
 					r.host.Go(func(rt *goja.Runtime) {
+						r.failed = true
 						r.emitTo("error", rt.NewGoError(e))
 					})
 				}
@@ -686,7 +691,9 @@ func (r *clientResponse) finish() {
 		return
 	}
 	r.closed = true
-	r.emitTo("end")
+	if !r.failed {
+		r.emitTo("end")
+	}
 	r.emitTo("close")
 	if r.cancel != nil {
 		r.cancel()

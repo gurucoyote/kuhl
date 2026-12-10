@@ -641,12 +641,13 @@ func TestHTTPBodyLimit(t *testing.T) {
 		}))
 	}
 	cases := []struct {
-		name string
-		size int
-		want string
+		name    string
+		size    int
+		want    string
+		wantEnd bool
 	}{
-		{"small", 1 << 20, "accepted: 200"},
-		{"over the cap", 65 << 20, "error: ERR_HTTP_BODY_LIMIT exceeds"},
+		{"small", 1 << 20, "accepted: 200", true},
+		{"over the cap", 65 << 20, "error: ERR_HTTP_BODY_LIMIT exceeds", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -666,6 +667,10 @@ func TestHTTPBodyLimit(t *testing.T) {
 			r := runEnv(t, testdata, []string{"HOST=" + host, "PORT=" + port}, "http_body_limit.js")
 			if !strings.Contains(r.stdout, c.want) {
 				t.Fatalf("want %q, got stdout %q stderr %q", c.want, r.stdout, r.stderr)
+			}
+			// A truncated body must not end like a complete one.
+			if got := strings.Contains(r.stdout, "end\n"); got != c.wantEnd {
+				t.Fatalf("end emitted %v, want %v: stdout %q", got, c.wantEnd, r.stdout)
 			}
 		})
 	}
