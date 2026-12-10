@@ -220,6 +220,10 @@ func newGCM(rt *goja.Runtime, exports *goja.Object, call goja.FunctionCall, decr
 		finished()
 		done = true
 		if decrypt {
+			// Without setAuthTag aead.Open would take the last 16 ciphertext bytes as the tag.
+			if tag == nil {
+				panic(newJSError(rt, "Unsupported state or unable to authenticate data", nil))
+			}
 			if _, err := aead.Open(nil, iv, append(append([]byte{}, seen...), tag...), aad); err != nil {
 				panic(newJSError(rt, "Unsupported state or unable to authenticate data", nil))
 			}
