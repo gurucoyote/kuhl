@@ -106,6 +106,9 @@ func newServerObject(rt *goja.Runtime, handler goja.Callable, conf *tls.Config) 
 func buildServer(obj *goja.Object, rt *goja.Runtime, handler goja.Callable, conf *tls.Config) *serverState {
 	st := &serverState{rt: rt, host: hostOf(rt), obj: obj, handler: handler, tlsConf: conf, listen: map[string][]goja.Callable{}}
 	installServerMethods(st)
+	// A server the script left open must not outlive its run: the port stays
+	// bound, and serverStates keeps it and its runtime.
+	st.host.OnClose(func() { st.shutdown() })
 	return st
 }
 
@@ -126,6 +129,12 @@ var serverStates = struct {
 func rememberServer(obj *goja.Object, st *serverState) {
 	serverStates.Lock()
 	serverStates.m[obj] = st
+	serverStates.Unlock()
+}
+
+func forgetServer(obj *goja.Object) {
+	serverStates.Lock()
+	delete(serverStates.m, obj)
 	serverStates.Unlock()
 }
 
@@ -339,17 +348,21 @@ func (st *serverState) listenOn(call goja.FunctionCall) {
 	}
 }
 
-func (st *serverState) closeServer(call goja.FunctionCall) {
+// shutdown stops listening and drops the server from serverStates. It touches
+// no JavaScript, so the host's close can call it after the run. It reports
+// whether the server was still open.
+func (st *serverState) shutdown() bool {
 	st.mu.Lock()
 	if st.closed {
 		st.mu.Unlock()
-		return
+		return false
 	}
 	st.closed = true
 	ln, srv, keep := st.ln, st.srv, st.keep
 	st.ln, st.keep = nil, nil
 	st.mu.Unlock()
 
+	forgetServer(st.obj)
 	if keep != nil && st.host != nil {
 		st.host.loop.ClearInterval(keep)
 	}
@@ -358,6 +371,13 @@ func (st *serverState) closeServer(call goja.FunctionCall) {
 	}
 	if srv != nil {
 		_ = srv.Close()
+	}
+	return true
+}
+
+func (st *serverState) closeServer(call goja.FunctionCall) {
+	if !st.shutdown() {
+		return
 	}
 	// Like node: the callback and 'close' come on a later turn, so a listener
 	// added right after close() still hears it, and the callback gets no error.
@@ -391,7 +411,8 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 	var once sync.Once
 	finish := func() { once.Do(func() { close(done) }) }
 
-	st.host.Go(func(rt *goja.Runtime) {
+	// After the run ended nobody answers: say so instead of waiting forever.
+	if !st.host.Go(func(rt *goja.Runtime) {
 		req := newIncomingMessage(st, rt, r)
 		res := newServerResponse(st, rt, w, req)
 		req.res = res
@@ -419,7 +440,10 @@ func (st *serverState) serve(w http.ResponseWriter, r *http.Request) {
 		if res.ended {
 			finish()
 		}
-	})
+	}) {
+		http.Error(w, "kuhl: the script has ended", http.StatusServiceUnavailable)
+		return
+	}
 	select {
 	case <-done:
 	case <-r.Context().Done():

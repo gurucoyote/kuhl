@@ -61,7 +61,9 @@ Laufzeit:
 - `process.on("exit")` auch nach `process.exit` aus einem Timer, nach einem
   Fehler und einer unbehandelten Ablehnung; `beforeExit`, wenn der Loop leer
   läuft. `Options.Timeout` beendet auch einen Lauf, der nur wartet (Server,
-  Anfrage, langer Timer); dann laufen keine `exit`-Handler.
+  Anfrage, langer Timer); dann laufen keine `exit`-Handler. Server und
+  Sockets (`http`, `net`, `dgram`), die ein Skript offen lässt, schließen mit
+  seinem Lauf.
 - `require`: CommonJS, relativ zur anfordernden Datei, node_modules-Suche nach
   oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungsmap,
   Subpfade wie `pkg/sync`, Sternchen-Muster wie `./features/*`), `index.js`,

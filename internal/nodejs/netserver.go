@@ -141,11 +141,11 @@ func netListen(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 	l := &netListener{rt: rt, host: hostOf(rt), ln: ln, conf: conf, onConn: onConn}
 	obj := rt.NewObject()
 	l.obj = obj
-	_ = obj.Set("close", func(goja.FunctionCall) goja.Value {
+	shutdown := func() {
 		l.mu.Lock()
 		if l.closed {
 			l.mu.Unlock()
-			return goja.Undefined()
+			return
 		}
 		l.closed = true
 		keep := l.keep
@@ -154,6 +154,11 @@ func netListen(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 			l.host.loop.ClearInterval(keep)
 		}
 		_ = ln.Close()
+	}
+	// A listener the script left open must not outlive its run.
+	l.host.OnClose(shutdown)
+	_ = obj.Set("close", func(goja.FunctionCall) goja.Value {
+		shutdown()
 		return goja.Undefined()
 	})
 	_ = obj.Set("address", func(goja.FunctionCall) goja.Value {

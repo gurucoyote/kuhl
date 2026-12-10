@@ -43,6 +43,27 @@ type dgramSocket struct {
 	closed      bool
 }
 
+// shutdown closes the socket without touching JavaScript, so the host's close
+// can call it after the run. It reports whether the socket was still open.
+func (s *dgramSocket) shutdown() bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	s.closed = true
+	conn, keep := s.conn, s.keep
+	s.keep = nil
+	s.mu.Unlock()
+	if keep != nil && s.host != nil {
+		s.host.loop.ClearInterval(keep)
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return true
+}
+
 func dgramCreate(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 	s := &dgramSocket{rt: rt, host: hostOf(rt)}
 	s.onMessage, _ = goja.AssertFunction(call.Argument(0))
@@ -52,6 +73,8 @@ func dgramCreate(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 
 	obj := rt.NewObject()
 	s.obj = obj
+	// A socket the script left open must not outlive its run.
+	s.host.OnClose(func() { s.shutdown() })
 
 	_ = obj.Set("bind", func(call goja.FunctionCall) goja.Value {
 		port := int(call.Argument(0).ToInteger())
@@ -157,22 +180,9 @@ func dgramCreate(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 	})
 
 	_ = obj.Set("close", func(goja.FunctionCall) goja.Value {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return obj
+		if s.shutdown() {
+			s.emit("close")
 		}
-		s.closed = true
-		conn, keep := s.conn, s.keep
-		s.keep = nil
-		s.mu.Unlock()
-		if keep != nil && s.host != nil {
-			s.host.loop.ClearInterval(keep)
-		}
-		if conn != nil {
-			_ = conn.Close()
-		}
-		s.emit("close")
 		return obj
 	})
 
