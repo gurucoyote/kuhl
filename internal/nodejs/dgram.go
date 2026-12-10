@@ -116,6 +116,14 @@ func dgramCreate(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 			s.conn = c
 			conn = c
 			s.mu.Unlock()
+			// An implicitly bound socket is a handle too: the answer to this
+			// datagram must not be lost because the loop drained first.
+			if s.host != nil && s.keep == nil {
+				s.keep = s.host.loop.SetInterval(func(*goja.Runtime) {}, 100*time.Millisecond)
+			}
+			// The read loop belongs to the socket, not to bind(): a socket that
+			// only sends must still see the answer.
+			go s.readLoop()
 		}
 		to, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, itoa(port)))
 		if err != nil {

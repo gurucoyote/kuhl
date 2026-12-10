@@ -59,6 +59,28 @@ Socket.prototype.bind = function () {
   return this;
 };
 
+// connect stores the peer: UDP has no connection, so the socket simply
+// remembers where a send without a port goes. The kernel-level filtering node
+// gets from connect() is not reproduced.
+Socket.prototype.connect = function (port, address, callback) {
+  if (typeof address === "function") {
+    callback = address;
+    address = "";
+  }
+  this._peer = { port: Number(port), address: address || "" };
+  var self = this;
+  process.nextTick(function () {
+    self.emit("connect");
+    if (typeof callback === "function") callback(null, self);
+  });
+  return this;
+};
+
+Socket.prototype.disconnect = function () {
+  this._peer = null;
+  return this;
+};
+
 Socket.prototype.send = function () {
   var args = Array.prototype.slice.call(arguments);
   // node: send(msg, port[, address][, callback]) or send(msg[, offset, length][, port][, address][, callback])
@@ -68,6 +90,10 @@ Socket.prototype.send = function () {
   while (args.length > 2) args.shift();
   var port = typeof args[0] === "number" ? args[0] : 0;
   var address = typeof args[1] === "string" ? args[1] : "";
+  if (!port && this._peer) {
+    port = this._peer.port;
+    address = address || this._peer.address;
+  }
   this._handle.send(msg, port, address, callback);
   return this;
 };

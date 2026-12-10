@@ -59,15 +59,25 @@ function reverse(ip, callback) {
   bridge.reverse(String(ip), callback);
 }
 
+// lookupService answers (err, hostname, service); the service name comes from
+// /etc/services, the number when the port is not listed.
 function lookupService(address, port, callback) {
   var cb = typeof port === "function" ? port : callback;
-  if (typeof cb === "function") {
+  var p = typeof port === "function" ? 0 : Number(port);
+  if (typeof cb !== "function") throw new TypeError("dns.lookupService requires a callback");
+  if (!bridge) {
     process.nextTick(function () {
-      cb(new Error("dns.lookupService is not available in kuhl: no reverse service lookup"));
+      cb(new Error("dns.lookupService is not available in kuhl: no resolver"));
     });
     return;
   }
-  throw new Error("dns.lookupService is not available in kuhl: no reverse service lookup");
+  bridge.lookupService(String(address), p, function (err, pair) {
+    if (err) {
+      cb(err);
+      return;
+    }
+    cb(null, pair[0], pair[1]);
+  });
 }
 
 function promisify(fn) {
@@ -117,8 +127,11 @@ module.exports = {
   getServers: function () {
     return bridge ? bridge.servers() : [];
   },
-  setServers: function () {
-    throw new Error("dns.setServers is not available in kuhl: Go's resolver keeps its own list");
+  setServers: function (servers) {
+    if (!Array.isArray(servers) || servers.length === 0) {
+      throw new TypeError("dns.setServers needs a non-empty array of addresses");
+    }
+    bridge.setServers(servers);
   },
   promises: promises,
 };

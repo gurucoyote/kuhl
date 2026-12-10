@@ -362,3 +362,26 @@ func runScript(t *testing.T, bin, script string) string {
 	sort.Strings(lines)
 	return strings.Join(lines, "\n")
 }
+
+// TestDgramConnect sends through a connected socket, without a port on send.
+func TestDgramConnect(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	for _, server := range []struct{ name, bin string }{{"kuhl", nodeBin}, {"node", node}} {
+		port := startServerIn(t, server.bin, testdata, "dgram_echo.js")
+		for _, client := range []struct{ name, bin string }{{"kuhl", nodeBin}, {"node", node}} {
+			cmd := exec.Command(client.bin, "dgram_connect.js")
+			cmd.Dir = testdata
+			cmd.Env = append(os.Environ(), "PORT="+port)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s client at %s server: %v\n%s", client.name, server.name, err, out)
+			}
+			if got := strings.TrimSpace(string(out)); got != "got echo:ping" {
+				t.Fatalf("%s client at %s server: %q", client.name, server.name, got)
+			}
+		}
+	}
+}

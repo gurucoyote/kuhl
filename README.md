@@ -68,9 +68,9 @@ Laufzeit:
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
   PEM, PKCS#1 v1.5 und OAEP, `constants`), `buffer`, `url`, `process`,
   `console`, `string_decoder`, `tty`, `dns` (lookup mit all/family, resolve for
-  A, AAAA, CNAME, NS, MX, TXT, SRV, PTR, reverse, getServers, promises),
-  `dgram` (createSocket, bind, send, der Empfang als message mit Buffer und
-  rinfo)
+  A, AAAA, CNAME, NS, MX, TXT, SRV, PTR, reverse, lookupService, getServers und
+  setServers, promises), `dgram` (createSocket, bind, send, connect mit
+  gemerktem Gegenueber, der Empfang als message mit Buffer und rinfo)
 - Kindprozesse nur auf Ansage: `require("child_process")` gibt es seit der
   Playwright-Arbeit, aber gestartet wird nur, was in der Kommandozeile steht
   (`--allow-process <name>`, wiederholbar). Keine Shell (`shell: true` wird
@@ -547,9 +547,9 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   `dgram` schickt und empfaengt UDP, `http2` spricht h2 und h2c in beiden
   Richtungen (createServer, createSecureServer mit allowHTTP1, connect, request
   mit Schreibstrom, response/data/end); `http`/`https` dienen als Client und als
-  Server. `dns.resolve` kennt kein
-  SOA, `dns.setServers` und `dns.lookupService` werfen; UDP kennt kein
-  Multicast-Tuning, `dgram.connect` fehlt.
+  Server. `dns.resolve` kennt kein SOA, UDP kennt kein Multicast-Tuning,
+  `dgram.connect` merkt sich nur das Gegenueber (der Kernel filtert keine
+  fremden Absender, anders als in Node).
 - `worker_threads`, `cluster`
 - ESM (`import`), native addons; npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht (kein `fetch`, kein

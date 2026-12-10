@@ -20,11 +20,36 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/eventloop"
 )
+
+// dnsServers holds the list set by dns.setServers; empty means the resolver
+// reads /etc/resolv.conf as usual.
+var dnsServers struct {
+	sync.Mutex
+	list []string
+}
+
+// dnsResolver answers from the configured servers, or from Go's default one.
+func dnsResolver() *net.Resolver {
+	dnsServers.Lock()
+	list := append([]string(nil), dnsServers.list...)
+	dnsServers.Unlock()
+	if len(list) == 0 {
+		return net.DefaultResolver
+	}
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "udp", net.JoinHostPort(list[0], "53"))
+		},
+	}
+}
 
 func installDNS(rt *goja.Runtime) {
 	_ = rt.Set("__kuhlDns", map[string]any{
@@ -51,7 +76,7 @@ func installDNS(rt *goja.Runtime) {
 			ip := arg(call, 0).String()
 			cb, _ := goja.AssertFunction(call.Argument(1))
 			runDNS(rt, cb, func() (goja.Value, error) {
-				names, err := net.DefaultResolver.LookupAddr(dnsContext(), ip)
+				names, err := dnsResolver().LookupAddr(dnsContext(), ip)
 				if err != nil {
 					return nil, err
 				}
@@ -63,7 +88,60 @@ func installDNS(rt *goja.Runtime) {
 			return goja.Undefined()
 		},
 		"servers": func(goja.FunctionCall) goja.Value {
+			dnsServers.Lock()
+			list := append([]string(nil), dnsServers.list...)
+			dnsServers.Unlock()
+			if len(list) > 0 {
+				return rt.ToValue(list)
+			}
 			return rt.ToValue(resolvConfServers())
+		},
+		"setServers": func(call goja.FunctionCall) goja.Value {
+			// getServers hands out a []string through goja, a script often an
+			// []any; both have to pass.
+			var raw []any
+			switch v := call.Argument(0).Export().(type) {
+			case []any:
+				raw = v
+			case []string:
+				for _, s := range v {
+					raw = append(raw, s)
+				}
+			default:
+				panic(rt.NewTypeError("dns.setServers needs an array of addresses"))
+			}
+			list := make([]string, 0, len(raw))
+			for _, v := range raw {
+				ip := fmt.Sprint(v)
+				if _, _, err := net.SplitHostPort(ip); err != nil {
+					ip = net.JoinHostPort(ip, "53")
+				}
+				if _, _, err := net.SplitHostPort(ip); err != nil {
+					panic(rt.NewTypeError("dns.setServers: not an address: " + fmt.Sprint(v)))
+				}
+				list = append(list, ip)
+			}
+			dnsServers.Lock()
+			dnsServers.list = list
+			dnsServers.Unlock()
+			return goja.Undefined()
+		},
+		"lookupService": func(call goja.FunctionCall) goja.Value {
+			ip := arg(call, 0).String()
+			port := int(call.Argument(1).ToInteger())
+			cb, _ := goja.AssertFunction(call.Argument(2))
+			runDNS(rt, cb, func() (goja.Value, error) {
+				names, err := dnsResolver().LookupAddr(dnsContext(), ip)
+				if err != nil {
+					return nil, err
+				}
+				host := ""
+				if len(names) > 0 {
+					host = strings.TrimSuffix(names[0], ".")
+				}
+				return rt.ToValue([]any{host, serviceName(port)}), nil
+			})
+			return goja.Undefined()
 		},
 	})
 }
@@ -114,7 +192,7 @@ func dnsContext() context.Context {
 }
 
 func dnsLookupValue(rt *goja.Runtime, host string, family int, all bool) (goja.Value, error) {
-	addrs, err := net.DefaultResolver.LookupIPAddr(dnsContext(), host)
+	addrs, err := dnsResolver().LookupIPAddr(dnsContext(), host)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +220,7 @@ func dnsLookupValue(rt *goja.Runtime, host string, family int, all bool) (goja.V
 }
 
 func dnsResolveValue(rt *goja.Runtime, host, rrtype string) (goja.Value, error) {
-	res := net.DefaultResolver
+	res := dnsResolver()
 	ctx := dnsContext()
 	switch rrtype {
 	case "A", "AAAA":
@@ -237,10 +315,12 @@ func dnsErrorValue(rt *goja.Runtime, err error) goja.Value {
 		switch {
 		case de.IsTimeout:
 			code, errno, syscall = "ETIMEOUT", -3, "getaddrinfo"
+		case de.IsNotFound || strings.Contains(strings.ToLower(de.Err), "no such host"):
+			// Before IsTemporary: a missing name can carry both flags, and
+			// node reports ENOTFOUND for it.
+			code, errno = "ENOTFOUND", -2
 		case de.IsTemporary:
 			code, errno, syscall = "EAI_AGAIN", -3, "getaddrinfo"
-		case de.IsNotFound:
-			code, errno = "ENOTFOUND", -2
 		}
 	}
 	v := rt.NewGoError(err)
@@ -249,6 +329,29 @@ func dnsErrorValue(rt *goja.Runtime, err error) goja.Value {
 	_ = o.Set("errno", errno)
 	_ = o.Set("syscall", syscall)
 	return o
+}
+
+// serviceName turns a port into its service name the way /etc/services lists
+// it; node's lookupService does the same and falls back to the number.
+func serviceName(port int) string {
+	b, err := os.ReadFile("/etc/services")
+	if err == nil {
+		want := fmt.Sprint(port)
+		for _, line := range strings.Split(string(b), "\n") {
+			if i := strings.Index(line, "#"); i >= 0 {
+				line = line[:i]
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			pp := strings.Split(fields[1], "/")
+			if len(pp) == 2 && pp[0] == want {
+				return fields[0]
+			}
+		}
+	}
+	return fmt.Sprint(port)
 }
 
 // resolvConfServers reads the nameservers the way node's dns.getServers reports
