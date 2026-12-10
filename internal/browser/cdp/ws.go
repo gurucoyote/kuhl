@@ -30,6 +30,11 @@ import (
 
 // wsConn is one WebSocket connection, client side: text frames only, one
 // message per write, fragments read until FIN.
+// maxFrameBytes caps one frame and one joined message. The length comes off
+// the wire: a hostile or broken peer must not be able to make this process
+// allocate an arbitrary buffer.
+const maxFrameBytes = 64 << 20
+
 type wsConn struct {
 	conn net.Conn
 	// br keeps the handshake reader: the response and the first frames can
@@ -166,9 +171,12 @@ func (c *wsConn) ReadMessage() ([]byte, error) {
 			return nil, err
 		}
 		switch opcode {
-		case 0x1: // text
-			msg = append(msg, payload...)
-		case 0x0: // continuation
+		case 0x1, 0x0: // text, continuation
+			// Each frame is capped in readFrame; the joined message is too, or a
+			// peer could send endless continuation frames.
+			if len(msg)+len(payload) > maxFrameBytes {
+				return nil, fmt.Errorf("websocket message over %d bytes", maxFrameBytes)
+			}
 			msg = append(msg, payload...)
 		case 0x8: // close
 			c.closeFrame()
@@ -219,9 +227,6 @@ func (c *wsConn) readFrame() (bool, byte, []byte, error) {
 			return false, 0, nil, err
 		}
 	}
-	// The length comes off the wire: a hostile or broken peer must not be able
-	// to make this process allocate an arbitrary buffer.
-	const maxFrameBytes = 64 << 20
 	if n < 0 || n > maxFrameBytes {
 		return false, 0, nil, fmt.Errorf("websocket frame of %d bytes is out of range", n)
 	}

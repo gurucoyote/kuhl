@@ -11,5 +11,5 @@
 # Copy with scripts/cdp-sync.sh (pull, push or check; the other repository
 # is suntoad).
 
-sha256  ws.go       b26615955ca3b7c4253943abd5fdb0521db8fc4db4c185fd262c4ee88d2657de
+sha256  ws.go       25166c3cdca0a7506d0b28980764bd80a4756c8d932e11b015192cf012bd5d70
 sha256  client.go   57852d001ee74185352d4a129de3ac4f7d89c76d0d84ae03f0b7268a573d6b67
