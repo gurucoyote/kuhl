@@ -493,13 +493,18 @@
   // transform and flush run at the right moments. Playwright uses these for its
   // SSE transport; the CDP pipe does not need them, but the class must exist and
   // must be extendable.
-  function ReadableStream(source) {
+  function ReadableStream(source, strategy) {
     this._queue = [];
     this._waiters = [];
     this._closed = false;
     this._errored = null;
-    this._lock = null;
+    this._pulling = false;
+    this._pullAgain = false;
     this.locked = false;
+    var hwm = strategy && strategy.highWaterMark !== undefined ? strategy.highWaterMark : 1;
+    var sizeFn = strategy && typeof strategy.size === "function" ? strategy.size : function () { return 1; };
+    this._hwm = hwm;
+    this._size = sizeFn;
     var self = this;
     var controller = {
       enqueue: function (chunk) {
@@ -510,6 +515,9 @@
         } else {
           self._queue.push(chunk);
         }
+        // Backpressure the node way: while there is room below the high water
+        // mark, the source is asked for more.
+        if (self._desiredSize() > 0) self._schedulePull();
       },
       close: function () {
         if (self._closed || self._errored) return;
@@ -522,63 +530,154 @@
         while (self._waiters.length) self._waiters.shift().reject(e);
       },
     };
+    Object.defineProperty(controller, "desiredSize", {
+      get: function () { return self._desiredSize(); },
+    });
     this._controller = controller;
     if (source && typeof source.start === "function") {
       source.start(controller);
     }
     if (source && typeof source.cancel === "function") this._onCancel = source.cancel;
-    this._sourcePull = source && source.pull;
+    this._sourcePull = source && typeof source.pull === "function" ? source.pull : null;
+    // start may already have filled the queue; pull only if there is room.
+    if (this._desiredSize() > 0 && this._sourcePull) this._schedulePull();
   }
-  ReadableStream.prototype.getReader = function () {
+  ReadableStream.prototype._desiredSize = function () {
+    if (this._errored) return null;
+    if (this._closed) return 0;
+    var queued = 0;
+    for (var i = 0; i < this._queue.length; i++) queued += this._size(this._queue[i]);
+    return this._hwm - queued;
+  };
+  ReadableStream.prototype._schedulePull = function () {
     var self = this;
+    if (!this._sourcePull || this._closed || this._errored) return;
+    if (this._pulling) {
+      this._pullAgain = true;
+      return;
+    }
+    this._pulling = true;
+    Promise.resolve().then(function () {
+      if (self._closed || self._errored) {
+        self._pulling = false;
+        return;
+      }
+      var r;
+      try {
+        r = self._sourcePull(self._controller);
+      } catch (e) {
+        self._pulling = false;
+        self._controller.error(e);
+        return;
+      }
+      Promise.resolve(r).then(function () {
+        self._pulling = false;
+        if (self._pullAgain) {
+          self._pullAgain = false;
+          self._schedulePull();
+        }
+      }, function (e) {
+        self._pulling = false;
+        self._controller.error(e);
+      });
+    });
+  };
+  function ReadableStreamDefaultReader(stream) {
+    this._stream = stream;
+    var self = this;
+    this.closed = new Promise(function () {});
+  }
+  ReadableStreamDefaultReader.prototype.read = function () {
+    return this._stream._read();
+  };
+  ReadableStreamDefaultReader.prototype.cancel = function (reason) {
+    return this._stream.cancel(reason);
+  };
+  ReadableStreamDefaultReader.prototype.releaseLock = function () {
+    this._stream.locked = false;
+  };
+  // node's default reader answers desiredSize with undefined; the controller
+  // carries the number.
+  ReadableStreamDefaultReader.prototype[Symbol.toStringTag] = "ReadableStreamDefaultReader";
+  G.ReadableStreamDefaultReader = ReadableStreamDefaultReader;
+
+  ReadableStream.prototype.getReader = function (options) {
     if (this.locked) throw new TypeError("ReadableStream is locked to a reader");
+    if (options && options.mode === "byob") {
+      throw new TypeError("readable byte streams are not available in kuhl");
+    }
     this.locked = true;
-    var reader = {
-      read: function () {
-        return self._read();
-      },
-      cancel: function (reason) {
-        self._closed = true;
-        if (self._onCancel) self._onCancel(reason);
-        return Promise.resolve();
-      },
-      releaseLock: function () {
-        self.locked = false;
-      },
-      closed: new Promise(function () {}),
-    };
-    return reader;
+    return new ReadableStreamDefaultReader(this);
   };
   ReadableStream.prototype._read = function () {
-    var self = this;
-    if (this._queue.length) return Promise.resolve({ value: this._queue.shift(), done: false });
+    if (this._queue.length) {
+      var value = this._queue.shift();
+      // A read frees room; pull before the reader's promise settles, so the
+      // order matches node: pull, then the chunk.
+      if (this._desiredSize() > 0) this._schedulePull();
+      return Promise.resolve({ value: value, done: false });
+    }
     if (this._errored) return Promise.reject(this._errored);
     if (this._closed) return Promise.resolve({ value: undefined, done: true });
+    var self = this;
     return new Promise(function (resolve, reject) {
       self._waiters.push({ resolve: resolve, reject: reject });
-      if (self._sourcePull) {
-        try { self._sourcePull(self._controller); } catch (e) { reject(e); }
-      }
+      if (self._desiredSize() > 0) self._schedulePull();
     });
   };
   ReadableStream.prototype.pipeTo = function (dest, options) {
-    var self = this;
+    options = options || {};
     var writer = typeof dest.getWriter === "function" ? dest.getWriter() : dest;
     var reader = this.getReader();
-    return new Promise(function (resolve, reject) {
+    var signal = options.signal;
+    if (signal && signal.aborted) {
+      // a DOMException in node: name AbortError, numeric code 20
+      var err = new Error("The operation was aborted");
+      err.name = "AbortError";
+      err.code = 20;
+      return Promise.reject(err);
+    }
+    var aborted = false;
+    var onAbort = null;
+    var done = new Promise(function (resolve, reject) {
       function step() {
+        if (aborted) return;
         reader.read().then(function (r) {
+          if (aborted) return;
           if (r.done) {
-            return Promise.resolve(writer.close ? writer.close() : undefined).then(resolve, reject);
+            if (options.preventClose) {
+              resolve();
+              return;
+            }
+            Promise.resolve(writer.close ? writer.close() : undefined).then(resolve, reject);
+            return;
           }
           Promise.resolve(writer.write(r.value)).then(step, reject);
         }, reject);
       }
       step();
+      if (signal && typeof signal.addEventListener === "function") {
+        onAbort = function () {
+          aborted = true;
+          var e = new Error("The operation was aborted");
+          e.name = "AbortError";
+          e.code = 20;
+          reader.cancel(e);
+          if (writer.abort) writer.abort(e);
+          reject(e);
+        };
+        signal.addEventListener("abort", onAbort);
+      }
     });
+    if (signal && typeof signal.removeEventListener === "function") {
+      done.then(function () { signal.removeEventListener("abort", onAbort); }, function () {
+        signal.removeEventListener("abort", onAbort);
+      });
+    }
+    return done;
   };
-  ReadableStream.prototype.pipeThrough = function (transform) {
-    var p = this.pipeTo(transform.writable);
+  ReadableStream.prototype.pipeThrough = function (transform, options) {
+    var p = this.pipeTo(transform.writable, options);
     if (p && typeof p.catch === "function") p.catch(function () {});
     return transform.readable;
   };
@@ -597,40 +696,71 @@
   G.ReadableStream = ReadableStream;
   G.ReadableStream.prototype[Symbol.toStringTag] = "ReadableStream";
 
-  function WritableStream(sink) {
+  function WritableStream(sink, strategy) {
     this._sink = sink || {};
     this.locked = false;
+    this._hwm = strategy && strategy.highWaterMark !== undefined ? strategy.highWaterMark : 1;
+    this._writing = 0;
   }
-  WritableStream.prototype.getWriter = function () {
+  function WritableStreamDefaultWriter(stream) {
+    this._stream = stream;
+    this.ready = Promise.resolve();
+    this.closed = new Promise(function () {});
+    this._started = false;
+  }
+  WritableStreamDefaultWriter.prototype._begin = function () {
+    var stream = this._stream;
+    if (this._started) return Promise.resolve();
+    this._started = true;
+    if (stream._sink && typeof stream._sink.start === "function") {
+      return Promise.resolve(stream._sink.start());
+    }
+    return Promise.resolve();
+  };
+  WritableStreamDefaultWriter.prototype.write = function (chunk) {
+    var stream = this._stream;
     var self = this;
+    return this._begin().then(function () {
+      if (stream._sink && typeof stream._sink.write === "function") {
+        stream._writing++;
+        return Promise.resolve(stream._sink.write(chunk)).then(function (r) {
+          stream._writing--;
+          return r;
+        }, function (e) {
+          stream._writing--;
+          throw e;
+        });
+      }
+    });
+  };
+  WritableStreamDefaultWriter.prototype.close = function () {
+    var stream = this._stream;
+    return this._begin().then(function () {
+      if (stream._sink && typeof stream._sink.close === "function") {
+        return stream._sink.close();
+      }
+    });
+  };
+  WritableStreamDefaultWriter.prototype.abort = function (reason) {
+    var stream = this._stream;
+    if (stream._sink && typeof stream._sink.abort === "function") {
+      return Promise.resolve(stream._sink.abort(reason));
+    }
+    return Promise.resolve();
+  };
+  WritableStreamDefaultWriter.prototype.releaseLock = function () {
+    this._stream.locked = false;
+  };
+  Object.defineProperty(WritableStreamDefaultWriter.prototype, "desiredSize", {
+    get: function () { return this._stream._hwm - this._stream._writing; },
+  });
+  WritableStreamDefaultWriter.prototype[Symbol.toStringTag] = "WritableStreamDefaultWriter";
+  G.WritableStreamDefaultWriter = WritableStreamDefaultWriter;
+
+  WritableStream.prototype.getWriter = function () {
     if (this.locked) throw new TypeError("WritableStream is locked to a writer");
     this.locked = true;
-    var started = false;
-    function begin() {
-      if (started) return Promise.resolve();
-      started = true;
-      if (typeof self._sink.start === "function") return Promise.resolve(self._sink.start());
-      return Promise.resolve();
-    }
-    return {
-      write: function (chunk) {
-        return begin().then(function () {
-          if (typeof self._sink.write === "function") return self._sink.write(chunk);
-        });
-      },
-      close: function () {
-        return begin().then(function () {
-          if (typeof self._sink.close === "function") return self._sink.close();
-        });
-      },
-      abort: function (reason) {
-        if (typeof self._sink.abort === "function") return Promise.resolve(self._sink.abort(reason));
-        return Promise.resolve();
-      },
-      releaseLock: function () { self.locked = false; },
-      closed: new Promise(function () {}),
-      ready: Promise.resolve(),
-    };
+    return new WritableStreamDefaultWriter(this);
   };
   G.WritableStream = WritableStream;
   G.WritableStream.prototype[Symbol.toStringTag] = "WritableStream";
@@ -834,8 +964,6 @@
     Object.defineProperty(fn, "name", { value: name });
     return fn;
   }
-  G.ReadableStreamDefaultReader = notSupported("ReadableStreamDefaultReader");
-  G.WritableStreamDefaultWriter = notSupported("WritableStreamDefaultWriter");
   G.ReadableStreamDefaultController = notSupported("ReadableStreamDefaultController");
   G.WritableStreamDefaultController = notSupported("WritableStreamDefaultController");
   G.TransformStreamDefaultController = notSupported("TransformStreamDefaultController");
