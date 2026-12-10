@@ -137,7 +137,7 @@ Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 events, fs, fs/promises, http, https, net, tls, zlib, dns, constants, http2,
 module, async_hooks, readline, child_process, os, path, path/posix, path/win32,
 process, punycode, stream, string_decoder, sys, timers, tty, url, util,
-querystring, diagnostics_channel, sqlite.
+util/types, querystring, diagnostics_channel, sqlite.
 
 path/win32 ist nicht der Host: es antwortet auf jeder Plattform mit
 Backslashes, Laufwerken und ";" als Listen-Trenner, wie node es tut; path,
@@ -180,8 +180,7 @@ Welche Fassung welche Browser in welcher Revision lädt und wo die Pakete liegen
 steht in `docs/playwright-install.md`.
 
 
-Es fehlen unter anderem: util/types, dgram, perf_hooks,
-worker_threads, vm, v8.
+Es fehlen unter anderem: dgram, perf_hooks, worker_threads, vm, v8.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
 
@@ -608,7 +607,7 @@ Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
 einem Node-Ersatz.
 
 Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
-Politik): querystring, util/types.
+Politik): perf_hooks, vm, v8.
 
 ## Plattformen und CI
 

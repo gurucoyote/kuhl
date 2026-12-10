@@ -173,24 +173,8 @@ function deprecate(fn, message) {
   };
 }
 
-var types = {
-  isDate: function (v) { return v instanceof Date; },
-  isRegExp: function (v) { return v instanceof RegExp; },
-  isNativeError: function (v) { return v instanceof Error; },
-  isPromise: function (v) { return v instanceof Promise; },
-  isArrayBuffer: function (v) { return v instanceof ArrayBuffer; },
-  isTypedArray: function (v) { return v instanceof Uint8Array || v instanceof Int8Array ||
-    v instanceof Uint16Array || v instanceof Int16Array || v instanceof Uint32Array ||
-    v instanceof Int32Array || v instanceof Float32Array || v instanceof Float64Array; },
-  isUint8Array: function (v) { return v instanceof Uint8Array; },
-  isMap: function (v) { return v instanceof Map; },
-  isSet: function (v) { return v instanceof Set; },
-  isFunction: function (v) { return typeof v === 'function'; },
-  isString: function (v) { return typeof v === 'string'; },
-  isNumber: function (v) { return typeof v === 'number'; },
-  isObject: function (v) { return v !== null && typeof v === 'object'; },
-  isNullOrUndefined: function (v) { return v === null || v === undefined; }
-};
+// util.types is node:util/types, the same object: packages compare them.
+var types = require("util/types");
 
 module.exports = {
   inherits: inherits,

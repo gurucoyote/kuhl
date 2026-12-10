@@ -18,6 +18,7 @@ import (
 var coreModules = map[string]bool{
 	"fs": true, "fs/promises": true,
 	"path": true, "path/posix": true, "path/win32": true,
+	"util/types": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
 	"buffer": true,
@@ -59,6 +60,7 @@ var coreModules = map[string]bool{
 var slashedModules = map[string]string{
 	"stream/promises": "stream_promises",
 	"assert/strict":   "assert_strict",
+	"util/types":      "util_types",
 }
 
 // moduleSystem is a CommonJS loader that resolves relative to the requiring
