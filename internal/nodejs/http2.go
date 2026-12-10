@@ -197,7 +197,10 @@ func newH2Session(rt *goja.Runtime, authority string, opts *goja.Object) *h2Sess
 	// Dial once so connect and connection errors belong to the session, as in
 	// node; the transport reuses nothing of it for the first request.
 	go func() {
-		_, err := net.Dial("tcp", u.Host)
+		c, err := net.Dial("tcp", u.Host)
+		if err == nil {
+			_ = c.Close()
+		}
 		if s.host == nil {
 			return
 		}
