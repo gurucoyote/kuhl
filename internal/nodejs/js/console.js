@@ -20,6 +20,15 @@
     }
     if (typeof value === 'symbol') return String(value);
     if (value instanceof Error) return value.stack || String(value);
+    // Before toJSON: a Buffer has one now, and Node prints <Buffer ..> here.
+    if (typeof Buffer === 'function' && Buffer.isBuffer(value)) {
+      var hex = Array.prototype.slice.call(value, 0, 50).map(function (b) {
+        return (b < 16 ? '0' : '') + b.toString(16);
+      }).join(' ');
+      var more = value.length - 50;
+      if (more > 0) hex += ' ... ' + more + ' more byte' + (more > 1 ? 's' : '');
+      return '<Buffer ' + hex + '>';
+    }
     if (typeof value.toJSON === 'function') {
       try { return JSON.stringify(value, null, 2); } catch (e) { /* fall through */ }
     }

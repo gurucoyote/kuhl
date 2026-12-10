@@ -529,6 +529,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "exit_throw.js"},
 		{testdata, "exit_rejection.js"},
 		{testdata, "nexttick.js"},
+		{testdata, "buffer_encodings.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {

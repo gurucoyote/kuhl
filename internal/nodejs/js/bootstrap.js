@@ -47,13 +47,6 @@
     };
   }
 
-  if (typeof Buffer.byteLength !== 'function') {
-    Buffer.byteLength = function byteLength(value, encoding) {
-      if (typeof value === 'string') return Buffer.from(value, encoding).length;
-      return value.length;
-    };
-  }
-
   if (typeof Buffer.isBuffer !== 'function') {
     Buffer.isBuffer = function isBuffer(v) {
       return v instanceof Uint8Array;
@@ -69,33 +62,153 @@
     };
     Buffer.allocUnsafeSlow = Buffer.allocUnsafe;
   }
-  // goja_nodejs knows utf8, hex, base64, base64url and ucs2, but not the
-  // latin1 aliases. jws reads and writes JWT segments with "binary", which is
-  // exactly one byte per character, so the aliases are filled in here.
-  if (typeof Buffer.prototype.toString === 'function') {
-    var origToString = Buffer.prototype.toString;
-    Buffer.prototype.toString = function toString(encoding, start, end) {
-      var enc = String(encoding || 'utf8').toLowerCase();
-      if (enc === 'binary' || enc === 'latin1' || enc === 'ascii') {
-        var s = start === undefined ? 0 : start;
-        var e = end === undefined ? this.length : end;
-        var out = '';
-        for (var i = s; i < e && i < this.length; i++) out += String.fromCharCode(this[i]);
-        return out;
-      }
-      return origToString.call(this, encoding, start, end);
-    };
+  // goja_nodejs knows the codec names utf8, hex, base64 and "base64Url"
+  // (sic), case-sensitively, and falls back to utf8 for any other name in
+  // Buffer.from. Node accepts any case, the aliases binary/ucs2, and throws
+  // ERR_UNKNOWN_ENCODING otherwise. normEnc is that table; latin1 and ascii are
+  // done here, utf16le by the patch in buffer_encoding.go, the rest by goja.
+  function normEnc(enc) {
+    switch (String(enc).toLowerCase()) {
+      case 'utf8': case 'utf-8': return 'utf8';
+      case 'hex': return 'hex';
+      case 'base64': return 'base64';
+      case 'base64url': return 'base64url';
+      case 'latin1': case 'binary': return 'latin1';
+      case 'ascii': return 'ascii';
+      case 'ucs2': case 'ucs-2': case 'utf16le': case 'utf-16le': return 'utf16le';
+    }
+    var err = new TypeError('Unknown encoding: ' + enc);
+    err.code = 'ERR_UNKNOWN_ENCODING';
+    throw err;
   }
+  function outOfRange(name, max, v) {
+    var err = new RangeError('The value of "' + name + '" is out of range. It must be >= 0 && <= ' + max + '. Received ' + v);
+    err.code = 'ERR_OUT_OF_RANGE';
+    return err;
+  }
+
+  Buffer.isEncoding = function isEncoding(enc) {
+    if (typeof enc !== 'string' || enc === '') return false;
+    try { normEnc(enc); return true; } catch (e) { return false; }
+  };
+
+  var origToString = proto.toString;
+  proto.toString = function toString(encoding, start, end) {
+    if (encoding === undefined) return origToString.call(this, undefined, start, end);
+    var enc = normEnc(encoding);
+    if (enc === 'base64url') {
+      // goja's Base64Url codec drops the padding the way Node does.
+      return origToString.call(this, 'base64Url', start, end);
+    }
+    if (enc !== 'latin1' && enc !== 'ascii' && enc !== 'utf16le') {
+      return origToString.call(this, enc, start, end);
+    }
+    var s = start === undefined ? 0 : Math.max(0, start | 0);
+    var e = end === undefined ? this.length : Math.min(this.length, end | 0);
+    if (e <= s) return '';
+    var part = this.subarray(s, e);
+    if (enc === 'utf16le') return origToString.call(part, 'utf16le');
+    var mask = enc === 'ascii' ? 0x7f : 0xff;
+    var out = '';
+    for (var i = 0; i < part.length; i++) out += String.fromCharCode(part[i] & mask);
+    return out;
+  };
+
+  proto.toJSON = function toJSON() {
+    return { type: 'Buffer', data: Array.prototype.slice.call(this) };
+  };
 
   var origFrom = Buffer.from;
   Buffer.from = function from(value, encoding, length) {
-    var enc = typeof encoding === 'string' ? encoding.toLowerCase() : '';
-    if (typeof value === 'string' && (enc === 'binary' || enc === 'latin1' || enc === 'ascii')) {
-      var buf = Buffer.alloc(value.length);
-      for (var i = 0; i < value.length; i++) buf[i] = value.charCodeAt(i) & 0xff;
-      return buf;
+    if (typeof value === 'string') {
+      // Node: a missing or non-string encoding is utf8, an unknown name throws.
+      var enc = typeof encoding === 'string' && encoding !== '' ? normEnc(encoding) : 'utf8';
+      if (enc === 'latin1' || enc === 'ascii') {
+        var buf = Buffer.alloc(value.length);
+        for (var i = 0; i < value.length; i++) buf[i] = value.charCodeAt(i) & 0xff;
+        return buf;
+      }
+      // goja's base64 decoder reads both alphabets.
+      return origFrom.call(Buffer, value, enc === 'base64url' ? 'base64' : enc);
+    }
+    // The shape toJSON produces, which Node accepts back.
+    if (value && typeof value === 'object' && value.type === 'Buffer' && Array.isArray(value.data)) {
+      return origFrom.call(Buffer, value.data);
     }
     return origFrom.call(Buffer, value, encoding, length);
+  };
+
+  Buffer.byteLength = function byteLength(value, encoding) {
+    if (typeof value === 'string') {
+      // Unlike from, an unknown encoding counts as utf8 here (Node does so too).
+      return Buffer.from(value, Buffer.isEncoding(encoding) ? encoding : 'utf8').length;
+    }
+    return value.byteLength;
+  };
+
+  // write(string[, offset[, length]][, encoding]). A multi-byte character that
+  // does not fit is left out whole, as in Node.
+  proto.write = function write(string, offset, length, encoding) {
+    if (typeof offset === 'string') {
+      encoding = offset;
+      offset = 0;
+      length = undefined;
+    } else if (typeof length === 'string') {
+      encoding = length;
+      length = undefined;
+    }
+    offset = offset === undefined ? 0 : Number(offset);
+    if (!(offset >= 0 && offset <= this.length)) throw outOfRange('offset', this.length, offset);
+    var room = this.length - offset;
+    length = length === undefined || Number(length) > room ? room : Math.max(0, Number(length));
+    var enc = encoding === undefined ? 'utf8' : normEnc(encoding);
+    var bytes = Buffer.from(String(string), enc);
+    var n = Math.min(length, bytes.length);
+    if (n < bytes.length) {
+      if (enc === 'utf8') while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
+      if (enc === 'utf16le') n -= n % 2;
+    }
+    this.set(bytes.subarray(0, n), offset);
+    return n;
+  };
+
+  // fill(value[, offset[, end]][, encoding]): Uint8Array#fill takes only a
+  // number, so a string fill or a range with a string was silently zero.
+  proto.fill = function fill(value, offset, end, encoding) {
+    if (typeof offset === 'string') {
+      encoding = offset;
+      offset = undefined;
+      end = undefined;
+    } else if (typeof end === 'string') {
+      encoding = end;
+      end = undefined;
+    }
+    offset = offset === undefined ? 0 : Number(offset);
+    end = end === undefined ? this.length : Number(end);
+    if (!(offset >= 0 && offset <= this.length)) throw outOfRange('offset', this.length, offset);
+    if (!(end >= 0 && end <= this.length)) throw outOfRange('end', this.length, end);
+    if (end <= offset) return this;
+    var bytes;
+    if (typeof value === 'string') {
+      bytes = Buffer.from(value, encoding === undefined ? 'utf8' : normEnc(encoding));
+    } else if (value && typeof value === 'object' && typeof value.length === 'number') {
+      bytes = value;
+    } else {
+      bytes = [Number(value) & 0xff];
+    }
+    if (bytes.length === 0) bytes = [0];
+    for (var i = offset, j = 0; i < end; i++) {
+      this[i] = bytes[j];
+      j = j + 1 === bytes.length ? 0 : j + 1;
+    }
+    return this;
+  };
+
+  var origAlloc = Buffer.alloc;
+  Buffer.alloc = function alloc(size, fillValue, encoding) {
+    var buf = origAlloc.call(Buffer, size);
+    if (fillValue !== undefined && fillValue !== 0 && buf.length > 0) buf.fill(fillValue, encoding);
+    return buf;
   };
 })();
 

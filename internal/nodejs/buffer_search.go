@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
@@ -54,17 +55,27 @@ func enableBufferSearch(rt *goja.Runtime) {
 		return buffer.Bytes(rt, v), true
 	}
 
-	search := func(call goja.FunctionCall, wantIndex bool) goja.Value {
-		self := buffer.Bytes(rt, call.This)
-		enc := call.Argument(2).String()
-		if goja.IsUndefined(call.Argument(2)) {
-			enc = "utf8"
+	// args returns the haystack, the needle and the byteOffset argument; Node
+	// takes the encoding in place of byteOffset when that one is a string.
+	args := func(call goja.FunctionCall) ([]byte, []byte, goja.Value) {
+		offset, encArg := call.Argument(1), call.Argument(2)
+		if goja.IsString(offset) {
+			offset, encArg = goja.Undefined(), offset
+		}
+		enc := "utf8"
+		if !goja.IsUndefined(encArg) {
+			enc = strings.ToLower(encArg.String())
 		}
 		needle, ok := needleBytes(rt, call.Argument(0), enc)
 		if !ok {
 			panic(rt.NewTypeError("The first argument must be of type string or an instance of Buffer"))
 		}
-		start := int(call.Argument(1).ToInteger())
+		return buffer.Bytes(rt, call.This), needle, offset
+	}
+
+	search := func(call goja.FunctionCall, wantIndex bool) goja.Value {
+		self, needle, offset := args(call)
+		start := int(offset.ToInteger())
 		if start < 0 {
 			start += len(self)
 		}
@@ -92,5 +103,21 @@ func enableBufferSearch(rt *goja.Runtime) {
 	})
 	_ = proto.Set("includes", func(call goja.FunctionCall) goja.Value {
 		return search(call, false)
+	})
+	// lastIndexOf: the match must start at or before byteOffset (default: the end).
+	_ = proto.Set("lastIndexOf", func(call goja.FunctionCall) goja.Value {
+		self, needle, offset := args(call)
+		end := len(self)
+		if !goja.IsUndefined(offset) {
+			off := int(offset.ToInteger())
+			if off < 0 {
+				off += len(self)
+			}
+			if off < 0 {
+				return rt.ToValue(-1)
+			}
+			end = min(len(self), off+len(needle))
+		}
+		return rt.ToValue(bytes.LastIndex(self[:end], needle))
 	})
 }
