@@ -70,16 +70,46 @@ func (p *processState) addHandler(name string, fn goja.Callable, once bool) {
 }
 
 // emitSignal calls the handlers for a name on the loop goroutine.
-func (p *processState) emitSignal(name string) {
+func (p *processState) emitSignal(name string) { p.emit(name, name) }
+
+// listens reports whether anyone listens to name.
+func (p *processState) listens(name string) bool {
+	set := p.signals()
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return len(set.handlers[name]) > 0
+}
+
+// emit calls the handlers for name with one argument, on the loop goroutine.
+func (p *processState) emit(name string, arg any) {
 	set := p.signals()
 	set.mu.Lock()
 	list := set.handlers[name]
 	set.mu.Unlock()
 	for _, fn := range list {
-		if _, err := fn(goja.Undefined(), p.rt.ToValue(name)); err != nil {
+		if _, err := fn(goja.Undefined(), p.rt.ToValue(arg)); err != nil {
 			panic(err)
 		}
 	}
+}
+
+// runExit ends a run the way node does: process.exitCode becomes the code,
+// the 'exit' handlers see it and may change it, and process.exit inside a
+// handler ends with its code. It returns the final code.
+func (p *processState) runExit(code int) (final int) {
+	p.exitCode = code
+	defer func() {
+		if r := recover(); r != nil {
+			if sig, ok := r.(exitSignal); ok {
+				final = sig.code
+				return
+			}
+			report(p.stderr, p.rt, r)
+			final = 1
+		}
+	}()
+	p.emitExit(code)
+	return p.exitCode
 }
 
 // emitExit calls the exit handlers once, with the exit code.

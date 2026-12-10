@@ -139,45 +139,54 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 	var timer *time.Timer
 	s.loop.Run(func(vm *goja.Runtime) {
 		if s.opts.Timeout > 0 {
-			timer = time.AfterFunc(s.opts.Timeout, func() { vm.Interrupt("execution timed out") })
+			// As in Run: stop the loop and close the host, so a block that
+			// waits on a server or a request ends too. The session is done.
+			timer = time.AfterFunc(s.opts.Timeout, func() {
+				s.live.fail(errTimedOut)
+				vm.Interrupt(errTimedOut.Error())
+				s.live.close()
+			})
 		}
-		defer func() {
-			if r := recover(); r != nil {
-				// process.exit inside a block ends the session's block, not the
-				// host: the caller decides what an exit means for a run.
-				if sig, ok := r.(exitSignal); ok {
-					// process.exit runs the exit handlers before it ends the run.
-					if s.proc != nil {
-						s.proc.emitExit(sig.code)
-					}
-					value = vm.ToValue(sig.code)
-					runErr = nil
-					s.loop.StopNoWait()
-					return
-				}
-				runErr = fmt.Errorf("%v", r)
-				s.loop.StopNoWait()
+		s.live.guard(func() {
+			fnVal, err := vm.RunProgram(prog)
+			if err != nil {
+				runErr = err
+				return
 			}
-		}()
-		fnVal, err := vm.RunProgram(prog)
-		if err != nil {
-			runErr = err
-			return
-		}
-		fn, ok := goja.AssertFunction(fnVal)
-		if !ok {
-			runErr = fmt.Errorf("%s: block is not a function", filename)
-			return
-		}
-		v, err := fn(goja.Undefined())
-		if err != nil {
-			runErr = err
-			return
-		}
-		value = v
+			fn, ok := goja.AssertFunction(fnVal)
+			if !ok {
+				runErr = fmt.Errorf("%s: block is not a function", filename)
+				return
+			}
+			v, err := fn(goja.Undefined())
+			if err != nil {
+				runErr = err
+				return
+			}
+			value = v
+		})
 	})
 	if timer != nil {
 		timer.Stop()
+	}
+	switch f := s.live.takeFailure().(type) {
+	case nil:
+	case exitSignal:
+		// process.exit inside a block ends the session's block, not the
+		// host: the caller decides what an exit means for a run. The exit
+		// handlers run first, on the stopped loop.
+		if s.proc != nil {
+			s.proc.emitExit(f.code)
+		}
+		value, runErr = s.rt.ToValue(f.code), nil
+	default:
+		if f == errTimedOut {
+			s.Close()
+			return nil, fmt.Errorf("session: %w", errTimedOut)
+		}
+		if runErr == nil {
+			runErr = fmt.Errorf("%v", f)
+		}
 	}
 	// A block may return a promise. It is inspected only now, after the loop has
 	// run to completion: before that every promise is pending, and a rejected one

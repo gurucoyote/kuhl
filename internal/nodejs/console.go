@@ -34,6 +34,8 @@ func init() {
 // through process.stdout and process.stderr. The bootstrap after it repairs
 // library-level gaps that are cheaper to patch than to reimplement.
 func installGlobals(rt *goja.Runtime) {
+	// First, so that every module below captures node's timers.
+	installTimers(rt)
 	if _, err := rt.RunString(consoleJS); err != nil {
 		panic(err)
 	}

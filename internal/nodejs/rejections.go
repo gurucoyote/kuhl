@@ -18,6 +18,7 @@ type rejectionTracker struct {
 	mu        sync.Mutex
 	pending   []*goja.Promise
 	scheduled *eventloop.Timer
+	host      *liveHost
 }
 
 func installUnhandledRejections(rt *goja.Runtime) {
@@ -25,7 +26,7 @@ func installUnhandledRejections(rt *goja.Runtime) {
 	if host == nil {
 		return
 	}
-	tr := &rejectionTracker{}
+	tr := &rejectionTracker{host: host}
 	rt.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
 		tr.mu.Lock()
 		if op == goja.PromiseRejectionHandle {
@@ -80,11 +81,15 @@ func (tr *rejectionTracker) flush(rt *goja.Runtime) {
 		if p != nil {
 			_, _ = p.stderr.WriteString(text + "\n")
 		}
-		// No listener: node's default is to treat it as fatal.
+		// No listener: node's default is to treat it as fatal. Failing the host
+		// ends the run through the normal path, so 'exit' handlers still run.
 		if p != nil {
 			p.exitCode = 1
 		}
-		callExit(rt, 1)
+		if tr.host != nil {
+			tr.host.fail(exitSignal{code: 1})
+			tr.host.close()
+		}
 		return
 	}
 }
@@ -121,18 +126,4 @@ func callHandlers(p *processState, name string, args ...goja.Value) bool {
 		}
 	}
 	return true
-}
-
-// callExit goes through process.exit so 'exit' listeners run and the host's
-// cleanup path is used.
-func callExit(rt *goja.Runtime, code int) {
-	proc := rt.GlobalObject().Get("process")
-	if proc == nil || goja.IsUndefined(proc) {
-		return
-	}
-	exit, ok := goja.AssertFunction(proc.ToObject(rt).Get("exit"))
-	if !ok {
-		return
-	}
-	_, _ = exit(goja.Undefined(), rt.ToValue(code))
 }

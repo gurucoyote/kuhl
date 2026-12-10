@@ -522,6 +522,12 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "stream_async_iterator.js"},
 		{testdata, "esm_require.js"},
 		{testdata, "http_server_close.js"},
+		{testdata, "timers_node.js"},
+		{testdata, "exit_timer.js"},
+		{testdata, "exit_sync.js"},
+		{testdata, "exit_before.js"},
+		{testdata, "exit_throw.js"},
+		{testdata, "exit_rejection.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {

@@ -26,6 +26,21 @@ import (
 type liveHost struct {
 	loop   *eventloop.EventLoop
 	closed atomic.Bool
+	// ran counts the jobs delivered through Go: beforeExit compares it to
+	// learn whether its listeners scheduled more work.
+	ran atomic.Int64
+
+	// refs holds the loop open while it is above zero (loop goroutine
+	// only). It uses the loop's own setTimeout, which counts the loop's jobs
+	// at once; loop.SetTimeout and loop.SetInterval count only when the loop
+	// gets to them, and a loop that drains in between ends the run.
+	refs               int
+	keep               goja.Value
+	loopSet, loopClear goja.Callable
+	noop, forever      goja.Value
+
+	failMu  sync.Mutex
+	failure any // the first panic of a job, or errTimedOut
 
 	cleanMu  sync.Mutex
 	cleanups []func()
@@ -42,7 +57,84 @@ func (h *liveHost) Go(fn func(*goja.Runtime)) bool {
 	if h == nil || h.closed.Load() {
 		return false
 	}
-	return h.loop.RunOnLoop(fn)
+	return h.loop.RunOnLoop(func(vm *goja.Runtime) {
+		h.ran.Add(1)
+		// A job that ends one keep-alive and starts another (a response
+		// whose 'end' sends the next request) must not let the loop drain in
+		// between: the ref lasts until the jobs fn queued have run.
+		h.ref(1)
+		h.guard(func() { fn(vm) })
+		h.loop.RunOnLoop(func(*goja.Runtime) { h.ref(-1) })
+	})
+}
+
+// bindLoopTimers takes the loop's own timer functions, before installTimers
+// replaces the globals.
+func (h *liveHost) bindLoopTimers(vm *goja.Runtime) {
+	h.loopSet, _ = goja.AssertFunction(vm.Get("setTimeout"))
+	h.loopClear, _ = goja.AssertFunction(vm.Get("clearTimeout"))
+	h.noop = vm.ToValue(func(goja.FunctionCall) goja.Value { return goja.Undefined() })
+	// 9e12 ms is about the longest delay that still fits a time.Duration.
+	h.forever = vm.ToValue(int64(9e12))
+}
+
+// ref changes the hold on the loop; on the loop goroutine only.
+func (h *liveHost) ref(d int) {
+	if h.loopSet == nil {
+		return
+	}
+	before := h.refs
+	h.refs += d
+	switch {
+	case before <= 0 && h.refs > 0:
+		h.keep, _ = h.loopSet(nil, h.noop, h.forever)
+	case before > 0 && h.refs <= 0:
+		_, _ = h.loopClear(nil, h.keep)
+		h.keep = nil
+	}
+}
+
+// guard runs fn on the loop and turns a panic (process.exit, an exception from
+// a callback) into the run's failure. The panic must not escape: a loop left by
+// a panic still counts as running and can never be stopped or terminated. Once
+// the run failed no further job runs.
+func (h *liveHost) guard(fn func()) {
+	if h.failed() != nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			h.fail(r)
+		}
+	}()
+	fn()
+}
+
+// fail records why the run ends and stops the loop. The first reason wins.
+// Safe from any goroutine.
+func (h *liveHost) fail(r any) {
+	h.failMu.Lock()
+	if h.failure == nil {
+		h.failure = r
+	}
+	h.failMu.Unlock()
+	h.loop.StopNoWait()
+}
+
+func (h *liveHost) failed() any {
+	h.failMu.Lock()
+	defer h.failMu.Unlock()
+	return h.failure
+}
+
+// takeFailure returns the failure and clears it, for a session whose next
+// block starts clean.
+func (h *liveHost) takeFailure() any {
+	h.failMu.Lock()
+	defer h.failMu.Unlock()
+	r := h.failure
+	h.failure = nil
+	return r
 }
 
 // OnClose registers a function to run when the run ends: kill a child, close a
@@ -107,6 +199,7 @@ func setState(vm *goja.Runtime, host *liveHost, allow []string, selfName string)
 	if err != nil {
 		execPath = os.Args[0]
 	}
+	host.bindLoopTimers(vm)
 	state := &runtimeState{host: host, allow: allow, execPath: execPath, selfName: selfName}
 	// Not enumerable: a script that walks globalThis must not see a Go pointer.
 	_ = vm.GlobalObject().DefineDataProperty(stateKey, vm.ToValue(state), goja.Flag(0), goja.Flag(0), goja.Flag(0))

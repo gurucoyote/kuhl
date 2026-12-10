@@ -1,6 +1,7 @@
 package nodejs
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -80,11 +81,11 @@ func Run(opts Options) (code int) {
 	host := newLiveHost(loop)
 
 	var proc *processState
+	var vm *goja.Runtime
 	defer func() {
+		// Last resort: a panic that escaped the loop. The loop is unusable
+		// then, so there is nothing left to clean up through it.
 		if r := recover(); r != nil {
-			// process.exit from a timer or promise callback unwinds through the
-			// event loop rather than through execute, so the signal is caught
-			// here too - otherwise a correct exit(0) became exit code 1.
 			if sig, ok := r.(exitSignal); ok {
 				code = sig.code
 				return
@@ -95,37 +96,66 @@ func Run(opts Options) (code int) {
 	}()
 
 	var timer *time.Timer
-	loop.Run(func(vm *goja.Runtime) {
+	loop.Run(func(rt *goja.Runtime) {
+		vm = rt
 		if opts.Timeout > 0 {
-			// Interrupt is the only way out of a script that holds the thread:
-			// the event loop cannot run a job while the program is in a loop.
+			// Interrupt is the only way out of a script that holds the thread;
+			// stopping the loop and closing the host ends a run that waits (a
+			// server, a request, a long timer).
 			timer = time.AfterFunc(opts.Timeout, func() {
-				vm.Interrupt("execution timed out")
+				host.fail(errTimedOut)
+				rt.Interrupt(errTimedOut.Error())
+				host.close()
 			})
 		}
-		code, proc = execute(vm, loop, host, opts)
+		code, proc = execute(rt, host, opts)
 	})
+	// The loop drained by itself: 'beforeExit' may schedule more work, and
+	// then the loop runs again, as in node.
+	for proc != nil && host.failed() == nil && proc.listens("beforeExit") {
+		before := host.ran.Load()
+		loop.Run(func(*goja.Runtime) {
+			host.guard(func() { proc.emit("beforeExit", proc.exitCode) })
+		})
+		if host.ran.Load() == before {
+			break
+		}
+	}
 	if timer != nil {
 		timer.Stop()
 	}
-	// process.on("exit") runs while the loop can still deliver it: Playwright
-	// closes its browser there. A handler that schedules work is the script's
-	// own problem, the same as in Node.
 	if proc != nil {
-		loop.Run(func(vm *goja.Runtime) { proc.emitExit(code) })
+		switch f := host.failed().(type) {
+		case nil:
+			code = proc.exitCode
+		case exitSignal:
+			code = f.code
+		default:
+			if f == errTimedOut {
+				fmt.Fprintln(opts.Stderr, "Terminated:", errTimedOut)
+			} else {
+				report(opts.Stderr, vm, f)
+			}
+			code = 1
+		}
+		// 'exit' handlers run on the stopped loop: nothing queued runs
+		// between them, as in node. A timed-out run gets none; its script
+		// is what did not end.
+		if host.failed() != errTimedOut {
+			code = proc.runExit(code)
+		}
 	}
-	// Children first: a browser that outlives its script is a leak the next run
-	// inherits. Then cancel the timers a script left behind.
+	// Children and servers first: a browser that outlives its script is a
+	// leak the next run inherits. Then cancel the timers a script left behind.
 	host.close()
 	loop.Terminate()
-	// exitCode set by a timer is only known now; a failure keeps its code.
-	if code == 0 && proc != nil {
-		code = proc.exitCode
-	}
 	return code
 }
 
-func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts Options) (code int, proc *processState) {
+// errTimedOut ends a run that took longer than Options.Timeout.
+var errTimedOut = errors.New("execution timed out")
+
+func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *processState) {
 	filename := opts.Filename
 	dir := cwd()
 	if !strings.HasPrefix(filename, "[") {
@@ -173,19 +203,8 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 		return 1, nil
 	}
 
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				if sig, ok := r.(exitSignal); ok {
-					code = sig.code
-					loop.StopNoWait()
-					return
-				}
-				report(opts.Stderr, vm, r)
-				code = 1
-				loop.StopNoWait()
-			}
-		}()
+	// A throw or process.exit becomes the run's failure; Run reports it.
+	host.guard(func() {
 		v, runErr := vm.RunProgram(prog)
 		if runErr == nil {
 			if fn, ok := goja.AssertFunction(v); ok {
@@ -194,13 +213,10 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 			}
 		}
 		if runErr != nil {
-			report(opts.Stderr, vm, runErr)
-			code = 1
-			loop.StopNoWait()
+			panic(runErr)
 		}
-	}()
-
-	return code, proc
+	})
+	return 0, proc
 }
 
 // stripShebang replaces a leading "#!" line with a comment of the same length,
@@ -222,7 +238,7 @@ func stripShebang(src string) string {
 // once the microtasks after the rejection have run and still no handler is
 // attached, 'unhandledRejection' gets it, or without a listener the run fails
 // with exit code 1. Before this, such a run ended silently with 0.
-func trackRejections(vm *goja.Runtime, loop *eventloop.EventLoop, proc *processState, stderr io.Writer) {
+func trackRejections(vm *goja.Runtime, host *liveHost, proc *processState, stderr io.Writer) {
 	pending := map[*goja.Promise]bool{} // touched on the loop goroutine only
 	vm.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
 		if op == goja.PromiseRejectionHandle {
@@ -232,7 +248,7 @@ func trackRejections(vm *goja.Runtime, loop *eventloop.EventLoop, proc *processS
 		pending[p] = true
 		// A loop job runs after the current microtasks, so a .catch attached
 		// in the meantime has already cleared the entry.
-		loop.RunOnLoop(func(vm *goja.Runtime) {
+		host.Go(func(vm *goja.Runtime) {
 			if !pending[p] {
 				return
 			}

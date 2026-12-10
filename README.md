@@ -55,8 +55,13 @@ Laufzeit:
   memoryUsage
 - `console`: log, info, debug, warn, error, dir, trace, assert, time, timeEnd;
   log nach stdout, warn/error nach stderr, eine Zeile je Aufruf
-- Timers (`setTimeout`, `setInterval`, `setImmediate`, clear*), Promises und
-  async/await über den Event-Loop von goja_nodejs
+- Timers (`setTimeout`, `setInterval`, `setImmediate`, clear*) mit
+  `ref`/`unref`/`hasRef`/`refresh`, gleiche Fälligkeit in Anlagereihenfolge,
+  Promises und async/await über den Event-Loop von goja_nodejs
+- `process.on("exit")` auch nach `process.exit` aus einem Timer, nach einem
+  Fehler und einer unbehandelten Ablehnung; `beforeExit`, wenn der Loop leer
+  läuft. `Options.Timeout` beendet auch einen Lauf, der nur wartet (Server,
+  Anfrage, langer Timer); dann laufen keine `exit`-Handler.
 - `require`: CommonJS, relativ zur anfordernden Datei, node_modules-Suche nach
   oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungsmap,
   Subpfade wie `pkg/sync`, Sternchen-Muster wie `./features/*`), `index.js`,
