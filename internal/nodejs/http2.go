@@ -196,12 +196,19 @@ func newH2Session(rt *goja.Runtime, authority string, opts *goja.Object) *h2Sess
 	// node; the transport reuses nothing of it for the first request.
 	go func() {
 		_, err := net.Dial("tcp", u.Host)
-		if err != nil {
-			e.emit("error", rt.ToValue(rt.NewGoError(err)))
-			s.stopKeep()
+		if s.host == nil {
 			return
 		}
-		e.emit("connect", s.obj, rt.ToValue(map[string]any{}))
+		// All runtime access happens on the loop; emitting from this goroutine
+		// corrupted goja's state under load.
+		s.host.Go(func(rt *goja.Runtime) {
+			if err != nil {
+				e.emit("error", rt.ToValue(rt.NewGoError(err)))
+				s.stopKeep()
+				return
+			}
+			e.emit("connect", s.obj, rt.ToValue(map[string]any{}))
+		})
 	}()
 
 	_ = e.obj.Set("request", func(call goja.FunctionCall) goja.Value {
@@ -302,34 +309,54 @@ func (s *h2Session) request(headers *goja.Object) goja.Value {
 		return stream.obj
 	})
 
+	host := s.host
 	go func() {
 		resp, err := s.tr.RoundTrip(req)
-		if err != nil {
-			stream.emit("error", s.rt.ToValue(s.rt.NewGoError(err)))
-			stream.emit("close")
+		if host == nil {
+			if err == nil {
+				_ = resp.Body.Close()
+			}
 			return
 		}
-		stream.emit("response", headerObject(s.rt, resp), s.rt.ToValue(map[string]any{
-			"status":      resp.StatusCode,
-			":status":     resp.StatusCode,
-			"httpVersion": "2.0",
-		}))
+		// Every emit goes through the loop: the response object, the header
+		// object and the chunk buffers are goja values, and building them in
+		// this goroutine crashed the runtime under load.
+		if err != nil {
+			host.Go(func(rt *goja.Runtime) {
+				stream.emit("error", rt.ToValue(rt.NewGoError(err)))
+				stream.emit("close")
+			})
+			return
+		}
+		host.Go(func(rt *goja.Runtime) {
+			stream.emit("response", headerObject(rt, resp), rt.ToValue(map[string]any{
+				"status":      resp.StatusCode,
+				":status":     resp.StatusCode,
+				"httpVersion": "2.0",
+			}))
+		})
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := resp.Body.Read(buf)
 			if n > 0 {
 				chunk := append([]byte(nil), buf[:n]...)
-				stream.emit("data", buffer.WrapBytes(s.rt, chunk))
+				host.Go(func(rt *goja.Runtime) {
+					stream.emit("data", buffer.WrapBytes(rt, chunk))
+				})
 			}
 			if err != nil {
 				if !errors.Is(err, io.EOF) {
-					stream.emit("error", s.rt.ToValue(s.rt.NewGoError(err)))
+					host.Go(func(rt *goja.Runtime) {
+						stream.emit("error", rt.ToValue(rt.NewGoError(err)))
+					})
 				}
 				break
 			}
 		}
-		stream.emit("end")
-		stream.emit("close")
+		host.Go(func(rt *goja.Runtime) {
+			stream.emit("end")
+			stream.emit("close")
+		})
 	}()
 	return stream.obj
 }

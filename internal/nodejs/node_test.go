@@ -608,6 +608,22 @@ func TestRequireExportsAndNodePath(t *testing.T) {
 // TestHTTPClientSameProcess: server and client share one runtime. Before the
 // client waited for the response header on the loop, the server could never
 // answer and the script hung; two requests also had to be truly parallel.
+// TestNetStressLoop runs 300 round trips five times: every chunk must be
+// turned into a Buffer on the loop. When that happened in the read goroutine
+// instead, goja died with "slice bounds out of range" about once in fifteen
+// runs of the same script.
+func TestNetStressLoop(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		r := runEnv(t, testdata, nil, "net_stress.js")
+		if r.code != 0 {
+			t.Fatalf("run %d: code %d, stderr %q", i+1, r.code, r.stderr)
+		}
+		if strings.TrimSpace(r.stdout) != "done 300" {
+			t.Fatalf("run %d: stdout %q", i+1, r.stdout)
+		}
+	}
+}
+
 func TestHTTPClientSameProcess(t *testing.T) {
 	want := "/a 200 ok /a\n/b 200 ok /b"
 	ours := runEnv(t, testdata, nil, "http_self.js")

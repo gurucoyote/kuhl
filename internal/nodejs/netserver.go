@@ -82,14 +82,19 @@ func netConnect(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 			})
 			return
 		}
-		conn := newNetConn(rt, host0, c)
-		_ = conn.obj.Set("connecting", false)
-		if host0 == nil || cb == nil {
+		if host0 == nil {
 			return
 		}
+		// The socket object is built on the loop: creating goja objects (and
+		// setting their fields) from this goroutine corrupts the runtime - it
+		// showed up as a fatal "slice bounds out of range" in goja's try stack.
 		host0.Go(func(rt *goja.Runtime) {
-			if _, e := cb(goja.Undefined(), goja.Null(), conn.obj); e != nil {
-				panic(e)
+			conn := newNetConn(rt, host0, c)
+			_ = conn.obj.Set("connecting", false)
+			if cb != nil {
+				if _, e := cb(goja.Undefined(), goja.Null(), conn.obj); e != nil {
+					panic(e)
+				}
 			}
 		})
 	}()
@@ -178,9 +183,10 @@ func netListen(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 			if conf != nil {
 				c = tls.Server(c, conf)
 			}
-			conn := newNetConn(rt, l.host, c)
 			if l.host != nil {
+				// newNetConn builds goja objects and must stay on the loop.
 				l.host.Go(func(rt *goja.Runtime) {
+					conn := newNetConn(rt, l.host, c)
 					if l.onConn != nil {
 						if _, err := l.onConn(goja.Undefined(), conn.obj); err != nil {
 							panic(err)
@@ -188,6 +194,7 @@ func netListen(rt *goja.Runtime, call goja.FunctionCall) goja.Value {
 					}
 				})
 			} else if l.onConn != nil {
+				conn := newNetConn(rt, l.host, c)
 				_, _ = l.onConn(goja.Undefined(), conn.obj)
 			}
 		}
@@ -410,6 +417,28 @@ func (n *netConn) startRead() {
 	go n.readLoop()
 }
 
+// emitData and emitErr take the raw pieces, not goja values: the read loop runs
+// in its own goroutine, and a Buffer or error object made there would be built
+// outside the runtime.
+func (n *netConn) emitData(chunk []byte) {
+	if n.host == nil {
+		return
+	}
+	n.host.Go(func(rt *goja.Runtime) {
+		n.emit("data", buffer.WrapBytes(rt, chunk))
+		_ = n.obj.Set("bytesRead", int64(len(chunk)))
+	})
+}
+
+func (n *netConn) emitErr(err error) {
+	if n.host == nil {
+		return
+	}
+	n.host.Go(func(rt *goja.Runtime) {
+		n.emit("error", rt.NewGoError(err))
+	})
+}
+
 func (n *netConn) emit(name string, args ...goja.Value) {
 	if n.host == nil {
 		return
@@ -463,7 +492,7 @@ func (n *netConn) readLoop() {
 			if n.pipeTo != nil {
 				n.pipeBytes(first)
 			} else {
-				n.emit("data", buffer.WrapBytes(n.rt, first))
+				n.emitData(first)
 			}
 			continue
 		}
@@ -473,13 +502,12 @@ func (n *netConn) readLoop() {
 			if n.pipeTo != nil {
 				n.pipeBytes(chunk)
 			} else {
-				n.emit("data", buffer.WrapBytes(n.rt, chunk))
+				n.emitData(chunk)
 			}
-			_ = n.obj.Set("bytesRead", int64(k))
 		}
 		if err != nil {
 			if err != io.EOF {
-				n.emit("error", n.rt.NewGoError(err))
+				n.emitErr(err)
 			}
 			n.emit("end")
 			n.emit("close")
