@@ -539,9 +539,16 @@ func newIncomingMessage(st *serverState, rt *goja.Runtime, r *http.Request) *inc
 	_ = obj.Set("readable", true)
 	_ = obj.Set("readableEnded", false)
 	_ = obj.Set("destroyed", false)
-	_ = obj.Set("headers", headersObject(rt, r.Header))
-	raw := make([]string, 0, len(r.Header)*2)
-	for k, vs := range r.Header {
+	hdr := r.Header
+	if len(r.TransferEncoding) > 0 {
+		// Go moves the header into r.TransferEncoding; body parsers look for
+		// it to decide whether a request without content-length has a body.
+		hdr = r.Header.Clone()
+		hdr["Transfer-Encoding"] = r.TransferEncoding
+	}
+	_ = obj.Set("headers", headersObject(rt, hdr))
+	raw := make([]string, 0, len(hdr)*2)
+	for k, vs := range hdr {
 		for _, v := range vs {
 			raw = append(raw, k, v)
 		}
@@ -816,7 +823,18 @@ func newServerResponse(st *serverState, rt *goja.Runtime, w http.ResponseWriter,
 		}
 		return rt.ToValue(vs)
 	})
-	_ = obj.Set("getHeaders", func(goja.FunctionCall) goja.Value { return headersObject(rt, r.header) })
+	_ = obj.Set("getHeaders", func(goja.FunctionCall) goja.Value {
+		// node returns what was set: an array header stays an array.
+		o := rt.NewObject()
+		for k, vs := range r.header {
+			if len(vs) == 1 && k != "Set-Cookie" {
+				_ = o.Set(strings.ToLower(k), vs[0])
+			} else {
+				_ = o.Set(strings.ToLower(k), vs)
+			}
+		}
+		return o
+	})
 	_ = obj.Set("getHeaderNames", func(goja.FunctionCall) goja.Value {
 		names := make([]string, 0, len(r.header))
 		for k := range r.header {

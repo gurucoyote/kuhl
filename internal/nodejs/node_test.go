@@ -586,6 +586,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "process_env.js"},
 		{testdata, "path_posix_edges.js"},
 		{testdata, "net_order.js"},
+		{testdata, "http_chunked_in.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
