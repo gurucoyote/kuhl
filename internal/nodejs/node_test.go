@@ -605,6 +605,34 @@ func TestRequireExportsAndNodePath(t *testing.T) {
 	}
 }
 
+// TestHTTPClientSameProcess: server and client share one runtime. Before the
+// client waited for the response header on the loop, the server could never
+// answer and the script hung; two requests also had to be truly parallel.
+func TestHTTPClientSameProcess(t *testing.T) {
+	want := "/a 200 ok /a\n/b 200 ok /b"
+	ours := runEnv(t, testdata, nil, "http_self.js")
+	if ours.code != 0 {
+		t.Fatalf("code %d, stderr %q", ours.code, ours.stderr)
+	}
+	if strings.TrimSpace(ours.stdout) != want {
+		t.Fatalf("kuhl: got %q, want %q", ours.stdout, want)
+	}
+	if real, err := exec.LookPath("node"); err == nil {
+		cmd := exec.Command(real, "http_self.js")
+		cmd.Dir = testdata
+		cmd.Env = append(os.Environ(), "WORKDIR="+workdir)
+		out, errb := cmd.Output()
+		if err != nil {
+			t.Fatalf("real node: %v (%s)", err, errb)
+		}
+		if strings.TrimSpace(string(out)) != want {
+			t.Fatalf("real node: got %q, want %q", out, want)
+		}
+	} else {
+		t.Skip("node is not installed: the comparison with real node is skipped")
+	}
+}
+
 func TestHTTPClient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -649,7 +677,9 @@ func TestHTTPClient(t *testing.T) {
 	if ours.code != 0 {
 		t.Fatalf("code %d, stderr %q", ours.code, ours.stderr)
 	}
-	if ours.stdout != want {
+	// The three requests run in parallel, as in node, so the order in which the
+	// answers arrive is not part of the contract; the lines are.
+	if !sameLines(ours.stdout, want) {
 		t.Fatalf("kuhl:\n got %q\nwant %q", ours.stdout, want)
 	}
 
@@ -674,8 +704,7 @@ func TestHTTPClient(t *testing.T) {
 		t.Fatalf("real node: %v (%s)", err, errb.String())
 	}
 	// Node answers the three parallel requests in whichever order they finish;
-	// kuhl is sequential and therefore deterministic. Compare the lines as a
-	// set, and keep kuhl's own order asserted above.
+	// kuhl does the same now. Compare the lines as a set.
 	if !sameLines(out.String(), want) {
 		t.Fatalf("real node disagrees with the expectation:\n got %q\nwant %q", out.String(), want)
 	}

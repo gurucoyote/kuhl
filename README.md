@@ -653,6 +653,9 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   liefert bei 101 das Ereignis 'upgrade' mit (res, socket, head), der Socket
   ist die rohe Verbindung; der ws-Client laeuft unter kuhl gegen einen
   node-Server (TestWebSocketClient).
+  Der Client wartet auf den Antwortkopf in einer eigenen Goroutine: Anfragen
+  laufen dadurch parallel wie in Node, und ein Server im selben Prozess kann
+  antworten, weil der Loop nicht mehr blockiert (TestHTTPClientSameProcess).
 - `net`/`tls`: `createServer(port[, host][, callback])` hoert auf einem echten
   Socket; ein Verbindungsobjekt traegt write, end, destroy, pause, resume, pipe,
   unshift, cork/uncork, setTimeout/setNoDelay/setKeepAlive als No-ops,

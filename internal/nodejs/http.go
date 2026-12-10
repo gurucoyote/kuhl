@@ -332,6 +332,11 @@ func (c bodyConn) SetDeadline(time.Time) error      { return nil }
 func (c bodyConn) SetReadDeadline(time.Time) error  { return nil }
 func (c bodyConn) SetWriteDeadline(time.Time) error { return nil }
 
+// end starts the exchange. The wait for the response header must not run on the
+// loop: a script may also run a server in the same process, and a synchronous
+// wait would block the very server that has to answer (which is how the first
+// hull self test deadlocked). The wait runs in a goroutine; the answer comes back
+// through host.Go, the same way the body chunks already arrive.
 func (cr *clientRequest) end(_ goja.Value) {
 	if cr.ended {
 		return
@@ -341,11 +346,45 @@ func (cr *clientRequest) end(_ goja.Value) {
 		cr.emitError(fmt.Errorf("socket hang up"))
 		return
 	}
-	resp, err := cr.do()
-	if err != nil {
-		cr.emitError(err)
-		return
+	host := hostOf(cr.rt)
+	// The transport lives in the runtime, so it must be looked up on the loop.
+	transport := transportFor(cr.rt, cr.opts.insecure)
+	var keep *eventloop.Interval
+	if host != nil {
+		keep = host.loop.SetInterval(func(*goja.Runtime) {}, 100*time.Millisecond)
 	}
+	go func() {
+		data, err := cr.do(transport)
+		if host == nil {
+			if data != nil && data.body != nil {
+				_ = data.body.Close()
+			}
+			return
+		}
+		host.Go(func(rt *goja.Runtime) {
+			if keep != nil {
+				host.loop.ClearInterval(keep)
+			}
+			if cr.aborted {
+				if data != nil && data.body != nil {
+					_ = data.body.Close()
+				}
+				cr.emitError(fmt.Errorf("socket hang up"))
+				return
+			}
+			if err != nil {
+				cr.emitError(err)
+				return
+			}
+			cr.deliver(data)
+		})
+	}()
+}
+
+// deliver hands a finished response to the script: an upgrade becomes a socket,
+// everything else a response object whose body streams afterwards.
+func (cr *clientRequest) deliver(data *responseData) {
+	resp := newResponse(cr.rt, data.status, data.statusText, data.headers, data.raw, data.body, data.cancel, data.timeout)
 	// A 101 answer is an upgrade: Go hands the body as the raw connection, and
 	// the script (ws does this) wants (res, socket, head) instead of a response
 	// stream.
@@ -384,7 +423,19 @@ func (cr *clientRequest) end(_ goja.Value) {
 // a test can lower it instead of streaming 64 MiB.
 var httpMaxBodyBytes = 64 << 20
 
-func (cr *clientRequest) do() (*clientResponse, error) {
+// responseData is what do collects before the loop gets to build the JS objects:
+// building them uses the runtime, and the runtime belongs to the loop.
+type responseData struct {
+	status     int
+	statusText string
+	headers    map[string][]string
+	raw        []string
+	body       io.ReadCloser
+	cancel     context.CancelFunc
+	timeout    time.Duration
+}
+
+func (cr *clientRequest) do(transport *http.Transport) (*responseData, error) {
 	port := cr.opts.port
 	if port == "" {
 		switch cr.opts.scheme {
@@ -445,7 +496,6 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 	if cr.bytes > 0 && req.Header.Get("Content-Length") == "" {
 		req.ContentLength = cr.bytes
 	}
-	transport := transportFor(cr.rt, cr.opts.insecure)
 	if cr.opts.insecure {
 		// A private transport per request: its TLS setting must not leak into
 		// the shared one, so its idle connection is closed with the request.
@@ -476,7 +526,8 @@ func (cr *clientRequest) do() (*clientResponse, error) {
 		headerTimer.Stop()
 	}
 	handedOff = true
-	return newResponse(cr.rt, status, statusText, headerValues, raw, resp.Body, cancel, cr.opts.timeout), nil
+	return &responseData{status: status, statusText: statusText, headers: headerValues, raw: raw,
+		body: resp.Body, cancel: cancel, timeout: cr.opts.timeout}, nil
 }
 
 // transportFor returns the request transport of one runtime. A fresh
