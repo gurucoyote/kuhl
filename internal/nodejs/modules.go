@@ -241,6 +241,12 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 	if v, ok := m.coreSeen[name]; ok {
 		return v, true
 	}
+	// An embedded module that is still running answers with the exports it has
+	// so far, like Node's partial exports; starting it again would recurse
+	// until the stack gives out.
+	if mod, ok := m.cache["node:internal/"+name]; ok {
+		return mod.Get("exports"), true
+	}
 	// goja_nodejs builds its buffer module around a second Buffer class, so
 	// require("buffer").Buffer !== the global Buffer and a patch on one is
 	// invisible to the other. Node has one class; this hands out the global
