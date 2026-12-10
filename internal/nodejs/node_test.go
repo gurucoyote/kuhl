@@ -581,6 +581,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "crypto_encodings.js"},
 		{filepath.Join(testdata, "reqapi"), "main.js"},
 		{testdata, "process_env.js"},
+		{testdata, "path_posix_edges.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
