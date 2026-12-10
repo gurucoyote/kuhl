@@ -22,7 +22,7 @@ var coreModules = map[string]bool{
 	"process": true, "console": true,
 	"buffer": true,
 	"errors": true, "eventloop": true, "goutil": true,
-	"assert": true,
+	"assert": true, "assert/strict": true, "sys": true, "punycode": true,
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
 	"stream": true, "util": true, "readline": true, "module": true,
@@ -52,6 +52,13 @@ var coreModules = map[string]bool{
 	"browser": true,
 	// child_process: only starts programs named with --allow-process
 	"child_process": true,
+}
+
+// slashedModules maps module names that contain a slash onto the flat file
+// name in jsmodules.
+var slashedModules = map[string]string{
+	"stream/promises": "stream_promises",
+	"assert/strict":   "assert_strict",
 }
 
 // moduleSystem is a CommonJS loader that resolves relative to the requiring
@@ -260,11 +267,11 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 		m.coreSeen[name] = obj
 		return obj, true
 	}
-	// stream/promises lives in a file without a slash (jsmodules is flat); the
-	// module name keeps Node's spelling.
-	if name == "stream/promises" {
-		if src, ok := embeddedModule("stream_promises"); ok {
-			if v, err := m.runModule("node:internal/stream/promises", "internal/stream/promises.js", "internal", []byte(src)); err == nil {
+	// A few module names carry a slash while jsmodules is flat; the file name
+	// spells the slash as an underscore and the module name keeps Node's form.
+	if file, ok := slashedModules[name]; ok {
+		if src, ok := embeddedModule(file); ok {
+			if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {
 				m.coreSeen[name] = v
 				return v, true
 			}

@@ -49,12 +49,19 @@ function describe(v) {
   }
 }
 
-function deepEqualValue(a, b) {
-  if (a === b) return true;
-  if (typeof a !== typeof b) return false;
-  if (a === null || b === null || typeof a !== 'object') {
-    return a !== a && b !== b; // NaN
+// deepEqualValue compares two values; strict is node's Object.is plus a
+// prototype check, loose is == for primitives. Both are approximations of
+// node's diff, not of its answers.
+function deepEqualValue(a, b, strict) {
+  if (strict ? Object.is(a, b) : a === b) return true;
+  if (a === null || b === null) return false;
+  if (!strict && a !== a && b !== b) return true; // loose: NaN equals NaN
+  if (typeof a !== 'object' || typeof b !== 'object') {
+    if (strict) return Object.is(a, b);
+    return a == b;
   }
+  if (typeof a !== typeof b) return false;
+  if (strict && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
   if (a instanceof RegExp && b instanceof RegExp) return String(a) === String(b);
@@ -62,7 +69,7 @@ function deepEqualValue(a, b) {
   if (ka.length !== kb.length) return false;
   for (var i = 0; i < ka.length; i++) {
     if (!Object.prototype.hasOwnProperty.call(b, ka[i])) return false;
-    if (!deepEqualValue(a[ka[i]], b[ka[i]])) return false;
+    if (!deepEqualValue(a[ka[i]], b[ka[i]], strict)) return false;
   }
   return true;
 }
@@ -104,7 +111,7 @@ assert.notStrictEqual = function (actual, expected, message) {
 };
 
 assert.deepEqual = function (actual, expected, message) {
-  if (!deepEqualValue(actual, expected)) {
+  if (!deepEqualValue(actual, expected, false)) {
     throw AssertionError({
       message: message || describe(actual) + ' deepEqual ' + describe(expected),
       actual: actual, expected: expected, operator: 'deepEqual'
@@ -112,10 +119,17 @@ assert.deepEqual = function (actual, expected, message) {
   }
 };
 
-assert.deepStrictEqual = assert.deepEqual;
+assert.deepStrictEqual = function (actual, expected, message) {
+  if (!deepEqualValue(actual, expected, true)) {
+    throw AssertionError({
+      message: message || describe(actual) + ' deepStrictEqual ' + describe(expected),
+      actual: actual, expected: expected, operator: 'deepStrictEqual'
+    });
+  }
+};
 
 assert.notDeepEqual = function (actual, expected, message) {
-  if (deepEqualValue(actual, expected)) {
+  if (deepEqualValue(actual, expected, false)) {
     throw AssertionError({
       message: message || 'values are deep equal: ' + describe(actual),
       actual: actual, expected: expected, operator: 'notDeepEqual'
@@ -174,7 +188,12 @@ assert.doesNotThrow = function (fn, message) {
 assert.fail = fail;
 
 assert.ifError = function (err) {
-  if (err) throw err;
+  if (err) {
+    throw AssertionError({
+      message: "ifError got unwanted exception: " + describe(err),
+      actual: err, expected: null, operator: "ifError"
+    });
+  }
 };
 
 assert.match = function (value, re, message) {
@@ -187,5 +206,28 @@ assert.match = function (value, re, message) {
 };
 
 assert.AssertionError = AssertionError;
+
+// assert.strict (and require("assert/strict"), which is the same object):
+// node's strict flavour. The functions are shared where they behave the same;
+// the loose comparisons are replaced by their strict names.
+function makeStrict() {
+  function strict(value, message) {
+    return assert(value, message);
+  }
+  Object.keys(assert).forEach(function (k) {
+    strict[k] = assert[k];
+  });
+  strict.equal = assert.strictEqual;
+  strict.notEqual = assert.notStrictEqual;
+  strict.deepEqual = assert.deepStrictEqual;
+  strict.notDeepEqual = assert.notDeepStrictEqual;
+  strict.strict = strict;
+  strict.strict.strict = strict;
+  return strict;
+}
+
+var strictAssert = makeStrict();
+assert.strict = strictAssert;
+strictAssert.strict = strictAssert;
 module.exports = assert;
 module.exports.default = assert;

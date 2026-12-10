@@ -508,6 +508,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "exit_async.js"},
 		{testdata, "exitcode_async.js"},
 		{testdata, "sqlite_module.js"},
+		{testdata, "assert_strict.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {

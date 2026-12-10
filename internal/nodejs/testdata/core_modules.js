@@ -1,7 +1,7 @@
 // Which core modules answer in this build? Prints one line per name so the
 // answer to "what is missing" comes from the binary, not from the README.
 var names = [
-  "assert", "buffer", "console", "crypto", "events", "fs", "fs/promises",
+  "assert", "assert/strict", "buffer", "console", "crypto", "events", "fs", "fs/promises",
   "http", "https", "net", "os", "path", "path/posix", "process", "querystring",
   "diagnostics_channel",
   "readline", "stream", "string_decoder", "timers", "tls", "tty", "url", "util",
