@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// serviceFilePaths lists where the port names live on this platform.
+func serviceFilePaths() []string { return []string{"/etc/services"} }
+
 // resolvConfServers reads the nameservers the way node's dns.getServers reports
 // them; an empty list when the file is missing.
 func resolvConfServers() []string {

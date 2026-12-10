@@ -34,6 +34,10 @@ var dnsServers struct {
 	list []string
 }
 
+// dnsSystem answers the calls node sends to getaddrinfo/getnameinfo, which
+// never consult dns.setServers; only resolve and reverse do.
+func dnsSystem() *net.Resolver { return net.DefaultResolver }
+
 // dnsResolver answers from the configured servers, or from Go's default one.
 func dnsResolver() *net.Resolver {
 	dnsServers.Lock()
@@ -46,7 +50,9 @@ func dnsResolver() *net.Resolver {
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "udp", net.JoinHostPort(list[0], "53"))
+			// setServers stores host:port already; joining again made
+			// "[[fec0::1]:53]:53" and every lookup on that server failed.
+			return d.DialContext(ctx, "udp", list[0])
 		},
 	}
 }
@@ -131,7 +137,7 @@ func installDNS(rt *goja.Runtime) {
 			port := int(call.Argument(1).ToInteger())
 			cb, _ := goja.AssertFunction(call.Argument(2))
 			runDNS(rt, cb, func() (goja.Value, error) {
-				names, err := dnsResolver().LookupAddr(dnsContext(), ip)
+				names, err := dnsSystem().LookupAddr(dnsContext(), ip)
 				if err != nil {
 					return nil, err
 				}
@@ -192,7 +198,7 @@ func dnsContext() context.Context {
 }
 
 func dnsLookupValue(rt *goja.Runtime, host string, family int, all bool) (goja.Value, error) {
-	addrs, err := dnsResolver().LookupIPAddr(dnsContext(), host)
+	addrs, err := dnsSystem().LookupIPAddr(dnsContext(), host)
 	if err != nil {
 		return nil, err
 	}
@@ -332,10 +338,19 @@ func dnsErrorValue(rt *goja.Runtime, err error) goja.Value {
 }
 
 // serviceName turns a port into its service name the way /etc/services lists
-// it; node's lookupService does the same and falls back to the number.
+// it; node's lookupService asks the OS for the same and falls back to the
+// number. Windows keeps the list elsewhere, and a host may have none at all,
+// so the well-known ports are also carried here.
 func serviceName(port int) string {
-	b, err := os.ReadFile("/etc/services")
-	if err == nil {
+	var b []byte
+	for _, path := range serviceFilePaths() {
+		var err error
+		if b, err = os.ReadFile(path); err == nil {
+			break
+		}
+		b = nil
+	}
+	if b != nil {
 		want := fmt.Sprint(port)
 		for _, line := range strings.Split(string(b), "\n") {
 			if i := strings.Index(line, "#"); i >= 0 {
@@ -351,5 +366,24 @@ func serviceName(port int) string {
 			}
 		}
 	}
+	if name, ok := wellKnownServices[port]; ok {
+		return name
+	}
 	return fmt.Sprint(port)
+}
+
+// wellKnownServices holds the ports scripts ask about; /etc/services wins when
+// it is there.
+var wellKnownServices = map[int]string{
+	7: "echo", 20: "ftp-data", 21: "ftp", 22: "ssh", 23: "telnet",
+	25: "smtp", 43: "whois", 53: "domain", 67: "bootps", 68: "bootpc",
+	69: "tftp", 80: "http", 88: "kerberos", 110: "pop3", 111: "sunrpc",
+	119: "nntp", 123: "ntp", 135: "msrpc", 137: "netbios-ns", 138: "netbios-dgm",
+	139: "netbios-ssn", 143: "imap", 161: "snmp", 162: "snmptrap", 179: "bgp",
+	389: "ldap", 443: "https", 445: "microsoft-ds", 465: "smtps", 514: "shell",
+	515: "printer", 587: "submission", 631: "ipp", 636: "ldaps", 993: "imaps",
+	995: "pop3s", 1080: "socks", 1194: "openvpn", 1433: "ms-sql-s", 1723: "pptp",
+	1883: "mqtt", 2049: "nfs", 3306: "mysql", 3389: "ms-wbt-server", 5060: "sip",
+	5222: "xmpp-client", 5269: "xmpp-server", 5432: "postgresql", 5672: "amqp",
+	5900: "rfb", 6379: "redis", 8080: "http-alt", 8443: "https-alt", 9090: "zeus-admin",
 }

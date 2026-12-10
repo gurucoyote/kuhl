@@ -4,11 +4,22 @@ package nodejs
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// serviceFilePaths points at the Windows copy of the port list.
+func serviceFilePaths() []string {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return []string{filepath.Join(root, "System32", "drivers", "etc", "services")}
+}
 
 // resolvConfServers asks the adapter list, the source node uses on Windows:
 // there is no /etc/resolv.conf there, and the empty list made dns.setServers
