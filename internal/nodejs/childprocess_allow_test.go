@@ -89,3 +89,62 @@ report(cp.execFileSync(`+jsString(envBin)+`, [], {env: {LD_PRELOAD: "/x.so", DYL
 		t.Fatalf("child env = %q", out)
 	}
 }
+
+// TestBatchFilesAreRefusedOnWindows: Go starts a .bat/.cmd through cmd.exe,
+// and an argument like `x" & whoami & "` ran whoami (seen on Windows 11,
+// 2026-12-11). Node refuses these without shell; so does kuhl.
+func TestBatchFilesAreRefusedOnWindows(t *testing.T) {
+	for _, c := range []struct {
+		goos, path string
+		want       bool
+	}{
+		{"windows", `C:\t\tool.cmd`, true},
+		{"windows", `C:\t\TOOL.BAT`, true},
+		{"windows", `C:\t\tool.exe`, false},
+		{"linux", "/t/tool.cmd", false},
+	} {
+		if got := batchFile(c.goos, c.path); got != c.want {
+			t.Errorf("batchFile(%s, %s) = %v, want %v", c.goos, c.path, got, c.want)
+		}
+	}
+}
+
+// TestSamePathFollowsTheFileSystem: PATH says system32, a person types
+// System32; on Windows that is one file, elsewhere two.
+func TestSamePathFollowsTheFileSystem(t *testing.T) {
+	if !samePath("windows")(`C:\Windows\System32\where.exe`, `C:\Windows\system32\WHERE.EXE`) {
+		t.Error("windows: case must not matter")
+	}
+	if samePath("linux")("/usr/bin/Tool", "/usr/bin/tool") {
+		t.Error("linux: case must matter")
+	}
+}
+
+// TestSyncOutputEncoding: like node, the sync forms give Buffers by default
+// and strings when an encoding is asked for (spawnSync ignored it before).
+func TestSyncOutputEncoding(t *testing.T) {
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Skip("no echo program")
+	}
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{echo}, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var out string
+	_ = s.SetGlobal("report", func(call goja.FunctionCall) goja.Value {
+		out = call.Argument(0).String()
+		return goja.Undefined()
+	})
+	if _, err := s.RunBlock("[child]", `
+var cp = require("child_process"), e = `+jsString(echo)+`;
+var a = cp.spawnSync(e, ["hi"], {encoding: "utf8"}), b = cp.spawnSync(e, ["hi"]);
+report([typeof a.stdout, a.stdout.trim(), Buffer.isBuffer(b.stdout), Buffer.isBuffer(cp.execFileSync(e, ["x"])), cp.execFileSync(e, ["x"], {encoding: "hex"})].join("|"));
+`); err != nil {
+		t.Fatal(err)
+	}
+	if out != "string|hi|true|true|780a" {
+		t.Fatalf("got %q", out)
+	}
+}

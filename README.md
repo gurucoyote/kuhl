@@ -591,7 +591,10 @@ Absicht, und es ist eine Policy, keine fehlende Schicht:
   relativer Pfad wird gegen `options.cwd` geprüft und genau die geprüfte Datei
   gestartet. `LD_*`/`DYLD_*` aus `options.env` fallen weg, und kuhl selbst
   darf nicht mit `--allow-process` gestartet werden: ein Kind bekommt nicht
-  mehr Rechte als sein Elternteil.
+  mehr Rechte als sein Elternteil. Unter Windows werden `.bat`/`.cmd`
+  abgelehnt (`EINVAL`, wie node seit CVE-2024-27980): Go startet sie über
+  cmd.exe, und ein Argument wie `x" & whoami & "` lief dort als Befehl.
+  Pfade vergleicht kuhl unter Windows ohne Rücksicht auf Groß-/Kleinschreibung.
 - Grenze: Ein erlaubtes Programm vertraut den Argumenten, die das Skript ihm
   gibt. Bei Chromium etwa startet `--renderer-cmd-prefix` beliebige Programme.
   Wer `chromium` erlaubt, erlaubt also mehr als Chromium.

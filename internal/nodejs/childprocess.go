@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -133,18 +134,39 @@ func checkAllowed(st *runtimeState, command, dir string, args []string) (string,
 			}
 		}
 	}
+	if batchFile(goruntime.GOOS, resolved) {
+		return "", fmt.Errorf(`spawn %s EINVAL: a .bat or .cmd file runs through cmd.exe, which re-reads its arguments as a command line; kuhl refuses it as node does without shell (CVE-2024-27980)`, command)
+	}
 	base := filepath.Base(resolved)
+	same := samePath(goruntime.GOOS)
 	for _, want := range st.allow {
 		switch {
 		case want == "*":
 			return resolved, nil
-		case want == command || want == resolved || (bare && want == base):
+		case same(want, command) || same(want, resolved) || (bare && same(want, base)):
 			return resolved, nil
-		case strings.HasSuffix(want, string(filepath.Separator)) && strings.HasPrefix(resolved, want):
+		case strings.HasSuffix(want, string(filepath.Separator)) && len(resolved) >= len(want) && same(resolved[:len(want)], want):
 			return resolved, nil
 		}
 	}
 	return "", blockedError(command)
+}
+
+// samePath compares paths the way the file system does: Windows ignores case,
+// so "C:\\Windows\\System32" from the command line and "system32" from PATH
+// are one directory.
+func samePath(goos string) func(a, b string) bool {
+	if goos == "windows" {
+		return strings.EqualFold
+	}
+	return func(a, b string) bool { return a == b }
+}
+
+// batchFile reports whether Windows would hand path to cmd.exe. An argument
+// such as `x" & whoami & "` then escapes the quoting and runs a command.
+func batchFile(goos, path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return goos == "windows" && (ext == ".bat" || ext == ".cmd")
 }
 
 // isSelf reports whether path is this binary, symlinks followed.
@@ -928,6 +950,17 @@ func (c *childProcess) object(rt *goja.Runtime, host *liveHost) *goja.Object {
 	return obj
 }
 
+// syncOutput is a Buffer, or a string when an encoding was asked for.
+func syncOutput(rt *goja.Runtime, b []byte, encoding string) goja.Value {
+	if encoding == "buffer" {
+		return jsBuffer(rt, b)
+	}
+	if s, ok := encodeString(b, encoding); ok {
+		return rt.ToValue(s)
+	}
+	return rt.ToValue(string(b))
+}
+
 // spawnChildSync runs a program to the end and returns what Node returns.
 func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (goja.Value, error) {
 	command := call.Argument(0).String()
@@ -949,7 +982,8 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	encoding := "utf8"
+	// Node's default for both sync forms is a Buffer; a string only on request.
+	encoding := "buffer"
 	if opts != nil {
 		if v := opts.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
 			cmd.Dir = v.String()
@@ -975,10 +1009,7 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 			//lint:ignore ST1005 Node's execFileSync says "Command failed" in capitals
 			return nil, fmt.Errorf("Command failed: %s%s", strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()))
 		}
-		if encoding == "buffer" {
-			return rt.ToValue(stdout.Bytes()), nil
-		}
-		return rt.ToValue(stdout.String()), nil
+		return syncOutput(rt, stdout.Bytes(), encoding), nil
 	}
 
 	out := rt.NewObject()
@@ -986,9 +1017,10 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	_ = out.Set("signal", nil)
 	_ = out.Set("pid", cmd.Process.Pid)
 	_ = out.Set("error", nil)
-	_ = out.Set("stdout", jsBuffer(rt, stdout.Bytes()))
-	_ = out.Set("stderr", jsBuffer(rt, stderr.Bytes()))
-	_ = out.Set("output", rt.NewArray(jsBuffer(rt, stdout.Bytes()), jsBuffer(rt, stderr.Bytes())))
+	so, se := syncOutput(rt, stdout.Bytes(), encoding), syncOutput(rt, stderr.Bytes(), encoding)
+	_ = out.Set("stdout", so)
+	_ = out.Set("stderr", se)
+	_ = out.Set("output", rt.NewArray(goja.Null(), so, se))
 	_ = out.Set("elapsed", time.Since(start).Milliseconds())
 	return out, nil
 }
