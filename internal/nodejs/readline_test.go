@@ -13,12 +13,16 @@ import (
 // real node must print the same line, so the check is a comparison, not just a
 // green run.
 func TestReadlineLinesFromAChild(t *testing.T) {
-	python, err := exec.LookPath("python3")
+	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is not installed: the readline test starts a child")
 	}
+	// The Windows Store alias is found on PATH but runs no Python.
+	if out, err := exec.Command(py, "-c", "print(1)").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
+		t.Skipf("python3 at %s does not run Python (Store alias?)", py)
+	}
 
-	r := run(t, testdata, "--allow-process", python, "readline_child.js")
+	r := run(t, testdata, "--allow-process", py, "readline_child.js")
 	if r.code != 0 {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}

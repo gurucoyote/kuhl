@@ -38,6 +38,11 @@ func python(t *testing.T) string {
 	if err != nil {
 		t.Skip("python3 is not installed: the child process tests need a small program to start")
 	}
+	// On Windows python3 is often the Microsoft Store alias: found on PATH, but
+	// it only prints a hint and runs nothing (exit 9009 through cmd).
+	if out, err := exec.Command(path, "-c", "print(1)").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
+		t.Skipf("python3 at %s does not run Python (Store alias?): the child process tests need a real one", path)
+	}
 	return path
 }
 
