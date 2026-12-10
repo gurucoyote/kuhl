@@ -1,13 +1,17 @@
 // Der Anmeldeserver zu den Profil-Beispielen. Ein File, keine Abhängigkeiten.
 //
-//   go run ./examples/profiles/login-server        # hört auf 127.0.0.1:8123
-//   PORT=9000 go run ./examples/profiles/login-server
+//	go run ./examples/profiles/login-server        # hört auf 127.0.0.1:8123
+//	PORT=9000 go run ./examples/profiles/login-server
 //
 // GET  /login       Formular mit Benutzer und Passwort
 // POST /login       prüft martin/geheim, setzt sid (Sitzungs-Cookie, HttpOnly)
-//                   und remember (eine Stunde), dann /app
+//
+//	und remember (eine Stunde), dann /app
+//
 // GET  /app         Seite, die /api/whoami abfragt und danach localStorage
-//                   (token, user) und IndexedDB (loginprobe/s/token) füllt
+//
+//	(token, user) und IndexedDB (loginprobe/s/token) füllt
+//
 // GET  /api/whoami  {"loggedIn":true,"user":"martin"} nur mit gültiger sid
 // GET  /logout      verwirft die Sitzung
 //
