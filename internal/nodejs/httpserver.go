@@ -27,6 +27,8 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/eventloop"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 )
 
 // serverState is one listening (or created) http.Server in JS. The JS object
@@ -44,6 +46,10 @@ type serverState struct {
 	handler goja.Callable
 	listen  map[string][]goja.Callable
 	tlsConf *tls.Config
+	// h2 marks an http2 server: createServer wraps the handler for h2c,
+	// createSecureServer configures TLS for h2 (allowHTTP1 keeps 1.1).
+	h2         bool
+	allowHTTP1 bool
 }
 
 func installServer(rt *goja.Runtime, exports *goja.Object, scheme string) {
@@ -282,9 +288,24 @@ func (st *serverState) listenOn(call goja.FunctionCall) {
 	st.ln = ln
 	st.mu.Unlock()
 
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st.serve(w, r)
-	})}
+	})
+	srv := &http.Server{}
+	if st.h2 {
+		if st.tlsConf != nil {
+			// The listener already negotiates via st.tlsConf.NextProtos; the
+			// server only needs the h2 handler attached to the protocol.
+			if err := http2.ConfigureServer(srv, &http2.Server{}); err != nil {
+				panic(st.rt.NewTypeError("http2: " + err.Error()))
+			}
+			srv.Handler = handler
+		} else {
+			srv.Handler = h2c.NewHandler(handler, &http2.Server{})
+		}
+	} else {
+		srv.Handler = handler
+	}
 	st.srv = srv
 
 	// The loop must not end while the server runs; the same keep handle pattern

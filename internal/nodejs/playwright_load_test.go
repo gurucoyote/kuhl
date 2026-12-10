@@ -39,7 +39,9 @@ var pw = require("playwright-core");
 var net = require("net");
 console.log("launch:" + typeof pw.chromium.launch);
 console.log("version:" + require("playwright-core/package.json").version);
-try { net.connect(1, "127.0.0.1"); } catch (e) { console.log("net:" + e.message); }
+var s = net.connect(1, "127.0.0.1");
+s.on("error", function (e) { console.log("net-err:" + (e.code || e.message)); });
+console.log("net:" + typeof s.write);
 `
 	r := runEnv(t, dir, []string{"NODE_PATH=" + filepath.Join(dir, "node_modules")}, "-e", script)
 	if r.code != 0 {
@@ -48,10 +50,10 @@ try { net.connect(1, "127.0.0.1"); } catch (e) { console.log("net:" + e.message)
 	if !strings.Contains(r.stdout, "launch:function") {
 		t.Fatalf("chromium.launch is not a function: %q", r.stdout)
 	}
-	// The socket layer is a shape, not an implementation: a call that would open
-	// a connection must say so instead of returning an empty object.
-	if !strings.Contains(r.stdout, "net:net.Socket.connect is not available in kuhl") {
-		t.Fatalf("net.Socket.connect did not refuse with a reason: %q", r.stdout)
+	// The socket layer is real since the net client: net.connect hands back a
+	// socket with write and reports the refused port as an error event.
+	if !strings.Contains(r.stdout, "net:function") {
+		t.Fatalf("net.connect did not return a writable socket: %q", r.stdout)
 	}
 }
 

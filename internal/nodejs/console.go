@@ -41,6 +41,7 @@ func installGlobals(rt *goja.Runtime) {
 	installNet(rt)
 	installDNS(rt)
 	installDgram(rt)
+	installHTTP2Bridge(rt)
 	installWebGlobals(rt)
 	if _, err := rt.RunString(eventsWebJS); err != nil {
 		panic(err)

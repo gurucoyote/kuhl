@@ -147,11 +147,11 @@ der Stolpersteine steht in docs/async-generators.md. Fuer solche Kopien gibt es
 `kpm transpile --src <paket> --out <ziel>`: es liest die Quelle nur, verlangt ein
 neues oder leeres Ziel und schreibt das JavaScript auf es2017 herunter.
 
-Davon sind constants und http2 Gestalten, keine Umsetzungen: die Klassen und
-Namen, die eine gebuendelte Bibliothek beim Laden liest, und jede Arbeit wirft
-mit einem Satz, der sagt, was fehlt. Sie existieren fuer playwright-core, das
-ohne sie nicht laedt. net, tls, dns und dgram koennen mehr: sie hoeren zu,
-waehlen, loesen auf und schicken Datagramme (siehe unten).
+Davon ist constants eine Gestalt, keine Umsetzung: die Namen, die eine
+gebuendelte Bibliothek beim Laden liest, und jede Arbeit wirft mit einem Satz,
+der sagt, was fehlt. Es existiert fuer playwright-core, das ohne es nicht laedt.
+net, tls, dns, dgram und http2 koennen mehr: sie hoeren zu, waehlen, loesen auf,
+schicken Datagramme und sprechen HTTP/2 (siehe unten).
 
 Auch der Installer von Playwright laeuft, und zwar der von `playwright-core`
 (das Paket `playwright` bricht unter kuhl an `require.resolve` ab). kpm legt kein
@@ -175,7 +175,7 @@ steht in `docs/playwright-install.md`.
 
 
 Es fehlen unter anderem: util/types, dgram, perf_hooks,
-worker_threads, vm, v8, http2 als echtes Protokoll.
+worker_threads, vm, v8.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
 
@@ -543,9 +543,11 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
 
 - Prozesse ohne Erlaubnis, und `exec`/`execSync` auch mit: kein Shell-Zugriff,
   das ist der Punkt des Ganzen (siehe oben).
-- Netz: `http2` ist eine Lade-Gestalt ohne Verbindung; `net`/`tls` hoeren und
-  waehlen, `dns` loest ueber Go's Resolver auf, `dgram` schickt und empfaengt
-  UDP; `http`/`https` dienen als Client und als Server. `dns.resolve` kennt kein
+- Netz: `net`/`tls` hoeren und waehlen, `dns` loest ueber Go's Resolver auf,
+  `dgram` schickt und empfaengt UDP, `http2` spricht h2 und h2c in beiden
+  Richtungen (createServer, createSecureServer mit allowHTTP1, connect, request
+  mit Schreibstrom, response/data/end); `http`/`https` dienen als Client und als
+  Server. `dns.resolve` kennt kein
   SOA, `dns.setServers` und `dns.lookupService` werfen; UDP kennt kein
   Multicast-Tuning, `dgram.connect` fehlt.
 - `worker_threads`, `cluster`
