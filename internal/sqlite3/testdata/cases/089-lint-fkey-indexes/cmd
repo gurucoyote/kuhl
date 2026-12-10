@@ -1,0 +1,1 @@
+printf ".lint fkey-indexes\n" | $SQLITE "$DB"

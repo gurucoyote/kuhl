@@ -1,0 +1,1 @@
+printf ".auth\n" | $SQLITE "$DB"

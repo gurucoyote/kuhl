@@ -1,0 +1,4 @@
+INSERT INTO users VALUES(1,'Ada',unistr('first line\u000asecond line'));
+INSERT INTO users VALUES(2,'O''Brien','');
+INSERT INTO users VALUES(3,'Ümlaut',NULL);
+INSERT INTO users VALUES(4,'quote"inside',unistr('tab\u0009here'));

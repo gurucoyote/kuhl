@@ -1,0 +1,1 @@
+printf ".auth banana\nSELECT 5;\n" | $SQLITE "$DB"

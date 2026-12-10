@@ -1,0 +1,1 @@
+printf ".filectrl data_version\n" | $SQLITE "$DB"

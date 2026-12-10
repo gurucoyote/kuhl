@@ -1,0 +1,31 @@
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE users(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  score REAL,
+  note TEXT,
+  avatar BLOB
+);
+INSERT INTO users VALUES(1,'Ada',9.5,unistr('first line\u000asecond line'),X'00ff00');
+INSERT INTO users VALUES(2,'O''Brien',NULL,'',X'');
+INSERT INTO users VALUES(3,'Ümlaut',3.0,NULL,NULL);
+INSERT INTO users VALUES(4,'quote"inside',-0.25,unistr('tab\u0009here'),X'0102');
+CREATE TABLE audit(what TEXT, at TEXT DEFAULT '');
+INSERT INTO audit VALUES('insert Ada','');
+INSERT INTO audit VALUES('insert O''Brien','');
+INSERT INTO audit VALUES('insert Ümlaut','');
+INSERT INTO audit VALUES('insert quote"inside','');
+CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+INSERT INTO kv VALUES('a','1');
+INSERT INTO kv VALUES('b','2');
+CREATE TABLE gen(a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL);
+INSERT INTO gen VALUES(1);
+INSERT INTO gen VALUES(21);
+CREATE VIEW named_users AS SELECT id, name FROM users;
+CREATE TRIGGER users_ai AFTER INSERT ON users
+BEGIN
+  INSERT INTO audit(what) VALUES ('insert ' || new.name);
+END;
+CREATE INDEX users_name ON users(name);
+COMMIT;

@@ -1,0 +1,1 @@
+$SQLITE "$DB" ".limit length 5 6"

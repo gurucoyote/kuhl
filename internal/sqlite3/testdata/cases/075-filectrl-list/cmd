@@ -1,0 +1,1 @@
+printf ".filectrl\n" | $SQLITE "$DB"

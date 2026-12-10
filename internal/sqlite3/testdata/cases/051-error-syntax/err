@@ -1,0 +1,3 @@
+Error: in prepare, near "SELEC": syntax error
+  SELEC 1
+  ^--- error here

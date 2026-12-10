@@ -1,0 +1,1 @@
+printf ".explain banana\nSELECT 5;\n" | $SQLITE "$DB"

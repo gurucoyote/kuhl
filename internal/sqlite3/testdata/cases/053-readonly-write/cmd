@@ -1,0 +1,1 @@
+$SQLITE -readonly "$DB" "CREATE TABLE x(y)"

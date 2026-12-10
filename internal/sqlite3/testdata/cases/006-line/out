@@ -1,0 +1,16 @@
+   id = 1
+ name = Ada
+ note = first line
+second line
+
+   id = 2
+ name = O'Brien
+ note = 
+
+   id = 3
+ name = Ümlaut
+ note = 
+
+   id = 4
+ name = quote"inside
+ note = tab	here

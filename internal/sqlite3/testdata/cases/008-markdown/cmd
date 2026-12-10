@@ -1,0 +1,1 @@
+$SQLITE -markdown "$DB" "SELECT id, name FROM users ORDER BY id"

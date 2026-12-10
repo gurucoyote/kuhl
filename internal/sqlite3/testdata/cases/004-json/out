@@ -1,0 +1,4 @@
+[{"id":1,"name":"Ada","score":9.5,"note":"first line\nsecond line","avatar":"\u0000\u00ff\u0000"},
+{"id":2,"name":"O'Brien","score":null,"note":"","avatar":""},
+{"id":3,"name":"Ümlaut","score":3.0,"note":null,"avatar":null},
+{"id":4,"name":"quote\"inside","score":-0.25,"note":"tab\there","avatar":"\u0001\u0002"}]

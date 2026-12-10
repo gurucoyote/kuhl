@@ -1,0 +1,12 @@
+        echo: off
+         eqp: off
+     explain: auto
+     headers: off
+        mode: table --wrap 60 --wordwrap off --noquote
+   nullvalue: ""
+      output: stdout
+colseparator: "|"
+rowseparator: "\n"
+       stats: off
+       width: 
+    filename: <work>/db.sqlite

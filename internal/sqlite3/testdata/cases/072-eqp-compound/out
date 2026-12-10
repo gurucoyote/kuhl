@@ -1,0 +1,10 @@
+QUERY PLAN
+`--MERGE (UNION)
+   |--LEFT
+   |  `--SCAN users USING COVERING INDEX users_name
+   `--RIGHT
+      `--SCAN users USING COVERING INDEX users_name
+Ada
+O'Brien
+quote"inside
+Ümlaut

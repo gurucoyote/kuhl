@@ -1,0 +1,1 @@
+printf ".auth ON\nSELECT 1;\n.auth OFF\nSELECT 2;\n" | $SQLITE "$DB"

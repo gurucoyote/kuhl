@@ -1,0 +1,1 @@
+$SQLITE -cmd ".mode quote" "$DB" "SELECT id, name, note, avatar FROM users ORDER BY id"

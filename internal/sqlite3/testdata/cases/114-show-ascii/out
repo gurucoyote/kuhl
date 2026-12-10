@@ -1,0 +1,12 @@
+        echo: off
+         eqp: off
+     explain: auto
+     headers: off
+        mode: ascii
+   nullvalue: ""
+      output: stdout
+colseparator: "\037"
+rowseparator: "\036"
+       stats: off
+       width: 
+    filename: <work>/db.sqlite

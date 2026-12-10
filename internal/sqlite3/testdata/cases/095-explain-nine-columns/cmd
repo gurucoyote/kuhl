@@ -1,0 +1,1 @@
+printf ".explain on\nSELECT 1 AS c1,2 AS c2,3 AS c3,4 AS c4,5 AS c5,6 AS c6,7 AS c7,8 AS c8,9 AS c9;\n" | $SQLITE "$DB"

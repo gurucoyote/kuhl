@@ -1,0 +1,1 @@
+printf ".explain on\n.show\n" | $SQLITE "$DB"

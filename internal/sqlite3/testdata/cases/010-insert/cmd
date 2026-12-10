@@ -1,0 +1,1 @@
+$SQLITE -cmd ".mode insert users" "$DB" "SELECT id, name, note FROM users ORDER BY id"

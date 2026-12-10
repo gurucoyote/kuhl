@@ -1,0 +1,1 @@
+$SQLITE -cmd ".backup copy.db" "$DB" "SELECT count(*) FROM users" && $SQLITE copy.db "SELECT count(*) FROM users"

@@ -1,0 +1,1 @@
+printf "EXPLAIN QUERY PLAN SELECT 1;\n" | $SQLITE "$DB"

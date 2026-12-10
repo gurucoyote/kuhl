@@ -1,0 +1,1 @@
+$SQLITE -cmd ".parameter set :name Ada" "$DB" "SELECT :name"

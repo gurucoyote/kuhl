@@ -1,0 +1,1 @@
+printf ".timer on\nSELECT 1;\n" | $SQLITE "$DB"

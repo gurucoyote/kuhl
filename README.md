@@ -526,6 +526,23 @@ TypeScript-Datei mit `enum` und `interface` läuft nach `build` unter beiden
 gleich. Größen: kpm 11,1 MB (11.120.905 Bytes) gestrippt, kuhl 15,7 MB
 (15.712.521 Bytes) gestrippt.
 
+## sqlite3: die Shell im Binary (2026-12-10)
+
+kuhl kann sich auch als sqlite3 ausgeben. Der Startname entscheidet:
+
+    ln -s "$(command -v kuhl)" ~/.local/bin/sqlite3
+    sqlite3 datei.db "select 1;"
+
+    kuhl sqlite3 datei.db "select 1;"     # derselbe Weg ohne Symlink
+
+Es antwortet die C-Shell: dieselben Optionsnamen, dieselben Punktbefehle
+(.mode, .import, .backup, .dump, .dbtotxt, .auth, .lint, ...), 13
+Ausgabemodi, `-version` meldet 3.54.1. SQL steht als reines Go drin
+(modernc.org/sqlite), ohne CGO. Was fehlt: .shell, .system, loadExtension und
+node:sqlite als Modul. Geprüft mit 99 Goldfällen gegen das echte Programm.
+Gewicht: 3,9 MB gestrippt (18,7 auf 22,6 MB). Details in
+docs/sqlite3.md.
+
 ## child_process gibt es nur auf Erlaubnis
 
 Ein Skript kann hier nichts starten, ausser der Aufrufer erlaubt es ihm. Das ist

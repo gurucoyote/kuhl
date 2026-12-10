@@ -1,0 +1,1 @@
+$SQLITE -header -column -cmd ".width 3 12 8" "$DB" "SELECT id, name, note FROM users ORDER BY id"

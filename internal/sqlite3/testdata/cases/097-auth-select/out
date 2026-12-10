@@ -1,0 +1,5 @@
+authorizer: SELECT NULL NULL NULL NULL
+authorizer: READ "users" "id" "main" NULL
+authorizer: READ "users" "name" "main" NULL
+authorizer: READ "users" "id" "main" NULL
+1|Ada

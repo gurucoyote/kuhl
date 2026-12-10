@@ -1,0 +1,1 @@
+printf ".dbconfig\\n" | $SQLITE "$DB"

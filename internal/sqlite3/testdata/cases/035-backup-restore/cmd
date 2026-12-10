@@ -1,0 +1,1 @@
+$SQLITE -cmd ".backup copy.db" -cmd "DELETE FROM users" -cmd ".restore copy.db" "$DB" "SELECT count(*) FROM users"

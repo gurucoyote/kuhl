@@ -1,0 +1,1 @@
+$SQLITE -cmd ".once once.txt" -cmd "SELECT 2" -cmd "SELECT 3" "$DB" && cat once.txt

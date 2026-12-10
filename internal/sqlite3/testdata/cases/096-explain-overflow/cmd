@@ -1,0 +1,1 @@
+printf ".explain on\nSELECT 1234567 AS a, 2 AS b;\nSELECT 1 AS a, 123456789012345678 AS b, 3 AS c;\n" | $SQLITE "$DB"

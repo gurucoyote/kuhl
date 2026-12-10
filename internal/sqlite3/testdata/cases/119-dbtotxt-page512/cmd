@@ -1,0 +1,1 @@
+$SQLITE fresh3.db "PRAGMA page_size=512; VACUUM; CREATE TABLE v(a); INSERT INTO v VALUES(char(123,125,34,92,126)); VACUUM;"; printf ".dbtotxt\n" | $SQLITE fresh3.db

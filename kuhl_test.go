@@ -14,6 +14,11 @@ import (
 
 func runCLI(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
+	return runWithName(t, "kuhl", args...)
+}
+
+func runWithName(t *testing.T, name string, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
 	in, err := os.Open(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +32,7 @@ func runCLI(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code = kuhl.Command(args, in, outW, errW, "kuhl")
+	code = kuhl.Command(args, in, outW, errW, name)
 	outW.Close()
 	errW.Close()
 	outB, _ := io.ReadAll(outR)
@@ -150,5 +155,35 @@ func TestRunIsAScriptWhenAFileIsCalledRun(t *testing.T) {
 	stdout, _, code := runCLI(t, "run")
 	if code != 0 || !strings.Contains(stdout, "script") {
 		t.Fatalf("exit %d, stdout %q: a file named run was treated as the subcommand", code, stdout)
+	}
+}
+
+// The shell rides in this binary under two names: started as "sqlite3" (a
+// symlink) and as "kuhl sqlite3". Both have to answer the C shell's command
+// line, and the error lines name sqlite3, not the runtime.
+func TestSQLite3Shell(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "t.db")
+	args := []string{db, "create table t(a); insert into t values(7), (8); select a from t;"}
+	out, errs, code := runWithName(t, "sqlite3", args...)
+	if code != 0 {
+		t.Fatalf("symlink name: exit %d, stderr %q", code, errs)
+	}
+	if out != "7\n8\n" {
+		t.Fatalf("symlink name: stdout %q", out)
+	}
+	out, errs, code = runCLI(t, "sqlite3", db, "select count(*) from t;")
+	if code != 0 {
+		t.Fatalf("kuhl sqlite3: exit %d, stderr %q", code, errs)
+	}
+	if out != "2\n" {
+		t.Fatalf("kuhl sqlite3: stdout %q", out)
+	}
+	out, errs, code = runWithName(t, "sqlite3", "-version")
+	if code != 0 || errs != "" || !strings.HasPrefix(out, "3.") {
+		t.Fatalf("-version: stdout %q, stderr %q, exit %d", out, errs, code)
+	}
+	_, errs, _ = runWithName(t, "sqlite3", db, ".nonsense")
+	if !strings.Contains(errs, "not supported by sqlite3") {
+		t.Fatalf("unknown dot command: stderr %q", errs)
 	}
 }

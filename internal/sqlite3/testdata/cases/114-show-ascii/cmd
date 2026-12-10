@@ -1,0 +1,1 @@
+printf ".mode ascii\n.show\n" | $SQLITE "$DB"

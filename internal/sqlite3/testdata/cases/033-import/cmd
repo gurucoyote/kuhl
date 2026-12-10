@@ -1,0 +1,1 @@
+$SQLITE -cmd ".mode csv" -cmd ".import import.csv imported" "$DB" "SELECT * FROM imported ORDER BY id"

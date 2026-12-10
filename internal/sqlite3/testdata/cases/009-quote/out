@@ -1,0 +1,5 @@
+1,'Ada','first line
+second line',X'00ff00'
+2,'O''Brien','',X''
+3,'Ümlaut',NULL,NULL
+4,'quote"inside','tab	here',X'0102'

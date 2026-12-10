@@ -1,0 +1,1 @@
+printf ".filectrl psow true\n.filectrl psow off\n" | $SQLITE "$DB"

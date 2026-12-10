@@ -1,0 +1,1 @@
+$SQLITE fresh.db "CREATE TABLE d(a); INSERT INTO d VALUES(1); VACUUM;"; printf ".dbtotxt\n" | $SQLITE fresh.db

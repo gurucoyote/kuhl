@@ -1,0 +1,1 @@
+printf ".timeout 5000\n.timeout abc\n.timeout\nSELECT 1;\n" | $SQLITE "$DB"

@@ -1,0 +1,1 @@
+printf ".dbconfig bogus\\n.dbconfig DEFENSIVE\\n" | $SQLITE "$DB"

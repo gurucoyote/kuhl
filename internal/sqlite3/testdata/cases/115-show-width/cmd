@@ -1,0 +1,1 @@
+printf ".width 5 7\n.show\n" | $SQLITE "$DB"

@@ -1,0 +1,1 @@
+printf ".dbconfig enable_fkey 2\\n.dbconfig enable_fkey\\n" | $SQLITE "$DB"

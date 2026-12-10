@@ -1,0 +1,1 @@
+$SQLITE fresh2.db "CREATE TABLE big(a); INSERT INTO big VALUES(hex(zeroblob(2100))); VACUUM;"; printf ".dbtotxt\n" | $SQLITE fresh2.db

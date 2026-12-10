@@ -1,0 +1,1 @@
+printf ".trace stdout\n.trace off\nSELECT 7;\n" | $SQLITE "$DB"

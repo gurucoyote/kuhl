@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/gurucoyote/kuhl/internal/nodejs"
+	"github.com/gurucoyote/kuhl/internal/sqlite3"
 )
 
 // Options is one run. Stdin, Stdout and Stderr default to this process's
@@ -39,6 +40,15 @@ var ToolVersion = nodejs.ToolVersion
 func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 	if name == "" {
 		name = "kuhl"
+	}
+	// The sqlite3 shell rides in this binary as a second name: started as
+	// "sqlite3" by a symlink, or as "kuhl sqlite3". What it answers is the C
+	// shell's command line, not ours (internal/sqlite3, taken from akmesh).
+	if name == "sqlite3" {
+		return sqlite3.Run(args, stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "sqlite3" {
+		return sqlite3.Run(args[1:], stdin, stdout, stderr)
 	}
 	if isRunCommand(args) {
 		return runCommand(args[1:], stdout, stderr, name)
@@ -219,5 +229,9 @@ Options:
 The script runs as a CommonJS module: require(), module, exports, __filename
 and __dirname are available. Without a script, %s reads the program from
 stdin.
+
+A second name: started as sqlite3, or with "sqlite3" as the first argument,
+this program is the SQLite shell (database file, SQL and .commands, or stdin),
+with the same command line as the sqlite3 program.
 `, name, name)
 }

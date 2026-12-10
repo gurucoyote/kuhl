@@ -2,7 +2,8 @@
 
 kuhl contains the modules below in its built binaries (`cmd/kuhl` and
 `cmd/kpm`). The list is what the Go linker keeps: `go list -deps` over both
-commands, read on 6 December 2026. Modules that only the build needs are not
+commands, read on 6 December 2026 and again on 10 December 2026 after the
+SQLite shell joined the binary. Modules that only the build needs are not
 listed, because they are not distributed.
 
 Full licence texts live in each module's own directory; they are not copied
@@ -20,6 +21,15 @@ here, and this file does not replace them.
 | golang.org/x/net | v0.63.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/sys | v0.50.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/text | v0.44.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
+| modernc.org/sqlite | v1.64.0 | BSD 3-Clause | Copyright (c) 2017 The Sqlite Authors |
+| modernc.org/libc | v1.80.1 | BSD 3-Clause | Copyright (c) 2017 The Libc Authors |
+| modernc.org/mathutil | v1.7.1 | BSD 3-Clause | Copyright (c) 2014 The mathutil Authors |
+| modernc.org/memory | v1.12.1 | BSD 3-Clause | Copyright (c) 2017 The Memory Authors |
+
+`modernc.org/sqlite` carries the SQLite amalgamation (public domain, see
+`LICENSE-SQLITE` in the module) and sqlite-vec (MIT, `LICENSE-SQLITE_VEC`);
+`modernc.org/memory` carries Go and mmap-go parts under their own licences
+(`LICENSE-GO`, `LICENSE-MMAP-GO`). The full texts ship in each module directory.
 
 ## Code copied between kuhl and suntoad
 

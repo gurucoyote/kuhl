@@ -1,0 +1,1 @@
+printf ".auth ON\nSELECT id, name FROM users WHERE id = 1;\n" | $SQLITE "$DB"

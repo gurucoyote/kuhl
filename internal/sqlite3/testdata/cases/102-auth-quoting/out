@@ -1,0 +1,8 @@
+authorizer: INSERT "sqlite_master" NULL "main" NULL
+authorizer: CREATE_TABLE "we\"ird\"x" NULL "main" NULL
+authorizer: UPDATE "sqlite_master" "type" "main" NULL
+authorizer: UPDATE "sqlite_master" "name" "main" NULL
+authorizer: UPDATE "sqlite_master" "tbl_name" "main" NULL
+authorizer: UPDATE "sqlite_master" "rootpage" "main" NULL
+authorizer: UPDATE "sqlite_master" "sql" "main" NULL
+authorizer: READ "sqlite_master" "ROWID" "main" NULL

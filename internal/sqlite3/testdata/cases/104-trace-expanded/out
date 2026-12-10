@@ -1,0 +1,2 @@
+CREATE TABLE tr_t(a);
+INSERT INTO tr_t VALUES(NULL);

@@ -1,0 +1,12 @@
+CREATE TABLE users(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  score REAL,
+  note TEXT,
+  avatar BLOB
+);
+CREATE INDEX users_name ON users(name);
+CREATE TRIGGER users_ai AFTER INSERT ON users
+BEGIN
+  INSERT INTO audit(what) VALUES ('insert ' || new.name);
+END;

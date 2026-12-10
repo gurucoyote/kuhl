@@ -1,0 +1,1 @@
+printf ".trace tr.log\nSELECT 5;\n" | $SQLITE "$DB"; cat tr.log

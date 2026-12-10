@@ -1,0 +1,1 @@
+$SQLITE -header -noheader "$DB" "SELECT 1 AS a"

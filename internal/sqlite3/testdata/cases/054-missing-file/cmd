@@ -1,0 +1,1 @@
+$SQLITE no_such_dir/db.sqlite "SELECT 1"

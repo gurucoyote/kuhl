@@ -1,0 +1,17 @@
+CREATE TABLE users(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  score REAL,
+  note TEXT,
+  avatar BLOB
+);
+CREATE INDEX users_name ON users(name);
+CREATE VIEW named_users AS SELECT id, name FROM users;
+CREATE TABLE audit(what TEXT, at TEXT DEFAULT '');
+CREATE TRIGGER users_ai AFTER INSERT ON users
+BEGIN
+  INSERT INTO audit(what) VALUES ('insert ' || new.name);
+END;
+CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+CREATE TABLE gen(a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL);
+/* No STAT tables available */

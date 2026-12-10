@@ -1,0 +1,1 @@
+$SQLITE -header -separator ";" "$DB" "SELECT id, name FROM users ORDER BY id"

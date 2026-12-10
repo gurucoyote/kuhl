@@ -1,0 +1,1 @@
+$SQLITE -nullvalue NULL "$DB" "SELECT id, note, score FROM users ORDER BY id"

@@ -1,0 +1,10 @@
+Available file-controls:
+  .filectrl chunk_size SIZE
+  .filectrl data_version 
+  .filectrl has_moved 
+  .filectrl lock_timeout MILLISEC
+  .filectrl persist_wal [BOOLEAN]
+  .filectrl psow [BOOLEAN]
+  .filectrl reserve_bytes [N]
+  .filectrl size_limit [LIMIT]
+  .filectrl tempfilename 

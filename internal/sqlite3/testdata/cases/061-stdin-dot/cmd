@@ -1,0 +1,1 @@
+printf ".headers on\n.mode csv\n.tables\nSELECT count(*) FROM users;\n" | $SQLITE "$DB"

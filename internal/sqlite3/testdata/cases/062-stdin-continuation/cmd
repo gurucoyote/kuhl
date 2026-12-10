@@ -1,0 +1,1 @@
+printf "CREATE TABLE two(\n a,\n b\n);\n.tables two\n" | $SQLITE "$DB"

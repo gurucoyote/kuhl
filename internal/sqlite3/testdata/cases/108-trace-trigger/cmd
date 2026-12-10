@@ -1,0 +1,1 @@
+printf ".trace stdout\nCREATE TABLE tr_t(a);\nCREATE TABLE tr_log(x);\nCREATE TRIGGER tr_g AFTER INSERT ON tr_t BEGIN INSERT INTO tr_log VALUES(new.a); END;\nINSERT INTO tr_t VALUES(7);\n" | $SQLITE "$DB"

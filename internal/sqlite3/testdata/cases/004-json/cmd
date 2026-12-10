@@ -1,0 +1,1 @@
+$SQLITE -json "$DB" "SELECT id, name, score, note, avatar FROM users ORDER BY id"

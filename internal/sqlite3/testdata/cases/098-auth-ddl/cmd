@@ -1,0 +1,1 @@
+printf ".auth ON\nCREATE TABLE auth_t(a,b);\nCREATE INDEX auth_i ON auth_t(b);\nCREATE VIEW auth_v AS SELECT * FROM auth_t;\nDROP INDEX auth_i;\n" | $SQLITE "$DB"

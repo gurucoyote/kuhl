@@ -1,0 +1,1 @@
+$SQLITE -echo -cmd ".tables" "$DB" "SELECT 1"

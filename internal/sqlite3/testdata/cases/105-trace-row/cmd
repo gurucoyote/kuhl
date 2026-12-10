@@ -1,0 +1,1 @@
+printf ".trace stdout --row\nCREATE TABLE tr_t(a);\nINSERT INTO tr_t VALUES(1),(2);\nSELECT a FROM tr_t;\n" | $SQLITE "$DB"

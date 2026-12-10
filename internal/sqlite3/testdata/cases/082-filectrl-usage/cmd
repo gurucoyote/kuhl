@@ -1,0 +1,1 @@
+printf ".filectrl chunk_size\n.filectrl data_version 3\n" | $SQLITE "$DB"

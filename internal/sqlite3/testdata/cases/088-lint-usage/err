@@ -1,0 +1,3 @@
+Usage lint sub-command ?switches...?
+Where sub-commands are:
+    fkey-indexes

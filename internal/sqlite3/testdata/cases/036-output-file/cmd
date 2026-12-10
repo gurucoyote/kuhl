@@ -1,0 +1,1 @@
+$SQLITE -cmd ".output result.txt" "$DB" "SELECT 1" && cat result.txt

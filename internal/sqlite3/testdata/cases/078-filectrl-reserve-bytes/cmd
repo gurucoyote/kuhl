@@ -1,0 +1,1 @@
+printf ".filectrl reserve_bytes\n" | $SQLITE "$DB"

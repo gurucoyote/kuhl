@@ -1,0 +1,6 @@
+CREATE TABLE tr_t(a);
+CREATE TABLE tr_log(x);
+CREATE TRIGGER tr_g AFTER INSERT ON tr_t BEGIN INSERT INTO tr_log VALUES(new.a); END;
+INSERT INTO tr_t VALUES(7);
+-- TRIGGER tr_g;
+-- INSERT INTO tr_log VALUES(new.a);

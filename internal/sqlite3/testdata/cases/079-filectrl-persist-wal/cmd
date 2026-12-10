@@ -1,0 +1,1 @@
+printf ".filectrl persist_wal on\n" | $SQLITE "$DB"

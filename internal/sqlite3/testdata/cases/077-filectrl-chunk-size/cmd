@@ -1,0 +1,1 @@
+printf ".filectrl chunk_size 4096\n" | $SQLITE "$DB"
