@@ -8,3 +8,7 @@
 *.ico binary
 
 .beads/issues.jsonl merge=beads
+
+# The sqlite3 golden cases record exact bytes, CRLF included (case 032 and the
+# -crlf test); normalising them would make the battery fail on a fresh clone.
+internal/sqlite3/testdata/cases/** -text
