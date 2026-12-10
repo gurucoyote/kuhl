@@ -612,7 +612,8 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   Worker` und `postMessageToThread` sagen ab
 - `node:sqlite` kennt kein createFunction, loadExtension, Session, serialize;
   alles andere an DatabaseSync und StatementSync ist da
-- das `import`-Statement (ein ES-Modul mit `require` geht: die Datei wird vor
+- das `import`-Statement als Anweisung; `import()` als Ausdruck loest ueber
+  `require` auf (ein ES-Modul mit `require` geht: die Datei wird vor
   dem Laufen auf CommonJS umgeschrieben, wie Node es seit 22 selbst tut; `import`
   als Anweisung, Top-level await und `import.meta` fehlen), native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte

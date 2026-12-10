@@ -25,9 +25,10 @@ func TestRewriteDynamicImport(t *testing.T) {
 	}
 }
 
-// TestDynamicImportFailsWhenUsed: the rewrite keeps the file parsable, and the
-// call itself says what is missing instead of pretending.
-func TestDynamicImportFailsWhenUsed(t *testing.T) {
+// TestDynamicImportResolvesThroughRequire: the rewrite keeps the file parsable,
+// and import() answers through require() - a core module resolves, a missing
+// package rejects with the module error instead of hanging or pretending.
+func TestDynamicImportResolvesThroughRequire(t *testing.T) {
 	s, err := NewSession(SessionOptions{Filename: "[dyn]"})
 	if err != nil {
 		t.Fatal(err)
@@ -37,18 +38,20 @@ func TestDynamicImportFailsWhenUsed(t *testing.T) {
 	if _, err := s.RunBlock("[dyn]", `
 (async function () {
   try { await import("kerberos"); globalThis.__msg = "loaded"; }
-  catch (e) { globalThis.__msg = e.message; }
+  catch (e) { globalThis.__msg = e.code + " " + e.message; }
+  var crypto = await import("node:crypto");
+  globalThis.__core = typeof crypto.randomUUID;
 })();
 `); err != nil {
 		t.Fatal(err)
 	}
-	// The promise settled while the loop ran, so the message is readable now.
+	// The promises settled while the loop ran, so the values are readable now.
 	msg := s.Runtime().Get("__msg").String()
-	if !contains(msg, "dynamic import is not available in kuhl") {
-		t.Fatalf("message %q does not name the limit", msg)
+	if !contains(msg, "MODULE_NOT_FOUND") || !contains(msg, "kerberos") {
+		t.Fatalf("message %q does not carry the module error", msg)
 	}
-	if !contains(msg, `import("kerberos")`) {
-		t.Fatalf("message %q does not name the package", msg)
+	if core := s.Runtime().Get("__core").String(); core != "function" {
+		t.Fatalf("import of a core module gave %q", core)
 	}
 }
 

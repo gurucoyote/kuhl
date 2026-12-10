@@ -158,7 +158,14 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 		if !ok {
 			panic(rt.NewTypeError("The \"callback\" argument must be of type function"))
 		}
-		extra := call.Arguments[1:]
+		// The arguments must be copied out of the call: goja values that came in
+		// as arguments are only valid while the call is on the stack, and this
+		// callback runs later. Passing the raw slice handed out garbage (42 came
+		// out as 5), which is how ws lost its socket.
+		var extra []goja.Value
+		for _, a := range call.Arguments[1:] {
+			extra = append(extra, rt.ToValue(a.Export()))
+		}
 		// A resolved promise runs its callback after the current job and before
 		// timers, which is close enough to Node's nextTick order to keep
 		// libraries that rely on it working.

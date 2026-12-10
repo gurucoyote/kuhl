@@ -58,8 +58,8 @@ console.log("net:" + typeof s.write);
 }
 
 // TestDynamicImportInARequiredFile: the loader rewrites import() so a bundle with
-// one such call still parses, and the call itself refuses. This is the smaller
-// sibling of the async generator limit (docs/async-generators.md).
+// one such call still parses, and the call resolves through require() - a file
+// that needs a package kuhl does not have rejects with the module error.
 func TestDynamicImportInARequiredFile(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "lib.js"), []byte(`
@@ -77,7 +77,7 @@ f().then(function () { console.log("resolved"); }, function (e) { console.log("r
 	if r.code != 0 {
 		t.Fatalf("loading the file failed: code %d, stderr %q", r.code, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "refused:dynamic import is not available in kuhl") {
-		t.Fatalf("the rejection did not name the limit: %q", r.stdout)
+	if !strings.Contains(r.stdout, "refused:Cannot find module 'kerberos'") {
+		t.Fatalf("the rejection did not carry the module error: %q", r.stdout)
 	}
 }

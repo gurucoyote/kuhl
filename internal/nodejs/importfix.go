@@ -19,11 +19,77 @@ import (
 const dynamicImportName = "__kuhlImport"
 
 // installDynamicImportStub defines the function the rewrite calls.
+//
+// import() resolves through require(): a core module or a package that loads
+// already loads the same way for both, and the result is shaped like a module
+// namespace ({ default: exports, ...named }). What it is not is an ES module
+// graph - import() of a file with its own bindings still goes through the
+// require path, and a top-level await in it is refused.
 func installDynamicImportStub(vm *goja.Runtime) {
 	_ = vm.Set(dynamicImportName, func(call goja.FunctionCall) goja.Value {
 		spec := call.Argument(0).String()
-		p, _, reject := vm.NewPromise()
-		if err := reject(vm.NewGoError(&dynamicImportError{spec: spec})); err != nil {
+		p, resolve, reject := vm.NewPromise()
+		settled := false
+		fail := func(reason goja.Value) {
+			if settled {
+				return
+			}
+			settled = true
+			if err := reject(reason); err != nil {
+				panic(err)
+			}
+		}
+		reqVal := vm.GlobalObject().Get("require")
+		req, ok := goja.AssertFunction(reqVal)
+		if !ok {
+			fail(vm.NewGoError(&dynamicImportError{spec: spec}))
+			return vm.ToValue(p)
+		}
+		var loaded goja.Value
+		var loadErr error
+		func() {
+			defer func() {
+				r := recover()
+				if r == nil {
+					return
+				}
+				// require() panics with a JavaScript error object; a Go error is
+				// turned into one so the promise rejects with something usable.
+				switch v := r.(type) {
+				case *goja.Exception:
+					fail(v.Value())
+				case error:
+					fail(vm.NewGoError(v))
+				default:
+					fail(vm.ToValue(v))
+				}
+			}()
+			loaded, loadErr = req(goja.Undefined(), vm.ToValue(spec))
+		}()
+		if loadErr != nil {
+			// A failed require answers with an error, not a panic: a promise that
+			// is neither resolved nor rejected would hang forever.
+			if ex, ok := loadErr.(*goja.Exception); ok {
+				fail(ex.Value())
+			} else {
+				fail(vm.NewGoError(loadErr))
+			}
+			return vm.ToValue(p)
+		}
+		if loaded == nil {
+			return vm.ToValue(p)
+		}
+		ns := vm.NewObject()
+		_ = ns.Set("default", loaded)
+		if obj, ok := loaded.(*goja.Object); ok {
+			for _, key := range obj.Keys() {
+				if key == "default" {
+					continue
+				}
+				_ = ns.Set(key, obj.Get(key))
+			}
+		}
+		if err := resolve(ns); err != nil {
 			panic(err)
 		}
 		return vm.ToValue(p)

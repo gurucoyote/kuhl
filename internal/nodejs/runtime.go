@@ -142,6 +142,9 @@ func execute(vm *goja.Runtime, loop *eventloop.EventLoop, host *liveHost, opts O
 	setState(vm, host, opts.AllowProcesses, opts.SelfName)
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 	installGlobals(vm)
+	// Only the CLI turns an unhandled rejection into a fatal error; a Session
+	// reports it to its caller instead (see RunBlock).
+	installUnhandledRejections(vm)
 
 	// Our own registry handle is only used to reach the core modules; the
 	// file-relative loader below replaces the global require().
