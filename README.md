@@ -169,6 +169,13 @@ setInterval als async iterator, scheduler.wait/yield), readline/promises ist
 readline mit question() als Promise; process.stdin ist dafuer ein
 stream.Readable ueber fd 0 (pipe, setEncoding, for await) und haelt den Prozess
 offen, solange gelesen wird; pausiert haelt er die Pipe an, statt zu puffern.
+Ein pausierter Strom fuellt seinen Puffer bis `highWaterMark` vor
+(`maybeReadMore`, wie node): nach einem `read()` fragt `_read` so lange weiter,
+bis der Puffer voll ist, statt erst bei leerem Puffer. Die Vorgaben sind die von
+node (65536 Byte, im objectMode 16), `readableHighWaterMark` und
+`writableHighWaterMark` stehen auf Readable, Writable und Duplex, und `read(0)`
+antwortet `null`, nicht einen leeren Buffer. Beleg:
+`testdata/stream_readahead.js` im node-Vergleich.
 Endet ein Lauf, waehrend der Leser in Read wartet, weckt ihn eine Lesefrist
 (SetReadDeadline) statt ihn auf die naechsten Bytes warten zu lassen - sonst
 naehme er die Bytes des NAECHSTEN Laufs und verwuerfe sie, was in einem Host mit

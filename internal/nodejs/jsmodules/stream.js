@@ -50,7 +50,7 @@ function initReadable(self, options) {
     objectMode: !!options.objectMode,
     highWaterMark: options.highWaterMark !== undefined
       ? options.highWaterMark
-      : (options.objectMode ? 16 : 16384),
+      : (options.objectMode ? 16 : 64 * 1024),
     encoding: options.encoding || null,
     buffer: [],
     head: 0, // buffer[head] is the next chunk: shift() is O(n) in goja
@@ -59,6 +59,7 @@ function initReadable(self, options) {
     ended: false,
     endEmitted: false,
     reading: false,
+    moreScheduled: false,
     flowScheduled: false,
     pipes: [],
     destroyed: false
@@ -120,10 +121,14 @@ Readable.prototype.push = function push(chunk, encoding) {
 
   state.buffer.push(chunk);
   state.length += chunk.length;
+  // push answers the outstanding _read, so the flag is cleared here; whatever
+  // is still missing below highWaterMark is asked for again.
+  state.reading = false;
 
   if (state.flowing) {
     scheduleFlow(this);
   }
+  if (state.length < state.highWaterMark) maybeReadMore(this);
   return state.length < state.highWaterMark && !state.ended;
 };
 
@@ -177,6 +182,47 @@ function scheduleFlow(self) {
   });
 }
 
+// maybeReadMore reads ahead: node keeps calling _read while the buffer is below
+// highWaterMark, so a read() that took 10 of 40 bytes asks for more at once and
+// the next read finds data instead of waiting for a _read round trip. Without
+// it the buffer only refilled when it was completely empty (readableLength 0
+// against node's 40). The call is deferred, like node's, so a _read that pushes
+// synchronously cannot recurse.
+function maybeReadMore(self) {
+  var state = self._readableState;
+  if (state.moreScheduled || state.destroyed || state.ended) return;
+  if (typeof self._read !== 'function') return;
+  state.moreScheduled = true;
+  process.nextTick(function () {
+    state.moreScheduled = false;
+    readMore(self);
+  });
+}
+
+// callRead asks the source for data once. The reading flag stays set until a
+// push answers, so an asynchronous source (Readable.from schedules on
+// nextTick) is asked once, not once per round: without that the second ask ran
+// before the first push and skipped an item.
+function callRead(self, n) {
+  var state = self._readableState;
+  if (state.reading || state.ended || state.destroyed || typeof self._read !== 'function') return false;
+  state.reading = true;
+  self._read(n);
+  return true;
+}
+
+function readMore(self) {
+  var state = self._readableState;
+  // Synchronous sources answer inside _read (push clears the flag), so this
+  // keeps going until the buffer reaches highWaterMark; an asynchronous one
+  // leaves reading set and is asked again when its push arrives.
+  while (!state.reading && !state.ended && !state.destroyed &&
+      state.length < state.highWaterMark) {
+    if (!callRead(self, state.highWaterMark)) break;
+    if (state.length >= state.highWaterMark) break;
+  }
+}
+
 function flow(self) {
   var state = self._readableState;
   while (state.flowing && bufLen(state) > 0) {
@@ -188,11 +234,8 @@ function flow(self) {
     maybeEnd(self);
     return;
   }
-  if (bufLen(state) === 0 && typeof self._read === 'function') {
-    state.reading = true;
-    var result = self._read(state.highWaterMark);
-    state.reading = false;
-    if (result && state.length === 0 && !state.ended) {
+  if (bufLen(state) === 0 && callRead(self, state.highWaterMark)) {
+    if (state.length === 0 && !state.ended && !state.reading) {
       self.emit('readable');
     }
   }
@@ -200,16 +243,18 @@ function flow(self) {
 
 Readable.prototype.read = function read(n) {
   var state = this._readableState;
+  if (n === 0) {
+    // node's read(0) asks for data and hands back null, it never returns a
+    // zero-length buffer.
+    if (bufLen(state) === 0) callRead(this, state.highWaterMark);
+    return null;
+  }
   if (bufLen(state) === 0) {
     if (state.ended) {
       maybeEnd(this);
       return null;
     }
-    if (typeof this._read === 'function' && !state.reading) {
-      state.reading = true;
-      this._read(n === undefined ? state.highWaterMark : n);
-      state.reading = false;
-    }
+    callRead(this, n === undefined ? state.highWaterMark : n);
     if (bufLen(state) === 0) return null;
   }
   if (state.objectMode) {
@@ -235,6 +280,7 @@ Readable.prototype.read = function read(n) {
     if (at >= n) break;
   }
   state.length -= n;
+  if (state.length < state.highWaterMark) maybeReadMore(this);
   return out;
 };
 
@@ -461,7 +507,7 @@ function initWritable(self, options) {
     objectMode: !!options.objectMode,
     highWaterMark: options.highWaterMark !== undefined
       ? options.highWaterMark
-      : (options.objectMode ? 16 : 16384),
+      : (options.objectMode ? 16 : 64 * 1024),
     length: 0,
     ended: false,
     finished: false,
@@ -856,14 +902,16 @@ Readable.from = function from(iterable) {
       if (at < items.length) {
         var index = at++;
         process.nextTick(function () {
+          if (self._readableState.ended) return;
           self.push(items[index]);
-          if (index + 1 >= items.length) self.push(null);
+          if (index + 1 >= items.length && !self._readableState.ended) self.push(null);
         });
         return;
       }
       // An empty iterable used to leave the stream open: read() did nothing and
-      // no end ever came, so for await waited forever.
-      self.push(null);
+      // no end ever came, so for await waited forever. The guard matters
+      // because read-ahead calls _read once more after the last item.
+      if (!self._readableState.ended) self.push(null);
     }
   });
 };
@@ -875,6 +923,14 @@ Object.defineProperty(Readable.prototype, 'readableEnded', {
 });
 Object.defineProperty(Readable.prototype, 'readableLength', {
   get: function () { return this._readableState ? this._readableState.length : 0; },
+  configurable: true
+});
+Object.defineProperty(Readable.prototype, 'readableHighWaterMark', {
+  get: function () { return this._readableState ? this._readableState.highWaterMark : 0; },
+  configurable: true
+});
+Object.defineProperty(Writable.prototype, 'writableHighWaterMark', {
+  get: function () { return this._writableState ? this._writableState.highWaterMark : 0; },
   configurable: true
 });
 Object.defineProperty(Readable.prototype, 'readableFlowing', {
@@ -895,6 +951,14 @@ Object.defineProperty(Duplex.prototype, 'writableEnded', {
 });
 Object.defineProperty(Duplex.prototype, 'writableFinished', {
   get: function () { return this._writableState ? this._writableState.finished : false; },
+  configurable: true
+});
+Object.defineProperty(Duplex.prototype, 'readableHighWaterMark', {
+  get: function () { return this._readableState ? this._readableState.highWaterMark : 0; },
+  configurable: true
+});
+Object.defineProperty(Duplex.prototype, 'writableHighWaterMark', {
+  get: function () { return this._writableState ? this._writableState.highWaterMark : 0; },
   configurable: true
 });
 
