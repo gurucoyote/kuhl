@@ -5,3 +5,6 @@
 node_modules/
 .kpm-store/
 kuhl.lock
+
+# audit bundle from a downstream run, kept out of history
+audit-2026-12-10/
