@@ -656,17 +656,73 @@ Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
 Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
 einem Node-Ersatz.
 
-Nicht gebaut, aber auch nicht ausgeschlossen (fehlt aus Zeit, nicht aus
-Politik): perf_hooks, vm, v8.
+## Offene Lücken
 
-Bewusst ausgelassen beim Kompatibilitäts-Audit (Dezember 2026):
+Stand 11. Dezember 2026, nach dem Kompatibilitäts-Audit. Jede Zeile ist
+gemessen, jede nennt den Weg, den ich gehen würde. Was keinen Ansatz hat, sagt
+das auch.
 
-- `crypto.scrypt`/`scryptSync`: scrypt steht nicht in Go's Standardbibliothek,
-  und `golang.org/x/crypto` kommt dafür nicht in den Modulgraphen. `pbkdf2`
-  und `hkdf` gibt es; beide rechnen auf dem Loop und liefern den Callback
-  danach.
+### Aus Zeit nicht gebaut, klein
+
+- `crypto.createSign`/`createVerify`: `crypto.PrivateKey` gibt es, die
+  Signatur fehlt. RS256 und ES256 fallen damit aus, HS256 läuft. Weg: die
+  PEM-Schlüssel liegen schon als `*rsa.PrivateKey` bzw. `*ecdsa.PrivateKey` vor,
+  `rsa.SignPKCS1v15` und `ecdsa.Sign` sind je eine Funktion, samt
+  `KeyObject.asymmetricKeyType`. Ein Tag.
+- `node:sqlite`: `createFunction`, `loadExtension`, `Session`, `serialize`
+  fehlen; alles andere an DatabaseSync und StatementSync ist da. Weg:
+  `createFunction` über die goja-Instanz im Callback, `serialize` über
+  `VACUUM INTO` auf eine temporäre Datei. `loadExtension` und `Session` bleiben
+  offen, modernc.org/sqlite kann beides nicht.
+- `fetch`: kein HTTP/2, kein Proxy, kein Cookie-Jar; `Response.body` ist ein
+  Strom. Weg: Proxy aus `HTTP_PROXY`/`NO_PROXY` in den `http.Transport`,
+  Cookie-Jar aus `net/http/cookiejar`. HTTP/2 wird ohne `golang.org/x/net` nichts.
+- `perf_hooks`, `vm`, `v8`: nichts davon gebaut. Weg: `perf_hooks` als
+  `performance.now()` über `time.Since(start)`, `vm` als neue goja-Runtime mit
+  `RunInContext`, `v8` höchstens als Attrappe mit `getHeapStatistics` aus
+  `runtime.MemStats`.
 - `process.stdin` liest ohne Gegendruck: ein pausierter Strom puffert weiter,
-  was nachkommt.
+  was nachkommt. Weg: `pause()` setzt ein Flag, der Leser wartet auf
+  `resume()` statt zu lesen.
+- `dns.resolve` kennt kein SOA, UDP kein Multicast-Tuning, `dgram.connect`
+  filtert keine fremden Absender. Weg: je ein kleiner Feldzug in der
+  jeweiligen Go-Schicht, `net.DialUDP` und `net.ListenMulticastUDP` gibt es.
+
+### Mittel
+
+- `WebSocket` als Client fehlt. Weg: der Handshake ist ein HTTP-Request mit
+  `Upgrade`, die Frames sind RFC 6455 über die bestehende Socket-Schicht; für
+  CDP gegen einen Browser ist das der fehlende Baustein, und chen und roderik
+  zeigen in Go, wie es geht. Eine Woche, mit Test gegen einen echten Browser.
+- `crypto.scrypt`/`scryptSync` fehlen: scrypt steht nicht in Go's
+  Standardbibliothek, und `golang.org/x/crypto` ist bewusst nicht im
+  Modulgraphen. Weg: scrypt sind rund 80 Zeilen über `pbkdf2` und
+  `sha256.New`, also selbst schreiben statt die Abhängigkeit zu ziehen.
+  `pbkdf2` und `hkdf` gibt es; beide rechnen auf dem Loop und liefern den
+  Callback danach.
+- `node:sqlite` Sessions und Erweiterungen, siehe oben.
+- Fehlertexte und `code`-Felder sind an vielen Stellen ähnlich, aber nicht
+  gleich; ein Skript, das `err.code` verzweigt, merkt das. Weg: die Tabelle aus
+  dem Audit abarbeiten, jede Abweichung mit einem Fall in `TestSameAsRealNode`.
+
+### Groß
+
+- Das `import`-Statement als Anweisung, mit Top-Level-await und `import.meta`.
+  Heute geht nur `import()` als Ausdruck über `require`, ein ES-Modul läuft
+  nach Umschreiben auf CommonJS. Weg: ein Modulgraph mit Link- und
+  Evaluate-Phase, Top-Level-await über die Promise-Maschine, die `fetch` schon
+  benutzt (Keep-Timer hält den Loop). Das ist der größte Gewinn, weil immer
+  mehr Pakete nur noch so laden, und der größte Aufwand: Wochen, nicht Tage.
+- Echte Threads: `worker_threads` hat die Namen, `new Worker` und
+  `postMessageToThread` sagen ab; `cluster` fehlt ganz; `MessageChannel` gibt
+  es ohne Threads. Weg: ein Worker als zweite goja-Runtime in einer Goroutine
+  mit kopierten Nachrichten ist machbar, aber `SharedArrayBuffer` und `Atomics`
+  fehlen dann weiter. Erst bauen, wenn ein Paket es verlangt.
+- Native Addons: alles mit N-API. Das braucht CGO und bricht die
+  Grundentscheidung `CGO_ENABLED=0`; einen ehrlichen Weg sehe ich nicht, außer
+  Addons als WASM neu zu übersetzen, was kein Paket mitbringt.
+- npm-CLI und Lifecycle-Skripte: dafür gibt es `kpm`, das die Installation
+  selbst macht; ein vollständiger Nachbau ist nicht geplant.
 
 ## Plattformen und CI
 
