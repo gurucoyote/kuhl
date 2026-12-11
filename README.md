@@ -169,6 +169,12 @@ setInterval als async iterator, scheduler.wait/yield), readline/promises ist
 readline mit question() als Promise; process.stdin ist dafuer ein
 stream.Readable ueber fd 0 (pipe, setEncoding, for await) und haelt den Prozess
 offen, solange gelesen wird; pausiert haelt er die Pipe an, statt zu puffern.
+Endet ein Lauf, waehrend der Leser in Read wartet, weckt ihn eine Lesefrist
+(SetReadDeadline) statt ihn auf die naechsten Bytes warten zu lassen - sonst
+naehme er die Bytes des NAECHSTEN Laufs und verwuerfe sie, was in einem Host mit
+vielen Skripten an einem stdin auffaellt. Wo die Datei keine Frist annimmt
+(Windows-Konsole), bleibt der Leser bis zu den naechsten Bytes oder EOF, wie
+vorher.
 
 Readable ist async-iterierbar: `for await (const chunk of strom)` laeuft, und
 wer die Schleife frueh verlaesst, zerstoert den Strom wie in node.

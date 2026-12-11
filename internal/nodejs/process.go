@@ -1,6 +1,7 @@
 package nodejs
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"runtime"
@@ -394,13 +395,30 @@ func (p *processState) stdinStream() goja.Value {
 			return
 		}
 		more = make(chan struct{}, 1)
-		// The run's end releases a reader that waits for the next request.
+		// The run's end releases a reader that waits for the next request, and
+		// wakes one that is inside Read: without that it keeps the descriptor
+		// and eats the bytes that belong to the next run. A read deadline is
+		// the one way to interrupt a blocking read without touching the fd
+		// (polling it means setting it non-blocking, which changes the host's
+		// own stdin). Not every file takes a deadline; where it is refused the
+		// reader stays until the next bytes or EOF, as before.
 		done := make(chan struct{})
-		host.OnClose(func() { close(done) })
+		host.OnClose(func() {
+			close(done)
+			if err := p.stdin.SetReadDeadline(time.Now()); err != nil {
+				_ = err
+			}
+		})
 		go func(f *os.File, more chan struct{}) {
 			for {
 				buf := make([]byte, 64<<10)
 				n, rerr := f.Read(buf)
+				if errors.Is(rerr, os.ErrDeadlineExceeded) {
+					// The run ended while this read waited: hand the file back
+					// without a deadline, so the host reads it as it always did.
+					_ = f.SetReadDeadline(time.Time{})
+					return
+				}
 				chunk := buf[:n]
 				eof := rerr != nil
 				if !host.Go(func(rt *goja.Runtime) {
@@ -415,7 +433,6 @@ func (p *processState) stdinStream() goja.Value {
 				}) || eof {
 					return
 				}
-				// shortcut: a reader blocked in Read when the run ends stays until the next bytes or EOF and drops them; unblocking it needs a pollable stdin, which Go only gives a non-blocking fd and that would change the host's own stdin.
 				select {
 				case <-more:
 				case <-done:
