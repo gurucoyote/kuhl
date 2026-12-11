@@ -2,7 +2,18 @@
 
 package nodejs
 
-import "syscall"
+import (
+	"errors"
+	"syscall"
+)
+
+// dirNotEmpty: on Windows a non-empty directory answers ERROR_DIR_NOT_EMPTY
+// (145), and Go's Errno maps that number to fs.ErrExist, so the POSIX check
+// never fires there. Node reports ENOTEMPTY, measured on the Windows runner.
+func dirNotEmpty(err error) bool {
+	var e syscall.Errno
+	return errors.As(err, &e) && int(e) == 145
+}
 
 // On Windows the socket errors are WSA codes, and Go's syscall package spells
 // ECONNREFUSED and friends as APPLICATION_ERROR offsets instead of those

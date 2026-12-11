@@ -149,7 +149,9 @@ func nodeErr(rt *goja.Runtime, err error, syscallName string, path string) *goja
 	case errors.Is(err, fs.ErrPermission):
 		code, errno, msg = "EACCES", -int(syscall.EACCES), "permission denied"
 	// Before ErrExist: Go counts ENOTEMPTY as "exists", node does not.
-	case errors.Is(err, syscall.ENOTEMPTY):
+	// On Windows the number is ERROR_DIR_NOT_EMPTY, which Go maps to
+	// fs.ErrExist as well, so the check is per platform.
+	case dirNotEmpty(err):
 		code, errno, msg = "ENOTEMPTY", -int(syscall.ENOTEMPTY), "directory not empty"
 	case errors.Is(err, fs.ErrExist):
 		code, errno, msg = "EEXIST", -int(syscall.EEXIST), "file already exists"
