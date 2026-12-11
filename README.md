@@ -3,7 +3,7 @@
 Ein `node`-Lookalike, das JavaScript mit goja ausführt und die Node-APIs in Go
 nachliefert, die ein Agent beim Start erwartet. Prototyp, Kandidat für akmesh.
 
-Aktuelle Version: 0.3.0 (`kuhl -V` meldet `kuhl v0.3.0`). `kuhl -v` meldet
+Aktuelle Version: 0.4.0 (`kuhl -V` meldet `kuhl v0.4.0`). `kuhl -v` meldet
 weiter `v22.11.0`: das ist `process.version`, die Angabe, an der Pakete ihren
 Codepfad wählen; die eigene Version steht in `process.versions.kuhl`.
 
@@ -29,9 +29,9 @@ Fremdcode an Go, und das Wortspiel zu "cool" ist gewollt.
 Die Version steht als Variable im Programm und wird beim Bauen gestempelt, wie
 in akmesh:
 
-    go build -trimpath -ldflags "-s -w -X github.com/gurucoyote/kuhl/internal/nodejs.ToolVersion=0.3.0" -o bin/kuhl ./cmd/kuhl
+    go build -trimpath -ldflags "-s -w -X github.com/gurucoyote/kuhl/internal/nodejs.ToolVersion=0.4.0" -o bin/kuhl ./cmd/kuhl
 
-ohne Stempel meldet der Bau `kuhl v0.3.0`, den Stand im Quelltext.
+ohne Stempel meldet der Bau `kuhl v0.4.0`, den Stand im Quelltext.
 
 Die Tests bauen das Binary selbst, führen es aus und prüfen Ausgabe, Fehlerstrom
 und Exit-Code. Fünfzehn der Skripte laufen zusätzlich mit dem echten `node` auf
@@ -43,7 +43,7 @@ Kommandozeile:
 
 - `node script.js [args...]`
 - `node -e "<code>"`, `node -p "<code>"`, `node --version`, `node --help`
-- `kuhl -V` / `--kuhl-version`: die eigene Version (`kuhl v0.3.0`)
+- `kuhl -V` / `--kuhl-version`: die eigene Version (`kuhl v0.4.0`)
 - `node -` oder ohne Skript: liest das Programm von stdin
 - `--` beendet die Optionsauswertung
 - unbekannte Option: `node: bad option: --x`, Usage, Exit 9 (wie node)
