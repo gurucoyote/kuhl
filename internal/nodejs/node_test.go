@@ -498,16 +498,20 @@ func TestReadFileSyncStdin(t *testing.T) {
 // pipe stays open.
 func TestProcessStdin(t *testing.T) {
 	real, _ := exec.LookPath("node")
-	for _, mode := range []string{"data", "readline"} {
+	for _, mode := range []string{"data", "readline", "pause"} {
 		t.Run(mode, func(t *testing.T) {
-			want := map[string]string{"data": "got \"a\\nb\\n\"\n", "readline": "line a\nline b\nclosed\n"}[mode]
+			want := map[string]string{"data": "got \"a\\nb\\n\"\n", "readline": "line a\nline b\nclosed\n", "pause": "bounded true\ntotal 8388608\n"}[mode]
+			input := "a\nb\n"
+			if mode == "pause" {
+				input = strings.Repeat("x", 8<<20)
+			}
 			for _, bin := range []string{nodeBin, real} {
 				if bin == "" {
 					continue
 				}
 				cmd := exec.Command(bin, "stdin_stream.js", mode)
 				cmd.Dir = testdata
-				cmd.Stdin = strings.NewReader("a\nb\n")
+				cmd.Stdin = strings.NewReader(input)
 				out, err := cmd.Output()
 				if err != nil || string(out) != want {
 					t.Errorf("%s: %q (%v), want %q", bin, out, err, want)

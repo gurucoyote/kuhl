@@ -234,13 +234,16 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 
 	_ = obj.Set("stdout", stream(rt, stdout))
 	_ = obj.Set("stderr", stream(rt, stderr))
-	// process.stdin is a readable: readline reads a pipe through it, and a
-	// script that asks a question needs the same path node gives it.
-	var host *liveHost
-	if st := stateOf(rt); st != nil {
-		host = st.host
-	}
-	installStdin(rt, obj, stdin, host)
+	// process.stdin is a stream.Readable built on first access, as in Node: a
+	// script that never touches it neither loads the stream module nor reads
+	// the descriptor. readline reads a pipe through it.
+	var stdinObj goja.Value
+	_ = obj.DefineAccessorProperty("stdin", rt.ToValue(func(goja.FunctionCall) goja.Value {
+		if stdinObj == nil {
+			stdinObj = p.stdinStream()
+		}
+		return stdinObj
+	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 
 	p.obj = obj
 	// A forked child speaks over descriptor 3 (NODE_CHANNEL_FD): process.send and
@@ -376,16 +379,22 @@ func (p *processState) stdinStream() goja.Value {
 		}
 	}
 	var self goja.Value
-	started := false
+	// Every _read after the first lets the reader take one more chunk, so a
+	// paused or full stream holds the pipe back instead of buffering it all.
+	var more chan struct{}
 	start := func() {
-		if started || p.stdin == nil {
+		if p.stdin == nil {
 			return
 		}
-		started = true
-		// shortcut: the reader does not stop on pause (no backpressure); a
-		// paused stdin buffers in the stream. Fine for line input, not for
-		// gigabytes piped in.
-		go func(f *os.File) {
+		if more != nil {
+			select {
+			case more <- struct{}{}:
+			default:
+			}
+			return
+		}
+		more = make(chan struct{}, 1)
+		go func(f *os.File, more chan struct{}) {
 			for {
 				buf := make([]byte, 64<<10)
 				n, rerr := f.Read(buf)
@@ -403,8 +412,10 @@ func (p *processState) stdinStream() goja.Value {
 				}) || eof {
 					return
 				}
+				// shortcut: a run that ends while the stream is paused leaves this goroutine waiting; fine for a process, not for a host that runs scripts in a loop.
+				<-more
 			}
-		}(p.stdin)
+		}(p.stdin, more)
 	}
 	fn, _ := goja.AssertFunction(build)
 	self, err = fn(goja.Undefined(), streamMod.ToObject(rt).Get("Readable"),

@@ -161,8 +161,9 @@ path/win32 und path/posix zeigen aufeinander (path.posix.win32 === path.win32).
 assert/strict ist dasselbe Objekt wie assert.strict, sys dasselbe wie util.
 timers/promises haengt an denselben Zeitgebern (Abbruch ueber AbortSignal,
 setInterval als async iterator, scheduler.wait/yield), readline/promises ist
-readline mit question() als Promise; process.stdin ist dafuer ein lesbarer
-Strom mit data/end/close und haelt den Prozess offen, solange gelesen wird.
+readline mit question() als Promise; process.stdin ist dafuer ein
+stream.Readable ueber fd 0 (pipe, setEncoding, for await) und haelt den Prozess
+offen, solange gelesen wird; pausiert haelt er die Pipe an, statt zu puffern.
 
 Readable ist async-iterierbar: `for await (const chunk of strom)` laeuft, und
 wer die Schleife frueh verlaesst, zerstoert den Strom wie in node.
@@ -679,9 +680,6 @@ das auch.
   `performance.now()` über `time.Since(start)`, `vm` als neue goja-Runtime mit
   `RunInContext`, `v8` höchstens als Attrappe mit `getHeapStatistics` aus
   `runtime.MemStats`.
-- `process.stdin` liest ohne Gegendruck: ein pausierter Strom puffert weiter,
-  was nachkommt. Weg: `pause()` setzt ein Flag, der Leser wartet auf
-  `resume()` statt zu lesen.
 - `dns.resolve` kennt kein SOA, UDP kein Multicast-Tuning, `dgram.connect`
   filtert keine fremden Absender. Weg: je ein kleiner Feldzug in der
   jeweiligen Go-Schicht, `net.DialUDP` und `net.ListenMulticastUDP` gibt es.

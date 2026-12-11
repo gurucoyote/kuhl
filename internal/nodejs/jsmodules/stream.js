@@ -873,6 +873,10 @@ Object.defineProperty(Readable.prototype, 'readableEnded', {
   get: function () { return this._readableState ? this._readableState.endEmitted : false; },
   configurable: true
 });
+Object.defineProperty(Readable.prototype, 'readableLength', {
+  get: function () { return this._readableState ? this._readableState.length : 0; },
+  configurable: true
+});
 Object.defineProperty(Readable.prototype, 'readableFlowing', {
   get: function () { return this._readableState ? this._readableState.flowing : null; },
   configurable: true
