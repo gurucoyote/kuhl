@@ -424,14 +424,18 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Node hands out a namespace: __esModule first, then the exports, all
-		// enumerable. esbuild's __esModule is not configurable, so the object is
-		// rebuilt with accessors that still read through to the module - a
-		// copied value would freeze `export let` counter at its first number.
+		// Node hands out a namespace: __esModule first (only with a default
+		// export), then the exports, all enumerable. esbuild's __esModule is
+		// not configurable, so the object is rebuilt with accessors that still
+		// read through to the module - a copied value would freeze `export let`
+		// counter at its first number.
 		if obj, ok := v.(*goja.Object); ok {
 			ns := m.rt.NewObject()
-			_ = ns.Set("__esModule", true)
-			for _, key := range obj.Keys() {
+			keys := obj.Keys()
+			if slices.Contains(keys, "default") {
+				_ = ns.Set("__esModule", true)
+			}
+			for _, key := range keys {
 				name := key
 				getter := m.rt.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
 				// Signature: name, getter, setter, configurable, enumerable.
