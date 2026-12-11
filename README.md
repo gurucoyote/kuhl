@@ -648,10 +648,12 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   Worker` und `postMessageToThread` sagen ab
 - `node:sqlite` kennt kein createFunction, loadExtension, Session, serialize;
   alles andere an DatabaseSync und StatementSync ist da
-- das `import`-Statement als Anweisung; `import()` als Ausdruck loest ueber
-  `require` auf (ein ES-Modul mit `require` geht: die Datei wird vor
-  dem Laufen auf CommonJS umgeschrieben, wie Node es seit 22 selbst tut; `import`
-  als Anweisung, Top-level await und `import.meta` fehlen), native addons;
+- das `import`-Statement als Anweisung; `import()` als Ausdruck antwortet wie
+  Node mit einem Promise auf den Namensraum (intern ueber `require`, ein
+  ES-Modul wird vor dem Laufen auf CommonJS umgeschrieben, wie Node es seit 22
+  selbst tut; `default` ist der Default-Export, `export let` bleibt lebendig,
+  ein fehlendes Modul kommt als `ERR_MODULE_NOT_FOUND`). Was fehlt: `import`
+  als Anweisung, Top-level await und `import.meta`; native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht (kein `WebSocket`-Client;
   `fetch` gibt es über `net/http` - ohne HTTP/2,

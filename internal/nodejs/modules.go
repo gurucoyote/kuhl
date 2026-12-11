@@ -404,6 +404,11 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 				// Signature: name, getter, setter, configurable, enumerable.
 				_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 			}
+			// Remembered so import() can tell a module namespace from a CJS
+			// exports object: node's import() hands the namespace out as it is
+			// (default is the module's default export, no __esModule marker),
+			// while for CJS it wraps exports in { default: ... }.
+			esmNamespaces.Store(ns, struct{}{})
 			if mod, ok := m.cache[absPath]; ok {
 				_ = mod.Set("exports", ns)
 			}
@@ -413,6 +418,11 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 	}
 	return m.runModule(absPath, absPath, filepath.Dir(absPath), src)
 }
+
+// esmNamespaces holds the namespace objects the loader built for ES modules.
+// One entry per such module per process; the key is the object, so a lookup is
+// a pointer comparison and never touches JavaScript properties.
+var esmNamespaces sync.Map
 
 // embeddedPrograms caches the compiled embedded modules (key "node:internal/...")
 // for the whole process: their source never changes, and a *goja.Program can

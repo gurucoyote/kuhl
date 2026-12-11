@@ -20,3 +20,24 @@ try {
 } catch (e) {
   console.log("tla", e.name, /top-level await/.test(e.message));
 }
+
+// import() as an expression: node answers a promise that resolves to the module
+// namespace. Its default is the module's default export (not the namespace
+// again), there is no __esModule marker, and "export let" stays live through
+// it. Specifiers stay relative: node refuses a Windows path with backslashes.
+// The two imports are chained, not started together: how quickly a rejection
+// and a module evaluation settle relative to each other is node's scheduling,
+// not the answer, and kuhl resolves the successful one in the same tick.
+import("./esm/basic.mjs").then(function (ns) {
+  console.log("import keys", Object.keys(ns).join(","));
+  console.log("import default", typeof ns.default, ns.default("mond"), "counter", ns.counter);
+  ns.bump();
+  console.log("import live", ns.counter);
+  return import("./esm/nope.mjs");
+}, function (e) {
+  console.log("import failed", e.code);
+}).then(function () {
+  console.log("import missing", "resolved");
+}, function (e) {
+  console.log("import missing", e.code);
+});

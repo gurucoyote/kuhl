@@ -35,6 +35,16 @@ func installDynamicImportStub(vm *goja.Runtime) {
 				return
 			}
 			settled = true
+			// node answers a failed import() with ERR_MODULE_NOT_FOUND where
+			// require() says MODULE_NOT_FOUND; the message stays the one the
+			// loader wrote.
+			if reason != nil && !goja.IsUndefined(reason) && !goja.IsNull(reason) {
+				if obj, ok := reason.(*goja.Object); ok {
+					if c := obj.Get("code"); c != nil && !goja.IsUndefined(c) && c.String() == "MODULE_NOT_FOUND" {
+						_ = obj.Set("code", "ERR_MODULE_NOT_FOUND")
+					}
+				}
+			}
 			if err := reject(reason); err != nil {
 				panic(err)
 			}
@@ -82,8 +92,30 @@ func installDynamicImportStub(vm *goja.Runtime) {
 		ns := vm.NewObject()
 		_ = ns.Set("default", loaded)
 		if obj, ok := loaded.(*goja.Object); ok {
+			if _, isNamespace := esmNamespaces.Load(obj); isNamespace {
+				// An ES module: its namespace is the answer, default export
+				// included, and the require(esm) marker stays behind. Accessors
+				// keep `export let` live, as in node.
+				_ = ns.Delete("default")
+				for _, key := range obj.Keys() {
+					if key == "__esModule" {
+						continue
+					}
+					name := key
+					getter := vm.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
+					_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+				}
+				if err := resolve(ns); err != nil {
+					panic(err)
+				}
+				return vm.ToValue(p)
+			}
 			for _, key := range obj.Keys() {
-				if key == "default" {
+				// Not "default" (set above) and not "__esModule": that marker
+				// belongs to require(esm) and node's import() namespace does
+				// not carry it (measured with node 22.20.0: Object.keys is
+				// ["a","default"], not ["__esModule","a","default"]).
+				if key == "default" || key == "__esModule" {
 					continue
 				}
 				_ = ns.Set(key, obj.Get(key))
