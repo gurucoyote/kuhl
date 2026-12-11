@@ -565,8 +565,8 @@ Gemessen (2026-12-06): `ms@2.1.3` und `debug@4.3.7` installieren, `require`
 lädt beide; zwei Projekte teilen dieselbe Inode; `chalk@5.4.1` (ESM-only) läuft
 nach `--esm-compat` unter kuhl und node mit gleicher Ausgabe; eine
 TypeScript-Datei mit `enum` und `interface` läuft nach `build` unter beiden
-gleich. Größen (nachgemessen 2026-12-11, Go 1.27.4, `-s -w`): kpm 11,6 MB
-(11.640.992 Bytes), kuhl 27,1 MB (27.136.160 Bytes).
+gleich. Größen (nachgemessen 2026-12-11, Go 1.27.5, `-s -w`): kpm 11,7 MB
+(11.653.280 Bytes), kuhl 27,2 MB (27.160.736 Bytes).
 
 ## sqlite3: die Shell im Binary (2026-12-10)
 
@@ -590,7 +590,8 @@ constants. Nicht da (und das sagt es): createFunction, loadExtension,
 Session/Changesets, serialize. Ein Skript, das in node laeuft, gibt unter kuhl
 Byte fuer Byte dasselbe aus (TestSameAsRealNode, testdata/sqlite_module.js,
 gemessen gegen node v24.18.1).
-Gewicht: 3,96 MB gestrippt (23,2 auf 27,1 MB, gemessen 2026-12-11). Details in
+Gewicht: 3,96 MB gestrippt (23,2 auf 27,2 MB, gemessen 2026-12-11 mit Go
+1.27.5). Details in
 docs/sqlite3.md.
 
 ## child_process gibt es nur auf Erlaubnis
@@ -856,10 +857,10 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 
 ## Zahlen
 
-- Binary: 38,6 MB (38.568.536 Bytes) ungestrippt, 27,1 MB (27.136.160 Bytes)
-  mit `-s -w`, statisch gelinkt, CGO aus (Go 1.27.4, 2026-12-11). Die Shell und
-  node:sqlite machen davon 3,96 MB (23,2 -> 27,1); ein Bau ohne
-  `internal/sqlite3` und `node:sqlite` misst 23.171.232 Bytes.
+- Binary: 38,6 MB (38.601.501 Bytes) ungestrippt, 27,2 MB (27.160.736 Bytes)
+  mit `-s -w`, statisch gelinkt, CGO aus (Go 1.27.5, 2026-12-11). Die Shell und
+  node:sqlite machen davon 3,96 MB (23,2 -> 27,2); ein Bau ohne
+  `internal/sqlite3` und `node:sqlite` misst 23.195.808 Bytes.
 - Start: 17,6 ms je Lauf gegen 53,9 ms bei node 22.20.0 (je 20 Läufe,
   `-e ''`, Median, Python-Zeitmessung, gleiche Maschine zur gleichen Zeit,
   Alpine/WSL, 2026-12-11).
