@@ -31,8 +31,9 @@ var coreModules = map[string]bool{
 	"events": true, "timers": true,
 	"stream": true, "util": true, "readline": true, "module": true,
 	"async_hooks": true, "stream/promises": true, "inspector": true, "vm": true,
-	"url":  true,
-	"zlib": true,
+	"perf_hooks": true,
+	"url":        true,
+	"zlib":       true,
 	// querystring: Node core since ever; express 4 asks for it bare, express 5
 	// as node:querystring, and a node: name only resolves for core names.
 	"querystring": true,

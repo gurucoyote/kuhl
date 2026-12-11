@@ -73,7 +73,7 @@ Laufzeit:
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
   randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
-  PEM, PKCS#1 v1.5 und OAEP, createSign/createVerify und sign/verify mit
+  PEM, PKCS#1 v1.5 und OAEP, scrypt/scryptSync, createSign/createVerify und sign/verify mit
   RSA (PKCS#1 v1.5, PSS), ECDSA (DER, ieee-p1363) und Ed25519 in PEM oder als
   KeyObject, `constants`, `webcrypto` mit `subtle`: digest
   (SHA-1/256/384/512 und SHA-3), HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW,
@@ -209,7 +209,8 @@ Welche Fassung welche Browser in welcher Revision lädt und wo die Pakete liegen
 steht in `docs/playwright-install.md`.
 
 
-Es fehlen unter anderem: dgram, perf_hooks, worker_threads, vm, v8.
+Es fehlen unter anderem: v8, os/constants; worker_threads ohne echte Threads,
+vm ohne eigenen Kontext, perf_hooks nur mit `performance`.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
 
@@ -651,7 +652,7 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   als Anweisung, Top-level await und `import.meta` fehlen), native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht (kein `WebSocket`-Client;
-  `fetch` gibt es über `net/http` - ohne HTTP/2, Proxy und Cookie-Jar,
+  `fetch` gibt es über `net/http` - ohne HTTP/2,
   `Response.body` ist ein Strom; `URL`, `Headers`, `Event`, `EventTarget`,
   `structuredClone` und `MessageChannel` ebenfalls, letzteres ohne echte
   Threads - siehe `worker_threads`)
@@ -673,13 +674,16 @@ das auch.
   `createFunction` über die goja-Instanz im Callback, `serialize` über
   `VACUUM INTO` auf eine temporäre Datei. `loadExtension` und `Session` bleiben
   offen, modernc.org/sqlite kann beides nicht.
-- `fetch`: kein HTTP/2, kein Proxy, kein Cookie-Jar; `Response.body` ist ein
-  Strom. Weg: Proxy aus `HTTP_PROXY`/`NO_PROXY` in den `http.Transport`,
-  Cookie-Jar aus `net/http/cookiejar`. HTTP/2 wird ohne `golang.org/x/net` nichts.
-- `perf_hooks`, `vm`, `v8`: nichts davon gebaut. Weg: `perf_hooks` als
-  `performance.now()` über `time.Since(start)`, `vm` als neue goja-Runtime mit
-  `RunInContext`, `v8` höchstens als Attrappe mit `getHeapStatistics` aus
-  `runtime.MemStats`.
+- `fetch`: kein HTTP/2; HTTP/2 wird ohne `golang.org/x/net` nichts. Einen
+  Proxy nimmt `fetch` schon heute aus `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`
+  (Go's Standard-Transport; node 22 tut das nicht, node 24 erst mit
+  `NODE_USE_ENV_PROXY=1`), `http`/`https` nehmen keinen, wie node. Einen
+  Cookie-Jar hat node's `fetch` auch nicht, er fehlt also nicht.
+- `perf_hooks` hat nur `performance` (dasselbe Objekt wie das globale);
+  `PerformanceObserver`, `monitorEventLoopDelay` und `createHistogram` fehlen,
+  ebenso echte Einträge aus `mark`/`measure`. `vm` hat `Script` und
+  `runInThisContext`, aber keinen eigenen Kontext. `v8` fehlt; als Attrappe
+  mit `getHeapStatistics` aus `runtime.MemStats` wäre es möglich.
 - `dns.resolve` kennt kein SOA, UDP kein Multicast-Tuning, `dgram.connect`
   filtert keine fremden Absender. Weg: je ein kleiner Feldzug in der
   jeweiligen Go-Schicht, `net.DialUDP` und `net.ListenMulticastUDP` gibt es.
@@ -690,12 +694,10 @@ das auch.
   `Upgrade`, die Frames sind RFC 6455 über die bestehende Socket-Schicht; für
   CDP gegen einen Browser ist das der fehlende Baustein, und chen und roderik
   zeigen in Go, wie es geht. Eine Woche, mit Test gegen einen echten Browser.
-- `crypto.scrypt`/`scryptSync` fehlen: scrypt steht nicht in Go's
-  Standardbibliothek, und `golang.org/x/crypto` ist bewusst nicht im
-  Modulgraphen. Weg: scrypt sind rund 80 Zeilen über `pbkdf2` und
-  `sha256.New`, also selbst schreiben statt die Abhängigkeit zu ziehen.
-  `pbkdf2` und `hkdf` gibt es; beide rechnen auf dem Loop und liefern den
-  Callback danach.
+- `crypto.scrypt`, `pbkdf2` und `hkdf` rechnen auf dem Loop und liefern den
+  Callback danach; ein Server, der viele Passwörter prüft, steht so lange.
+  scrypt ist RFC 7914 über Go's `crypto/pbkdf2`, ohne `golang.org/x/crypto`,
+  byte-gleich zu node (`testdata/crypto_scrypt.js`).
 - `node:sqlite` Sessions und Erweiterungen, siehe oben.
 - Fehlertexte und `code`-Felder sind an vielen Stellen ähnlich, aber nicht
   gleich; ein Skript, das `err.code` verzweigt, merkt das. Weg: die Tabelle aus

@@ -176,6 +176,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	installSign(rt, exports)
+	installScrypt(rt, exports)
 	installKeyObjects(rt, exports)
 	installCiphers(rt, exports)
 }
