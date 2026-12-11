@@ -49,6 +49,14 @@ func resolvConfServers() []string {
 				if ip == nil {
 					continue
 				}
+				// Node reads GetNetworkParams/FIXED_INFO on Windows, whose
+				// IP_ADDR_STRING list holds IPv4 only; the adapter list also
+				// carries the site-local IPv6 servers (fec0:0:0:ffff::1..3),
+				// which dns.getServers() never shows there. Measured on the
+				// Windows runner: kuhl four entries, node one.
+				if ip.To4() == nil {
+					continue
+				}
 				s := ip.String()
 				if s == "" || seen[s] {
 					continue
