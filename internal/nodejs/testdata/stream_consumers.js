@@ -34,7 +34,9 @@ function report(label, promise) {
 }
 
 (async function () {
-  console.log("names", Object.keys(c).sort().join(","));
+  // Node 22's names only: kuhl also has bytes (node 24), which
+  // stream_consumers_bytes.js checks without a node to compare with.
+  console.log("names", Object.keys(c).filter(function (n) { return n !== "bytes"; }).sort().join(","));
 
   await report("node-text", c.text(nodeStream(["a", "b"])));
   await report("web-text", c.text(webStream(["a", "b"])));
@@ -50,9 +52,6 @@ function report(label, promise) {
   await report("web-json", c.json(webStream(['{"a":', "1}"])));
   await report("node-json-bad", c.json(nodeStream(["nope"])));
 
-  await report("node-bytes", c.bytes(nodeStream(["ab"])).then(function (b) {
-    return b.constructor.name + ":" + b.length;
-  }));
   await report("node-arraybuffer", c.arrayBuffer(nodeStream(["ab"])).then(function (b) {
     return b.byteLength;
   }));

@@ -3,7 +3,8 @@
 "use strict";
 var wt = require("worker_threads");
 
-console.log("names", Object.keys(wt).sort().join(","));
+// "locks" is node 24; kuhl answers as node 22, so it stays out of the comparison.
+console.log("names", Object.keys(wt).filter(function (n) { return n !== "locks"; }).sort().join(","));
 console.log("main", wt.isMainThread, wt.threadId, typeof wt.threadName);
 console.log("ports", wt.MessageChannel === MessageChannel, wt.MessagePort === MessagePort);
 console.log("share-env", typeof wt.SHARE_ENV, String(wt.SHARE_ENV).indexOf("SHARE_ENV") >= 0);

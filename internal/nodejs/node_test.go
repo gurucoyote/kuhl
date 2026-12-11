@@ -310,6 +310,7 @@ func TestNewCoreModules(t *testing.T) {
 		{"crypto_sign.js", "rs256 C5sa2VEBWvpb1MmQ 344|rs256 verify true|rs256 tampered false|one-shot same true|pss 256 true|pss as pkcs1 false|ec der true true|ec8 der true true|p1363 64 true|ed25519 1b378488b1240702 true|types private/rsa private/ec public/ed25519|details 2048 prime256v1|derived public true|keyobject sign true|callback null true|bad digest ERR_CRYPTO_INVALID_DIGEST|public to sign ERR_OSSL_UNSUPPORTED|private from public ERR_OSSL_UNSUPPORTED"},
 		{"crypto_scrypt.js", "rfc fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640|defaults c0b515908e61334cae6d6003c00be60e|aliases 8f9617fd1528a97c|empty 0|not pow2 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|N 1 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|maxmem RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|both names Error ERR_CRYPTO_SCRYPT_INVALID_PARAMETER|keylen RangeError ERR_OUT_OF_RANGE|no callback TypeError ERR_INVALID_ARG_TYPE|sync first|async null 9f1f8695838e682c1689750f45a69fb9"},
 		{"perf_hooks.js", "true number true number"},
+		{"stream_consumers_bytes.js", "Uint8Array:2:97"},
 		{"fs_semantics.js", "realpath missing: ENOENT|unlink dir: refused|rmdir file: refused|mtime is Date: true function|mtimeMs matches: true|realpath file: true"},
 		{"timers.js", "timer fired function function"},
 		{"decoder.js", "hällo||ff00"},
