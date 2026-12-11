@@ -88,7 +88,6 @@ module.exports = {
   isMarkedAsUntransferable: function () {
     return false;
   },
-  locks: Object.create(null),
   markAsUncloneable: function () {},
   markAsUntransferable: function () {},
   moveMessagePortToContext: notAvailable("moveMessagePortToContext"),

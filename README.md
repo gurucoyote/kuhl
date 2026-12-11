@@ -76,10 +76,11 @@ Laufzeit:
   PEM, PKCS#1 v1.5 und OAEP, scrypt/scryptSync (RFC 7914 ohne x/crypto;
   scrypt, pbkdf2 und hkdf rechnen in der Callback-Form neben dem Loop), createSign/createVerify und sign/verify mit
   RSA (PKCS#1 v1.5, PSS), ECDSA (DER, ieee-p1363) und Ed25519 in PEM oder als
-  KeyObject, `generateKeyPair`/`generateKeyPairSync` für RSA, EC, Ed25519 und
-  X25519 (KeyObject oder `privateKeyEncoding`/`publicKeyEncoding` in pkcs8,
-  pkcs1, sec1, spki, pem oder der), `generateKey`/`generateKeySync` für hmac
-  und aes, `constants`, `webcrypto` mit `subtle`: digest
+  KeyObject (auch als JWK hinein und hinaus), `generateKeyPair`/`generateKeyPairSync`
+  für RSA, RSA-PSS, EC, Ed25519 und X25519 (KeyObject oder
+  `privateKeyEncoding`/`publicKeyEncoding` in pkcs8, pkcs1, sec1, spki, pem
+  oder der), `generateKey`/`generateKeySync` für hmac und aes, `constants`,
+  `webcrypto` mit `subtle`: digest
   (SHA-1/256/384/512 und SHA-3), HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW,
   ECDSA und ECDH auf P-256/P-384/P-521, RSA-OAEP, RSA-PSS, Ed25519, PBKDF2,
   HKDF, importKey/exportKey in raw, jwk, pkcs8 und spki, wrapKey/unwrapKey,
@@ -711,6 +712,8 @@ das auch.
   `rsa.GenerateKey` kennt nur 65537, und die Standardbibliothek schreibt kein
   verschlüsseltes PKCS#8 (PBES2); ein Nachbau wäre eigene Kryptografie oder eine
   neue Abhängigkeit. `TestKeyGenRefusals` hält beide Absagen samt Code fest.
+- Der Leser für den Pausenstrom (`process.stdin`) und das Vorlesen bis
+  `highWaterMark` bleiben, wie sie sind; siehe `docs/upstream-2026-12-11.md`.
 
 ### Groß
 

@@ -105,3 +105,72 @@ crypto.generateKeyPair("ed25519", function (err, pub, priv) {
     });
   });
 });
+
+// RSA-PSS keys: node names the type rsa-pss, signs under both paddings, and
+// writes the key under the id-RSASSA-PSS OID. kuhl writes the same wrapper with
+// the default parameters, so node can read the file again.
+show("pss-type", function () {
+  var p = crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 });
+  return p.privateKey.asymmetricKeyType + "/" + p.publicKey.asymmetricKeyType +
+    "/" + p.privateKey.asymmetricKeyDetails.modulusLength;
+});
+show("pss-sign", function () {
+  var p = crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 });
+  var opts = { key: p.privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 };
+  var sig = crypto.sign("sha256", Buffer.from("x"), opts);
+  var vopts = { key: p.publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 };
+  return sig.length + "/" + crypto.verify("sha256", Buffer.from("x"), vopts, sig);
+});
+show("pss-pkcs1", function () {
+  var p = crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 });
+  var sig = crypto.sign("sha256", Buffer.from("x"), p.privateKey);
+  return sig.length + "/" + crypto.verify("sha256", Buffer.from("x"), p.publicKey, sig);
+});
+show("pss-pem", function () {
+  var p = crypto.generateKeyPairSync("rsa-pss", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" }
+  });
+  return p.privateKey.split("\n")[0] + "/" +
+    crypto.createPrivateKey(p.privateKey).asymmetricKeyType + "/" +
+    crypto.createPublicKey(p.publicKey).asymmetricKeyType;
+});
+show("pss-jwk", function () { return crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 }).publicKey.export({ format: "jwk" }); });
+
+// saltLength 0 is RSA_PSS_SALTLEN_AUTO in node: the largest salt when signing,
+// any salt when verifying. Before this, kuhl refused it.
+show("salt-zero", function () {
+  var p = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  var opts = { key: p.privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 0 };
+  var sig = crypto.sign("sha256", Buffer.from("x"), opts);
+  opts.key = p.publicKey;
+  return sig.length + "/" + crypto.verify("sha256", Buffer.from("x"), opts, sig);
+});
+
+// JWK both ways: export from a KeyObject, then read it back through
+// createPrivateKey/createPublicKey and sign with it.
+show("jwk-rsa", function () {
+  var p = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  var priv = p.privateKey.export({ format: "jwk" });
+  var pub = p.publicKey.export({ format: "jwk" });
+  var back = crypto.createPrivateKey({ key: priv, format: "jwk" });
+  var sig = crypto.sign("sha256", Buffer.from("x"), back);
+  return Object.keys(priv).sort().join(",") + "/" + Object.keys(pub).sort().join(",") +
+    "/" + back.asymmetricKeyType + "/" +
+    crypto.verify("sha256", Buffer.from("x"), crypto.createPublicKey({ key: pub, format: "jwk" }), sig);
+});
+show("jwk-ec", function () {
+  var p = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  var jwk = p.privateKey.export({ format: "jwk" });
+  var back = crypto.createPrivateKey({ key: jwk, format: "jwk" });
+  return jwk.crv + "/" + back.asymmetricKeyDetails.namedCurve + "/" +
+    crypto.verify("sha256", Buffer.from("x"), p.publicKey, crypto.sign("sha256", Buffer.from("x"), back));
+});
+show("jwk-ed25519", function () {
+  var p = crypto.generateKeyPairSync("ed25519");
+  var jwk = p.privateKey.export({ format: "jwk" });
+  var back = crypto.createPrivateKey({ key: jwk, format: "jwk" });
+  return jwk.crv + "/" + back.asymmetricKeyType + "/" +
+    crypto.verify(null, Buffer.from("x"), p.publicKey, crypto.sign(null, Buffer.from("x"), back));
+});

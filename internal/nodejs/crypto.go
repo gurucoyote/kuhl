@@ -193,6 +193,8 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	installScrypt(rt, exports)
 	installKeyObjects(rt, exports)
 	installKeyGen(rt, exports)
+	installJWK(rt, exports)
+	installJWKExport(rt, exports)
 	installCiphers(rt, exports)
 }
 
@@ -235,8 +237,9 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
     var e = store.get(this);
     if (!e) throw new TypeError('Illegal invocation');
     if (options && options.format === 'jwk') {
-      if (e.type !== 'secret') throw new Error('Only secret keys can be exported as JWK');
-      return { kty: 'oct', k: e.raw.toString('base64url') };
+      if (e.type === 'secret') return { kty: 'oct', k: e.raw.toString('base64url') };
+      // Asymmetric keys go back through Go: the KeyObject only keeps the PEM.
+      return exports.__jwkFromPEM(e.raw);
     }
     return Buffer.from(e.raw);
   };
@@ -278,11 +281,24 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
     return make(info.type, Buffer.from(info.pem), info.asymmetricKeyType, info.details);
   }
 
+  // A JWK arrives as an object (or {key: object, format: "jwk"}); Go turns it
+  // back into a key and the PEM path above builds the KeyObject.
+  function pemOf(key, wantPublic) {
+    if (key && typeof key === "object" && !store.has(key) && !Buffer.isBuffer(key) &&
+        !(key instanceof Uint8Array) && key.kty) {
+      return exports.__jwkToPEM(key, wantPublic);
+    }
+    if (key && typeof key === "object" && key.format === "jwk" && key.key && key.key.kty) {
+      return exports.__jwkToPEM(key.key, wantPublic);
+    }
+    return key;
+  }
+
   exports.createPrivateKey = function createPrivateKey(key) {
-    return pemKey(key, false);
+    return pemKey(pemOf(key, false), false);
   };
   exports.createPublicKey = function createPublicKey(key) {
-    return pemKey(key, true);
+    return pemKey(pemOf(key, true), true);
   };
 
   // The key generators are in Go (keygen.go); they need these two to hand out

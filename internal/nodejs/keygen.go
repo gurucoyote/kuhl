@@ -25,6 +25,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
 
@@ -149,6 +151,11 @@ func pairArgs(rt *goja.Runtime, call goja.FunctionCall, allowCallback bool) (key
 			panic(newJSError(rt, "Invalid EC curve name: "+curve, map[string]any{"code": "ERR_CRYPTO_INVALID_CURVE"}))
 		}
 		spec.curve = c
+	case "rsa-pss":
+		spec.bits = int(numberProp(rt, opts, "modulusLength"))
+		if v := opts.Get("publicExponent"); v != nil && !goja.IsUndefined(v) && int(v.ToInteger()) != 65537 {
+			panic(newJSError(rt, "publicExponent other than 65537 is not supported in kuhl", map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
 	case "ed25519", "x25519":
 	default:
 		panic(newJSError(rt, "The argument 'type' must be a supported key type. Received '"+typ+"'", map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
@@ -226,6 +233,7 @@ func encodingArg(rt *goja.Runtime, v goja.Value, public bool, kind string) *keyE
 	}
 	compatible := map[string][]string{
 		"rsa":     {"pkcs8", "pkcs1", "spki"},
+		"rsa-pss": {"pkcs8", "spki"},
 		"ec":      {"pkcs8", "sec1", "spki"},
 		"ed25519": {"pkcs8", "spki"},
 		"x25519":  {"pkcs8", "spki"},
@@ -270,6 +278,12 @@ func generatePair(spec keySpec) (generatedPair, error) {
 			return generatedPair{}, err
 		}
 		return generatedPair{k, &k.PublicKey}, nil
+	case "rsa-pss":
+		k, err := rsa.GenerateKey(rand.Reader, spec.bits)
+		if err != nil {
+			return generatedPair{}, err
+		}
+		return generatedPair{pssPrivate{k}, pssPublic{&k.PublicKey}}, nil
 	case "ed25519":
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -331,6 +345,59 @@ func encodeKey(rt *goja.Runtime, key any, enc *keyEncoding, public bool) goja.Va
 	return rt.ToValue(string(pem.EncodeToMemory(&pem.Block{Type: header, Bytes: der})))
 }
 
+// marshalPSSPKCS8 wraps a PKCS#1 private key in PKCS#8 under id-RSASSA-PSS. The
+// parameter sequence is left empty: every field of RSASSA-PSS-params is
+// optional and the defaults apply, which is what node writes for a key without
+// explicit hash options.
+func marshalPSSPKCS8(inner []byte) ([]byte, error) {
+	params, err := pssParams()
+	if err != nil {
+		return nil, err
+	}
+	return asn1.Marshal(struct {
+		Version    int
+		Algorithm  pkix.AlgorithmIdentifier
+		PrivateKey []byte
+	}{0, pkix.AlgorithmIdentifier{Algorithm: oidRSASSAPSS, Parameters: params}, inner})
+}
+
+// pssParams writes RSASSA-PSS-params explicitly with the defaults (SHA-1, MGF1
+// with SHA-1, salt 20, trailer 1) instead of leaving the sequence empty: an
+// empty parameter sequence looks legal - every field has a default - but
+// OpenSSL refuses to read it, so node could not open a key kuhl wrote.
+func pssParams() (asn1.RawValue, error) {
+	sha1 := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 3, 14, 3, 2, 26}}
+	sha1DER, err := asn1.Marshal(sha1)
+	if err != nil {
+		return asn1.RawValue{}, err
+	}
+	mgf1 := pkix.AlgorithmIdentifier{
+		Algorithm:  asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8},
+		Parameters: asn1.RawValue{FullBytes: sha1DER},
+	}
+	der, err := asn1.Marshal(struct {
+		Hash    pkix.AlgorithmIdentifier `asn1:"explicit,tag:0"`
+		MaskGen pkix.AlgorithmIdentifier `asn1:"explicit,tag:1"`
+		SaltLen int                      `asn1:"explicit,tag:2"`
+		Trailer int                      `asn1:"explicit,tag:3"`
+	}{sha1, mgf1, 20, 1})
+	if err != nil {
+		return asn1.RawValue{}, err
+	}
+	return asn1.RawValue{FullBytes: der}, nil
+}
+
+func marshalPSSSPKI(inner []byte) ([]byte, error) {
+	params, err := pssParams()
+	if err != nil {
+		return nil, err
+	}
+	return asn1.Marshal(struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}{pkix.AlgorithmIdentifier{Algorithm: oidRSASSAPSS, Parameters: params}, asn1.BitString{Bytes: inner, BitLength: 8 * len(inner)}})
+}
+
 func encodePEM(rt *goja.Runtime, key any, public bool) []byte {
 	typ := "pkcs8"
 	header := "PRIVATE KEY"
@@ -345,6 +412,14 @@ func encodePEM(rt *goja.Runtime, key any, public bool) []byte {
 }
 
 func encodeDER(key any, typ string, public bool) ([]byte, error) {
+	// A key generated for PSS is stored under id-RSASSA-PSS, with the ordinary
+	// PKCS#1 key inside; node writes it that way and so does this.
+	switch k := key.(type) {
+	case pssPrivate:
+		return marshalPSSPKCS8(x509.MarshalPKCS1PrivateKey(k.PrivateKey))
+	case pssPublic:
+		return marshalPSSSPKI(x509.MarshalPKCS1PublicKey(k.PublicKey))
+	}
 	if public {
 		switch typ {
 		case "pkcs1":
