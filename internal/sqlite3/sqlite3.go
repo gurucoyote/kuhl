@@ -191,12 +191,15 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Error: unable to open database %q: %s\n", o.dbName, openMsg)
 		return 1
 	}
-	defer e.close()
-
 	out := bufio.NewWriter(stdout)
 	defer out.Flush()
 	p := &printer{w: out, stdout: stdout, o: o, e: e}
 	defer p.closeOutput()
+	// Close whatever connection is current at the end: .open replaces p.e and
+	// closes the old one, so closing the engine opened above would leave the
+	// replacement's handle (and a trace file) open - on Windows the file then
+	// stays locked and the test's temp dir cannot be removed.
+	defer func() { p.e.close() }()
 
 	for _, c := range o.cmds {
 		if code := p.runLine(c, 0, stderr); code != 0 {
