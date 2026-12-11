@@ -459,6 +459,39 @@ func TestStdinScript(t *testing.T) {
 	}
 }
 
+// TestReadFileSyncStdin: readFileSync(0) and readFileSync("/dev/stdin") read
+// the pipe. Node answers a Buffer in both cases.
+func TestReadFileSyncStdin(t *testing.T) {
+	real, _ := exec.LookPath("node")
+	for _, mode := range []string{"fd", "path"} {
+		t.Run(mode, func(t *testing.T) {
+			want := ""
+			for _, bin := range []string{nodeBin, real} {
+				if bin == "" {
+					continue
+				}
+				cmd := exec.Command(bin, "stdin_readfile.js", mode)
+				cmd.Dir = testdata
+				cmd.Stdin = strings.NewReader("a\nb\n")
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%s: %v", bin, err)
+				}
+				if want == "" {
+					want = string(out)
+					continue
+				}
+				if string(out) != want {
+					t.Fatalf("%s: %q, want %q", bin, out, want)
+				}
+			}
+			if !strings.Contains(want, `"a\nb\n"`) || !strings.Contains(want, "true") {
+				t.Fatalf("stdin read: %q", want)
+			}
+		})
+	}
+}
+
 // TestProcessStdin: process.stdin is a Readable fed from fd 0. The output
 // must match node; a script that only touches stdin must end even though the
 // pipe stays open.

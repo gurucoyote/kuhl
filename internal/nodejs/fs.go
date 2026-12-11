@@ -30,7 +30,15 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	exports.Set("readFileSync", func(call goja.FunctionCall) goja.Value {
 		p := arg(call, 0).String()
 		enc := argOptionString(rt, arg(call, 1), "encoding")
-		b, err := os.ReadFile(p)
+		// readFileSync(0) reads stdin, as in Node. Number it through os.Stdin and
+		// not os.NewFile: that wrapper's finalizer would close fd 0.
+		var b []byte
+		var err error
+		if fd, isNum := numberArg(arg(call, 0)); isNum && fd == 0 {
+			b, err = io.ReadAll(os.Stdin)
+		} else {
+			b, err = os.ReadFile(p)
+		}
 		if err != nil {
 			throw(rt, err, "open", p)
 		}

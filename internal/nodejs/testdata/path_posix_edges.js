@@ -39,3 +39,4 @@ t('format more', () => [p.format({ name: 'x', ext: '.js' }), p.format({ dir: 'a'
 t('format null', () => p.format(null));
 t('join', () => [p.join('/a', '..', '..'), p.join('a', '', 'b/'), p.join('/', 'a/'), p.join()]);
 t('relative more', () => [p.relative('/a/b', '/a/b/c/'), p.relative('/', '/'), p.relative('/a/b', '/c')]);
+t('dirname double slash', () => [p.dirname('//a'), p.dirname('///a'), p.dirname('//'), p.dirname('/a//b'), p.dirname('//a//b'), p.dirname('a//b'), p.dirname('/a//b//c')]);

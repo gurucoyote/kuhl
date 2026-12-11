@@ -73,10 +73,11 @@ Laufzeit:
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
   randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
-  PEM, PKCS#1 v1.5 und OAEP, `constants`, `webcrypto` mit `subtle`: digest,
-  HMAC, AES-GCM, AES-CBC, ECDSA und ECDH auf P-256, RSA-OAEP, PBKDF2, HKDF,
-  importKey/exportKey in raw, jwk, pkcs8 und spki, wrapKey/unwrapKey,
-  generateKey für AES, HMAC, ECDSA, ECDH und RSA-OAEP), `buffer`, `url`,
+  PEM, PKCS#1 v1.5 und OAEP, `constants`, `webcrypto` mit `subtle`: digest
+  (SHA-1/256/384/512 und SHA-3), HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW,
+  ECDSA und ECDH auf P-256/P-384/P-521, RSA-OAEP, RSA-PSS, Ed25519, PBKDF2,
+  HKDF, importKey/exportKey in raw, jwk, pkcs8 und spki, wrapKey/unwrapKey,
+  generateKey für AES, HMAC, ECDSA, ECDH, Ed25519 und RSA), `buffer`, `url`,
   `process`,
   `console`, `string_decoder`, `tty`, `dns` (lookup mit all/family, resolve for
   A, AAAA, CNAME, NS, MX, TXT, SRV, PTR, reverse, lookupService, getServers und
@@ -664,10 +665,8 @@ Bewusst ausgelassen beim Kompatibilitäts-Audit (Dezember 2026):
   und `golang.org/x/crypto` kommt dafür nicht in den Modulgraphen. `pbkdf2`
   und `hkdf` gibt es; beide rechnen auf dem Loop und liefern den Callback
   danach.
-- `fs.readFileSync(0)` und `'/dev/stdin'`: stdin gibt es als Strom
-  (`process.stdin`), nicht als Datei. `process.stdin` liest ohne Gegendruck:
-  ein pausierter Strom puffert weiter, was nachkommt.
-- `path.posix.dirname('//a')` ist `/`, in Node `//`.
+- `process.stdin` liest ohne Gegendruck: ein pausierter Strom puffert weiter,
+  was nachkommt.
 
 ## Plattformen und CI
 
@@ -719,11 +718,12 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   laufen RS256/ES256-Tokens nicht, HS256 schon.
 - `crypto.webcrypto` (und das globale `crypto`) deckt `subtle` so weit, wie
   lib0 und damit yjs es ruft, und darüber hinaus die nahen Ergänzungen: digest
-  (SHA-1/256/384/512), HMAC, AES-GCM und AES-CBC, ECDSA und ECDH auf P-256,
-  RSA-OAEP, PBKDF2, HKDF, `importKey`/`exportKey` in raw, jwk, pkcs8 und spki,
-  `wrapKey`/`unwrapKey`, `generateKey` für AES, HMAC, ECDSA, ECDH und
-  RSA-OAEP. Nicht da: AES-CTR und AES-KW im subtle, RSA-PSS, Ed25519,
-  SHA-3 und die Kurven P-384/P-521.
+  (SHA-1/256/384/512, SHA3-256/384/512), HMAC, AES-GCM/CBC/CTR/KW, ECDSA und
+  ECDH auf P-256/P-384/P-521, RSA-OAEP und RSA-PSS, Ed25519, PBKDF2, HKDF,
+  `importKey`/`exportKey` in raw, jwk, pkcs8 und spki, `wrapKey`/`unwrapKey`,
+  `generateKey` für AES, HMAC, ECDSA, ECDH, Ed25519 und RSA. AES-KW gibt es
+  wie in node über `wrapKey`/`unwrapKey`; `encrypt` mit AES-KW nimmt kuhl
+  zusätzlich an, node nicht.
   `testdata/webcrypto.js` läuft gleich unter node, yjs eingeschlossen
   (`TestWebCryptoLikeNode`).
 - `process.nextTick` hat eine eigene Warteschlange, die ein Promise-Job leert:

@@ -101,6 +101,48 @@ async function main() {
   const cbcJwkAgain = await subtle.encrypt({ name: 'AES-CBC', iv: cbcIv }, unwrappedJwk, Buffer.from('blockweise'));
   console.log('wrapKey jwk roundtrip', hex(cbcJwkAgain) === hex(cbc), cbcJwk.kty);
 
+  // The small gaps the README listed: SHA-3, AES-CTR, AES-KW, RSA-PSS,
+  // Ed25519 and the larger curves.
+  for (const alg of ['SHA3-256', 'SHA3-384', 'SHA3-512']) {
+    console.log('digest', alg, hex(await subtle.digest(alg, Buffer.from('kuhl'))));
+  }
+  const ctrKey = await subtle.importKey('raw', Buffer.from('00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff', 'hex'), { name: 'AES-CTR' }, true, ['encrypt', 'decrypt']);
+  const ctrIv = Buffer.from('0f0e0d0c0b0a09080706050403020100', 'hex');
+  const ctr = await subtle.encrypt({ name: 'AES-CTR', counter: ctrIv, length: 64 }, ctrKey, Buffer.from('stromweise'));
+  console.log('aes-ctr', hex(ctr));
+  console.log('aes-ctr open', Buffer.from(await subtle.decrypt({ name: 'AES-CTR', counter: ctrIv, length: 64 }, ctrKey, ctr)).toString());
+
+  const kek = await subtle.importKey('raw', Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex'), 'AES-KW', true, ['wrapKey', 'unwrapKey']);
+  const wrappedWithKw = await subtle.wrapKey('raw', cbcKey, kek, { name: 'AES-KW' });
+  console.log('aes-kw', hex(wrappedWithKw));
+  const backAgain = await subtle.unwrapKey('raw', wrappedWithKw, kek, { name: 'AES-KW' }, { name: 'AES-CBC' }, true, ['encrypt']);
+  console.log('aes-kw unwind', hex(await subtle.encrypt({ name: 'AES-CBC', iv: cbcIv }, backAgain, Buffer.from('blockweise'))) === hex(cbc));
+
+  const pssPair = await subtle.generateKey({ name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const pssSig = await subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, pssPair.privateKey, Buffer.from('pss'));
+  console.log('rsa-pss', pssSig.byteLength, await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, pssPair.publicKey, pssSig, Buffer.from('pss')), await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, pssPair.publicKey, pssSig, Buffer.from('anders')));
+
+  const edPair = await subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const edSig = await subtle.sign({ name: 'Ed25519' }, edPair.privateKey, Buffer.from('ed'));
+  console.log('ed25519', edSig.byteLength, await subtle.verify({ name: 'Ed25519' }, edPair.publicKey, edSig, Buffer.from('ed')));
+  const edRaw = await subtle.exportKey('raw', edPair.publicKey);
+  const edImported = await subtle.importKey('raw', edRaw, { name: 'Ed25519' }, true, ['verify']);
+  console.log('ed25519 raw', edRaw.byteLength, await subtle.verify({ name: 'Ed25519' }, edImported, edSig, Buffer.from('ed')));
+  const edJwk = await subtle.exportKey('jwk', edPair.privateKey);
+  const edBack = await subtle.importKey('jwk', edJwk, { name: 'Ed25519' }, true, ['sign']);
+  console.log('ed25519 jwk', edJwk.kty, edJwk.crv, await subtle.verify({ name: 'Ed25519' }, edImported, await subtle.sign({ name: 'Ed25519' }, edBack, Buffer.from('zwei')), Buffer.from('zwei')));
+
+  for (const curve of ['P-384', 'P-521']) {
+    const pair2 = await subtle.generateKey({ name: 'ECDSA', namedCurve: curve }, true, ['sign', 'verify']);
+    const sig3 = await subtle.sign({ name: 'ECDSA', hash: curve === 'P-384' ? 'SHA-384' : 'SHA-512' }, pair2.privateKey, Buffer.from('kurve'));
+    const check = await subtle.verify({ name: 'ECDSA', hash: curve === 'P-384' ? 'SHA-384' : 'SHA-512' }, pair2.publicKey, sig3, Buffer.from('kurve'));
+    const pubRaw = await subtle.exportKey('raw', pair2.publicKey);
+    const pubBack = await subtle.importKey('raw', pubRaw, { name: 'ECDSA', namedCurve: curve }, true, ['verify']);
+    const check2 = await subtle.verify({ name: 'ECDSA', hash: curve === 'P-384' ? 'SHA-384' : 'SHA-512' }, pubBack, sig3, Buffer.from('kurve'));
+    const jwk2 = await subtle.exportKey('jwk', pair2.privateKey);
+    console.log('curve', curve, sig3.byteLength, check, check2, pubRaw.byteLength, jwk2.crv);
+  }
+
   // The package that started this: yjs loads through lib0/crypto.
   try {
     const Y = require('yjs');

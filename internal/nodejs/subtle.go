@@ -7,9 +7,11 @@ package nodejs
 // Every method answers a Promise, as the spec says.
 
 import (
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/hmac"
@@ -18,6 +20,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
@@ -40,6 +43,7 @@ type wcKey struct {
 	raw     []byte // secret bytes or public point
 	ec      *ecdsa.PrivateKey
 	rsa     *rsa.PrivateKey
+	ed      ed25519.PrivateKey
 }
 
 const wcKeyField = "__kuhlCryptoKey"
@@ -92,8 +96,33 @@ func wcHashFunc(name string) func() hash.Hash {
 		return sha512.New384
 	case "sha512":
 		return sha512.New
+	case "sha3256":
+		return func() hash.Hash { return sha3.New256() }
+	case "sha3384":
+		return func() hash.Hash { return sha3.New384() }
+	case "sha3512":
+		return func() hash.Hash { return sha3.New512() }
 	}
 	return nil
+}
+
+// wcCurve maps a WebCrypto namedCurve to the Go curve.
+func wcCurve(name string) elliptic.Curve {
+	switch name {
+	case "P-384":
+		return elliptic.P384()
+	case "P-521":
+		return elliptic.P521()
+	}
+	return elliptic.P256()
+}
+
+// fieldSize is the byte width of one ECDSA signature half (r and s).
+func fieldSize(k *wcKey) int {
+	if k.ec != nil && k.ec.Curve != nil {
+		return (k.ec.Curve.Params().BitSize + 7) / 8
+	}
+	return 32
 }
 
 // normalizeWC lowercases and strips the separators, so "SHA-256" is "sha256".
@@ -313,7 +342,7 @@ func newSubtle(rt *goja.Runtime) *goja.Object {
 		usages := wcUsages(arg(call, 2))
 		switch a.name {
 		case "ECDSA", "ECDH":
-			priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			priv, err := ecdsa.GenerateKey(wcCurve(a.curve), rand.Reader)
 			if err != nil {
 				return nil, err
 			}
@@ -322,10 +351,19 @@ func newSubtle(rt *goja.Runtime) *goja.Object {
 				privUse, pubUse = []string{"deriveBits", "deriveKey"}, []string{}
 			}
 			pair := rt.NewObject()
-			pair.Set("privateKey", wcKeyObject(rt, &wcKey{kind: "private", algName: a.name, curve: "P-256", ec: priv}, a, extractable, privUse))
-			pair.Set("publicKey", wcKeyObject(rt, &wcKey{kind: "public", algName: a.name, curve: "P-256", ec: priv}, a, true, pubUse))
+			pair.Set("privateKey", wcKeyObject(rt, &wcKey{kind: "private", algName: a.name, curve: defaultCurve(a.curve), ec: priv}, a, extractable, privUse))
+			pair.Set("publicKey", wcKeyObject(rt, &wcKey{kind: "public", algName: a.name, curve: defaultCurve(a.curve), ec: priv}, a, true, pubUse))
 			return pair, nil
-		case "RSA-OAEP":
+		case "Ed25519":
+			pub, priv, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				return nil, err
+			}
+			pair := rt.NewObject()
+			pair.Set("privateKey", wcKeyObject(rt, &wcKey{kind: "private", algName: a.name, ed: priv}, a, extractable, []string{"sign"}))
+			pair.Set("publicKey", wcKeyObject(rt, &wcKey{kind: "public", algName: a.name, raw: []byte(pub)}, a, true, []string{"verify"}))
+			return pair, nil
+		case "RSA-OAEP", "RSA-PSS":
 			bits := a.length
 			if bits == 0 {
 				bits = 2048
@@ -411,6 +449,10 @@ func wcAlgorithm(rt *goja.Runtime, v goja.Value) wcAlg {
 	if iv := o.Get("iv"); iv != nil && !goja.IsUndefined(iv) {
 		a.iv = argBytes(rt, iv)
 	}
+	// AES-CTR calls its initial block "counter", not "iv".
+	if c := o.Get("counter"); c != nil && !goja.IsUndefined(c) && len(a.iv) == 0 {
+		a.iv = argBytes(rt, c)
+	}
 	if s := o.Get("salt"); s != nil && !goja.IsUndefined(s) {
 		a.salt = argBytes(rt, s)
 	}
@@ -490,7 +532,7 @@ func wcDigest(rt *goja.Runtime, alg string, data []byte) (any, error) {
 
 func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []byte) (*wcKey, error) {
 	switch a.name {
-	case "AES-GCM", "AES-CBC", "HMAC", "PBKDF2", "HKDF":
+	case "AES-GCM", "AES-CBC", "AES-CTR", "AES-KW", "HMAC", "PBKDF2", "HKDF":
 		b := raw
 		if format == "jwk" {
 			s := propString(data.ToObject(rt), "k")
@@ -504,11 +546,12 @@ func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []b
 	case "ECDSA", "ECDH":
 		switch format {
 		case "raw":
-			x, y := elliptic.Unmarshal(elliptic.P256(), raw)
+			curve := wcCurve(a.curve)
+			x, y := elliptic.Unmarshal(curve, raw)
 			if x == nil {
-				return nil, fmt.Errorf("importKey: raw EC point is not a P-256 point")
+				return nil, fmt.Errorf("importKey: raw EC point is not a %s point", defaultCurve(a.curve))
 			}
-			return &wcKey{kind: "public", algName: a.name, curve: "P-256", ec: &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}}}, nil
+			return &wcKey{kind: "public", algName: a.name, curve: defaultCurve(a.curve), ec: &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: curve, X: x, Y: y}}}, nil
 		case "jwk":
 			return wcImportJWK(rt, data, a)
 		case "pkcs8", "spki":
@@ -516,11 +559,29 @@ func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []b
 			if err != nil {
 				return nil, err
 			}
-			k.algName, k.curve = a.name, "P-256"
+			k.algName, k.curve = a.name, defaultCurve(a.curve)
 			return k, nil
 		}
 		return nil, fmt.Errorf("importKey: format %q not supported for %s", format, a.name)
-	case "RSA-OAEP":
+	case "Ed25519":
+		switch format {
+		case "raw":
+			if len(raw) != ed25519.PublicKeySize {
+				return nil, fmt.Errorf("importKey: Ed25519 raw key must be 32 bytes")
+			}
+			return &wcKey{kind: "public", algName: a.name, raw: append([]byte(nil), raw...)}, nil
+		case "pkcs8", "spki":
+			k, err := wcParseASN1(format, raw)
+			if err != nil {
+				return nil, err
+			}
+			k.algName = a.name
+			return k, nil
+		case "jwk":
+			return wcImportJWK(rt, data, a)
+		}
+		return nil, fmt.Errorf("importKey: format %q not supported for Ed25519", format)
+	case "RSA-OAEP", "RSA-PSS":
 		switch format {
 		case "jwk":
 			return wcImportJWK(rt, data, a)
@@ -532,7 +593,7 @@ func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []b
 			k.algName = a.name
 			return k, nil
 		}
-		return nil, fmt.Errorf("importKey: format %q not supported for RSA-OAEP", format)
+		return nil, fmt.Errorf("importKey: format %q not supported for %s", format, a.name)
 	}
 	return nil, fmt.Errorf("importKey: unsupported algorithm %q", a.name)
 }
@@ -547,6 +608,19 @@ func wcImportJWK(rt *goja.Runtime, data goja.Value, a wcAlg) (*wcKey, error) {
 		return base64.RawURLEncoding.DecodeString(s)
 	}
 	switch propString(o, "kty") {
+	case "OKP":
+		x, err := b64("x")
+		if err != nil {
+			return nil, err
+		}
+		d, err := b64("d")
+		if err != nil {
+			return nil, err
+		}
+		if d != nil {
+			return &wcKey{kind: "private", algName: a.name, ed: ed25519.NewKeyFromSeed(d)}, nil
+		}
+		return &wcKey{kind: "public", algName: a.name, raw: x}, nil
 	case "EC":
 		x, err := b64("x")
 		if err != nil {
@@ -560,13 +634,14 @@ func wcImportJWK(rt *goja.Runtime, data goja.Value, a wcAlg) (*wcKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		priv := &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}}
+		crv := defaultCurve(propString(o, "crv"))
+		priv := &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: wcCurve(crv), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}}
 		kind := "public"
 		if d != nil {
 			priv.D = new(big.Int).SetBytes(d)
 			kind = "private"
 		}
-		return &wcKey{kind: kind, algName: a.name, curve: "P-256", ec: priv}, nil
+		return &wcKey{kind: kind, algName: a.name, curve: crv, ec: priv}, nil
 	case "RSA":
 		nBytes, err := b64("n")
 		if err != nil {
@@ -613,6 +688,8 @@ func wcParseASN1(format string, der []byte) (*wcKey, error) {
 			return &wcKey{kind: "public", ec: &ecdsa.PrivateKey{PublicKey: *p}}, nil
 		case *rsa.PublicKey:
 			return &wcKey{kind: "public", rsa: &rsa.PrivateKey{PublicKey: *p}}, nil
+		case ed25519.PublicKey:
+			return &wcKey{kind: "public", raw: []byte(p)}, nil
 		}
 		return nil, fmt.Errorf("importKey: spki key type not supported")
 	}
@@ -625,6 +702,8 @@ func wcParseASN1(format string, der []byte) (*wcKey, error) {
 		return &wcKey{kind: "private", ec: p}, nil
 	case *rsa.PrivateKey:
 		return &wcKey{kind: "private", rsa: p}, nil
+	case ed25519.PrivateKey:
+		return &wcKey{kind: "private", ed: p}, nil
 	}
 	return nil, fmt.Errorf("importKey: pkcs8 key type not supported")
 }
@@ -632,8 +711,17 @@ func wcParseASN1(format string, der []byte) (*wcKey, error) {
 func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 	switch format {
 	case "raw":
+		if k.ed != nil && k.kind == "private" {
+			return rt.NewArrayBuffer(k.ed.Seed()), nil
+		}
+		if k.ed != nil && k.kind == "public" {
+			return rt.NewArrayBuffer([]byte(k.ed.Public().(ed25519.PublicKey))), nil
+		}
+		if k.algName == "Ed25519" && k.kind == "public" && k.raw != nil {
+			return rt.NewArrayBuffer(k.raw), nil
+		}
 		if k.ec != nil && k.kind == "public" {
-			return rt.NewArrayBuffer(elliptic.Marshal(elliptic.P256(), k.ec.X, k.ec.Y)), nil
+			return rt.NewArrayBuffer(elliptic.Marshal(k.ec.Curve, k.ec.X, k.ec.Y)), nil
 		}
 		if k.raw == nil {
 			return nil, fmt.Errorf("exportKey: key has no raw form")
@@ -644,12 +732,13 @@ func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 		o.Set("ext", true)
 		switch {
 		case k.ec != nil:
+			size := fieldSize(k)
 			o.Set("kty", "EC")
-			o.Set("crv", "P-256")
-			o.Set("x", base64.RawURLEncoding.EncodeToString(k.ec.X.FillBytes(make([]byte, 32))))
-			o.Set("y", base64.RawURLEncoding.EncodeToString(k.ec.Y.FillBytes(make([]byte, 32))))
+			o.Set("crv", defaultCurve(k.curve))
+			o.Set("x", base64.RawURLEncoding.EncodeToString(k.ec.X.FillBytes(make([]byte, size))))
+			o.Set("y", base64.RawURLEncoding.EncodeToString(k.ec.Y.FillBytes(make([]byte, size))))
 			if k.kind == "private" && k.ec.D != nil {
-				o.Set("d", base64.RawURLEncoding.EncodeToString(k.ec.D.FillBytes(make([]byte, 32))))
+				o.Set("d", base64.RawURLEncoding.EncodeToString(k.ec.D.FillBytes(make([]byte, size))))
 			}
 			return o, nil
 		case k.rsa != nil:
@@ -658,6 +747,18 @@ func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 			o.Set("e", base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.rsa.E)).Bytes()))
 			if k.kind == "private" && k.rsa.D != nil {
 				o.Set("d", base64.RawURLEncoding.EncodeToString(k.rsa.D.Bytes()))
+			}
+			return o, nil
+		case k.algName == "Ed25519":
+			o.Set("kty", "OKP")
+			o.Set("crv", "Ed25519")
+			if k.ed != nil {
+				o.Set("x", base64.RawURLEncoding.EncodeToString(k.ed.Public().(ed25519.PublicKey)))
+				if k.kind == "private" {
+					o.Set("d", base64.RawURLEncoding.EncodeToString(k.ed.Seed()))
+				}
+			} else {
+				o.Set("x", base64.RawURLEncoding.EncodeToString(k.raw))
 			}
 			return o, nil
 		default:
@@ -676,6 +777,8 @@ func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 			der, err = x509.MarshalPKIXPublicKey(&k.ec.PublicKey)
 		case k.rsa != nil:
 			der, err = x509.MarshalPKIXPublicKey(&k.rsa.PublicKey)
+		case k.ed != nil:
+			der, err = x509.MarshalPKIXPublicKey(k.ed.Public().(ed25519.PublicKey))
 		default:
 			return nil, fmt.Errorf("exportKey: spki needs an asymmetric key")
 		}
@@ -691,6 +794,8 @@ func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 			der, err = x509.MarshalPKCS8PrivateKey(k.ec)
 		case k.rsa != nil:
 			der, err = x509.MarshalPKCS8PrivateKey(k.rsa)
+		case k.ed != nil:
+			der, err = x509.MarshalPKCS8PrivateKey(k.ed)
 		default:
 			return nil, fmt.Errorf("exportKey: pkcs8 needs a private key")
 		}
@@ -716,6 +821,21 @@ func wcSign(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 		m := hmac.New(hf, k.raw)
 		m.Write(data)
 		return rt.NewArrayBuffer(m.Sum(nil)), nil
+	case "Ed25519":
+		if len(k.ed) == 0 {
+			return nil, fmt.Errorf("sign: key is not a private key")
+		}
+		return rt.NewArrayBuffer(ed25519.Sign(k.ed, data)), nil
+	case "RSA-PSS":
+		hf := wcHashFunc(defaultHash(a.hash))
+		d := hf()
+		d.Write(data)
+		ch := wcCryptoHash(defaultHash(a.hash))
+		out, err := rsa.SignPSS(rand.Reader, k.rsa, ch, d.Sum(nil), &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: ch})
+		if err != nil {
+			return nil, err
+		}
+		return rt.NewArrayBuffer(out), nil
 	case "ECDSA":
 		if k.ec == nil || k.ec.D == nil {
 			return nil, fmt.Errorf("sign: key is not a private key")
@@ -730,9 +850,10 @@ func wcSign(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		out := make([]byte, 64)
-		r.FillBytes(out[:32])
-		s.FillBytes(out[32:])
+		size := fieldSize(k)
+		out := make([]byte, 2*size)
+		r.FillBytes(out[:size])
+		s.FillBytes(out[size:])
 		return rt.NewArrayBuffer(out), nil
 	}
 	return nil, fmt.Errorf("sign: unsupported key algorithm %q", k.algName)
@@ -752,8 +873,24 @@ func wcVerify(a wcAlg, k *wcKey, sig, data []byte) (any, error) {
 		m := hmac.New(hf, k.raw)
 		m.Write(data)
 		return hmac.Equal(m.Sum(nil), sig), nil
+	case "Ed25519":
+		pub := ed25519.PublicKey(k.raw)
+		if k.ed != nil {
+			pub = k.ed.Public().(ed25519.PublicKey)
+		}
+		return ed25519.Verify(pub, data, sig), nil
+	case "RSA-PSS":
+		hf := wcHashFunc(defaultHash(a.hash))
+		d := hf()
+		d.Write(data)
+		ch := wcCryptoHash(defaultHash(a.hash))
+		return rsa.VerifyPSS(&k.rsa.PublicKey, ch, d.Sum(nil), sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: ch}) == nil, nil
 	case "ECDSA":
-		if k.ec == nil || len(sig) != 64 {
+		if k.ec == nil {
+			return false, nil
+		}
+		size := fieldSize(k)
+		if len(sig) != 2*size {
 			return false, nil
 		}
 		hf := wcHashFunc(alg)
@@ -762,7 +899,7 @@ func wcVerify(a wcAlg, k *wcKey, sig, data []byte) (any, error) {
 		}
 		d := hf()
 		d.Write(data)
-		return ecdsa.Verify(&k.ec.PublicKey, d.Sum(nil), new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])), nil
+		return ecdsa.Verify(&k.ec.PublicKey, d.Sum(nil), new(big.Int).SetBytes(sig[:size]), new(big.Int).SetBytes(sig[size:])), nil
 	}
 	return nil, fmt.Errorf("verify: unsupported key algorithm %q", k.algName)
 }
@@ -782,6 +919,23 @@ func wcEncrypt(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 			return nil, fmt.Errorf("encrypt: iv is missing")
 		}
 		return rt.NewArrayBuffer(gcm.Seal(nil, a.iv, data, nil)), nil
+	case "AES-KW":
+		out, err := aesKeyWrap(k.raw, data)
+		if err != nil {
+			return nil, err
+		}
+		return rt.NewArrayBuffer(out), nil
+	case "AES-CTR":
+		block, err := aes.NewCipher(k.raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(a.iv) != aes.BlockSize {
+			return nil, fmt.Errorf("encrypt: AES-CTR needs a 16-byte counter")
+		}
+		out := make([]byte, len(data))
+		cipher.NewCTR(block, a.iv).XORKeyStream(out, data)
+		return rt.NewArrayBuffer(out), nil
 	case "AES-CBC":
 		block, err := aes.NewCipher(k.raw)
 		if err != nil {
@@ -826,6 +980,20 @@ func wcDecrypt(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 			return nil, fmt.Errorf("decrypt: %v", err)
 		}
 		return rt.NewArrayBuffer(out), nil
+	case "AES-KW":
+		out, err := aesKeyUnwrap(k.raw, data)
+		if err != nil {
+			return nil, err
+		}
+		return rt.NewArrayBuffer(out), nil
+	case "AES-CTR":
+		block, err := aes.NewCipher(k.raw)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]byte, len(data))
+		cipher.NewCTR(block, a.iv).XORKeyStream(out, data)
+		return rt.NewArrayBuffer(out), nil
 	case "AES-CBC":
 		block, err := aes.NewCipher(k.raw)
 		if err != nil {
@@ -855,6 +1023,28 @@ func wcDecrypt(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 		return rt.NewArrayBuffer(out), nil
 	}
 	return nil, fmt.Errorf("decrypt: unsupported key algorithm %q", k.algName)
+}
+
+// wcCryptoHash is the crypto.Hash rsa.SignPSS wants, next to the hash.Hash
+// the rest of the code uses.
+func wcCryptoHash(name string) crypto.Hash {
+	switch normalizeWC(name) {
+	case "sha1":
+		return crypto.SHA1
+	case "sha384":
+		return crypto.SHA384
+	case "sha512":
+		return crypto.SHA512
+	}
+	return crypto.SHA256
+}
+
+// defaultCurve is P-256 when the caller names no curve.
+func defaultCurve(name string) string {
+	if name == "" {
+		return "P-256"
+	}
+	return name
 }
 
 func defaultHash(name string) string {

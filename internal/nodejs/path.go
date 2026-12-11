@@ -75,7 +75,18 @@ func fillPosix(rt *goja.Runtime, exports *goja.Object) {
 		base := basenamePosix(p)
 		dir := ""
 		if base != "" {
-			dir = dirnamePosix(p)
+			// parse cuts at the last slash without dirname's double-slash
+			// rule: parse("//a").dir is "/", dirname("//a") is "//".
+			q := strings.TrimRight(p, "/")
+			if q == "" {
+				q = "/"
+			}
+			if i := strings.LastIndexByte(q, '/'); i >= 0 {
+				dir = q[:i]
+				if dir == "" {
+					dir = "/"
+				}
+			}
 			if !strings.Contains(strings.TrimRight(p, "/"), "/") {
 				dir = ""
 			}
@@ -206,11 +217,35 @@ func normalizePosix(s string) string {
 }
 
 // dirnamePosix ignores trailing slashes, as Node does: dirname("/x/y/") is "/x".
+// A leading double slash survives, because POSIX gives it a meaning of its own:
+// dirname("//a") is "//" in Node, not "/".
 func dirnamePosix(p string) string {
-	if t := strings.TrimRight(p, "/"); t != "" {
-		p = t
+	orig := p
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		if orig == "" {
+			return "."
+		}
+		return "/"
 	}
-	return path.Dir(p)
+	i := strings.LastIndexByte(p, '/')
+	switch {
+	case i < 0:
+		return "."
+	case i == 0:
+		// A leading double slash keeps its meaning: dirname("//a") is "//".
+		if strings.HasPrefix(p, "//") {
+			return "//"
+		}
+		return "/"
+	}
+	// Node cuts at the last slash and keeps a trailing slash before it:
+	// dirname("/a//b") is "/a/".
+	d := p[:i]
+	if strings.Trim(d, "/") == "" && strings.HasPrefix(p, "//") {
+		return "//"
+	}
+	return d
 }
 
 // basenamePosix is the last segment after trailing slashes; "" for "/" and "".
