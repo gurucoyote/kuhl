@@ -73,7 +73,8 @@ Laufzeit:
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
   randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
-  PEM, PKCS#1 v1.5 und OAEP, scrypt/scryptSync, createSign/createVerify und sign/verify mit
+  PEM, PKCS#1 v1.5 und OAEP, scrypt/scryptSync (RFC 7914 ohne x/crypto;
+  scrypt, pbkdf2 und hkdf rechnen in der Callback-Form neben dem Loop), createSign/createVerify und sign/verify mit
   RSA (PKCS#1 v1.5, PSS), ECDSA (DER, ieee-p1363) und Ed25519 in PEM oder als
   KeyObject, `constants`, `webcrypto` mit `subtle`: digest
   (SHA-1/256/384/512 und SHA-3), HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW,
@@ -694,10 +695,6 @@ das auch.
   `Upgrade`, die Frames sind RFC 6455 über die bestehende Socket-Schicht; für
   CDP gegen einen Browser ist das der fehlende Baustein, und chen und roderik
   zeigen in Go, wie es geht. Eine Woche, mit Test gegen einen echten Browser.
-- `crypto.scrypt`, `pbkdf2` und `hkdf` rechnen auf dem Loop und liefern den
-  Callback danach; ein Server, der viele Passwörter prüft, steht so lange.
-  scrypt ist RFC 7914 über Go's `crypto/pbkdf2`, ohne `golang.org/x/crypto`,
-  byte-gleich zu node (`testdata/crypto_scrypt.js`).
 - `node:sqlite` Sessions und Erweiterungen, siehe oben.
 - Fehlertexte und `code`-Felder sind an vielen Stellen ähnlich, aber nicht
   gleich; ein Skript, das `err.code` verzweigt, merkt das. Weg: die Tabelle aus

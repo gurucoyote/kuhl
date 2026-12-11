@@ -1,6 +1,7 @@
 package nodejs
 
 import (
+	"bytes"
 	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/binary"
@@ -15,7 +16,8 @@ import (
 // is written out here over the standard PBKDF2.
 func installScrypt(rt *goja.Runtime, exports *goja.Object) {
 	// scryptSync(password, salt, keylen[, options])
-	scryptSync := func(call goja.FunctionCall) goja.Value {
+	// scryptArgs checks on the loop and returns the derivation for any goroutine.
+	scryptArgs := func(call goja.FunctionCall) func() []byte {
 		keyLen := arg(call, 2).ToInteger()
 		if keyLen < 0 || keyLen > 1<<31-1 {
 			panic(newRangeError(rt, "The value of \"keylen\" is out of range. It must be >= 0 && <= 2147483647. Received "+arg(call, 2).String(), "ERR_OUT_OF_RANGE"))
@@ -48,12 +50,15 @@ func installScrypt(rt *goja.Runtime, exports *goja.Object) {
 		if n > (maxmem/128)/r || 128*r*p+128*r*(n+2) > maxmem {
 			panic(newRangeError(rt, "Invalid scrypt params: error:030000AC:digital envelope routines::memory limit exceeded", "ERR_CRYPTO_INVALID_SCRYPT_PARAMS"))
 		}
-		pw := argBytes(rt, unwrapKey(rt, exports, arg(call, 0)))
-		key := scryptKey(pw, argBytes(rt, arg(call, 1)), int(n), int(r), int(p), int(keyLen))
-		return buffer.WrapBytes(rt, key)
+		pw := bytes.Clone(argBytes(rt, unwrapKey(rt, exports, arg(call, 0))))
+		salt := bytes.Clone(argBytes(rt, arg(call, 1)))
+		return func() []byte { return scryptKey(pw, salt, int(n), int(r), int(p), int(keyLen)) }
 	}
-	exports.Set("scryptSync", scryptSync)
-	// shortcut: scrypt derives on the loop and only delivers later, as pbkdf2 does; a worker goroutine when large N blocks a server.
+	wrap := func(b []byte) goja.Value { return buffer.WrapBytes(rt, b) }
+	exports.Set("scryptSync", func(call goja.FunctionCall) goja.Value {
+		return wrap(scryptArgs(call)())
+	})
+	// scrypt(password, salt, keylen[, options], callback)
 	exports.Set("scrypt", func(call goja.FunctionCall) goja.Value {
 		cb := arg(call, 3)
 		if _, ok := goja.AssertFunction(cb); ok {
@@ -61,10 +66,12 @@ func installScrypt(rt *goja.Runtime, exports *goja.Object) {
 		} else {
 			cb = arg(call, 4)
 		}
+		// node checks the callback before the parameters here (pbkdf2 and hkdf
+		// the other way round).
 		if _, ok := goja.AssertFunction(cb); !ok {
 			panic(newTypeErrorCode(rt, "The \"callback\" argument must be of type function. Received "+cb.String(), "ERR_INVALID_ARG_TYPE"))
 		}
-		nextTick(rt, cb, goja.Null(), scryptSync(call))
+		deriveAsync(rt, cb, scryptArgs(call), wrap)
 		return goja.Undefined()
 	})
 }

@@ -1,6 +1,7 @@
 package nodejs
 
 import (
+	"bytes"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/md5"
@@ -53,7 +54,9 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		return rt.ToValue(slices.Sorted(maps.Keys(hashes)))
 	})
 
-	pbkdf2Sync := func(call goja.FunctionCall) goja.Value {
+	// pbkdf2Args checks the arguments on the loop and returns the derivation,
+	// which touches no JS value and may run on any goroutine.
+	pbkdf2Args := func(call goja.FunctionCall) func() []byte {
 		alg := arg(call, 4).String()
 		if newHash(alg) == nil {
 			panic(invalidDigest(rt, alg))
@@ -62,38 +65,49 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		if iter < 1 || keyLen < 0 || keyLen > 64<<20 {
 			panic(newRangeError(rt, "The value of \"iterations\" or \"keylen\" is out of range.", "ERR_OUT_OF_RANGE"))
 		}
-		key, err := pbkdf2.Key(func() hash.Hash { return newHash(alg) }, string(argBytes(rt, arg(call, 0))), argBytes(rt, arg(call, 1)), iter, keyLen)
-		if err != nil {
-			panic(newJSError(rt, err.Error(), nil))
+		pw, salt := string(argBytes(rt, arg(call, 0))), bytes.Clone(argBytes(rt, arg(call, 1)))
+		return func() []byte {
+			// Errors only in FIPS mode for short keys; node has no such mode here.
+			key, _ := pbkdf2.Key(func() hash.Hash { return newHash(alg) }, pw, salt, iter, keyLen)
+			return key
 		}
-		return buffer.WrapBytes(rt, key)
 	}
-	exports.Set("pbkdf2Sync", pbkdf2Sync)
+	wrapBuffer := func(b []byte) goja.Value { return buffer.WrapBytes(rt, b) }
+	exports.Set("pbkdf2Sync", func(call goja.FunctionCall) goja.Value {
+		return wrapBuffer(pbkdf2Args(call)())
+	})
 	// webcrypto is what lib0 (and with it yjs) imports: SubtleCrypto over Go.
 	exports.Set("webcrypto", newWebCrypto(rt))
-	// shortcut: pbkdf2 derives on the loop and only delivers later; a worker goroutine when a caller needs a large iteration count.
 	exports.Set("pbkdf2", func(call goja.FunctionCall) goja.Value {
-		key := pbkdf2Sync(call)
-		nextTick(rt, arg(call, 5), goja.Null(), key)
+		deriveAsync(rt, arg(call, 5), pbkdf2Args(call), wrapBuffer)
 		return goja.Undefined()
 	})
 
 	// hkdfSync answers an ArrayBuffer, not a Buffer, as in Node.
-	hkdfSync := func(call goja.FunctionCall) goja.Value {
+	hkdfArgs := func(call goja.FunctionCall) func() []byte {
 		alg := arg(call, 0).String()
-		if newHash(alg) == nil {
+		h := newHash(alg)
+		if h == nil {
 			panic(invalidDigest(rt, alg))
 		}
-		key, err := hkdf.Key(func() hash.Hash { return newHash(alg) }, argBytes(rt, unwrapKey(rt, exports, arg(call, 1))), argBytes(rt, arg(call, 2)), string(argBytes(rt, arg(call, 3))), int(arg(call, 4).ToInteger()))
-		if err != nil {
+		keyLen := int(arg(call, 4).ToInteger())
+		// RFC 5869's limit, checked here so the error is thrown, not called back.
+		if keyLen < 0 || keyLen > 255*h.Size() {
 			panic(newRangeError(rt, "Invalid key length", "ERR_CRYPTO_INVALID_KEYLEN"))
 		}
-		return rt.ToValue(rt.NewArrayBuffer(key))
+		ikm := bytes.Clone(argBytes(rt, unwrapKey(rt, exports, arg(call, 1))))
+		salt, info := bytes.Clone(argBytes(rt, arg(call, 2))), string(argBytes(rt, arg(call, 3)))
+		return func() []byte {
+			key, _ := hkdf.Key(func() hash.Hash { return newHash(alg) }, ikm, salt, info, keyLen)
+			return key
+		}
 	}
-	exports.Set("hkdfSync", hkdfSync)
+	wrapArrayBuffer := func(b []byte) goja.Value { return rt.ToValue(rt.NewArrayBuffer(b)) }
+	exports.Set("hkdfSync", func(call goja.FunctionCall) goja.Value {
+		return wrapArrayBuffer(hkdfArgs(call)())
+	})
 	exports.Set("hkdf", func(call goja.FunctionCall) goja.Value {
-		key := hkdfSync(call)
-		nextTick(rt, arg(call, 5), goja.Null(), key)
+		deriveAsync(rt, arg(call, 5), hkdfArgs(call), wrapArrayBuffer)
 		return goja.Undefined()
 	})
 
@@ -418,4 +432,31 @@ func fillRandom(rt *goja.Runtime, call goja.FunctionCall) {
 	if _, err := rand.Read(b[offset : offset+size]); err != nil {
 		panic(newJSError(rt, err.Error(), nil))
 	}
+}
+
+// deriveAsync runs a key derivation off the loop, as node runs it on its
+// thread pool, and calls cb(null, wrap(key)) on the loop; a server that checks
+// passwords keeps answering meanwhile. The caller already threw for bad
+// arguments, so derive cannot fail.
+func deriveAsync(rt *goja.Runtime, cb goja.Value, derive func() []byte, wrap func([]byte) goja.Value) {
+	fn, ok := goja.AssertFunction(cb)
+	if !ok {
+		panic(newTypeErrorCode(rt, "The \"callback\" argument must be of type function. Received "+cb.String(), "ERR_INVALID_ARG_TYPE"))
+	}
+	host := hostOf(rt)
+	if host == nil {
+		nextTick(rt, cb, goja.Null(), wrap(derive()))
+		return
+	}
+	// The pending result holds the loop open, like node's pending work request.
+	host.ref(1)
+	go func() {
+		key := derive()
+		host.Go(func(*goja.Runtime) {
+			host.ref(-1)
+			if _, err := fn(goja.Undefined(), goja.Null(), wrap(key)); err != nil {
+				panic(err)
+			}
+		})
+	}()
 }
