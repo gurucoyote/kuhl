@@ -175,6 +175,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		return rt.ToValue(hmac.Equal(a, b))
 	})
 
+	installSign(rt, exports)
 	installKeyObjects(rt, exports)
 	installCiphers(rt, exports)
 }
@@ -192,9 +193,9 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
     throw new TypeError('Illegal constructor');
   }
 
-  function make(type, raw, asymmetricKeyType) {
+  function make(type, raw, asymmetricKeyType, asymmetricKeyDetails) {
     var o = Object.create(KeyObject.prototype);
-    store.set(o, { type: type, raw: raw, asymmetricKeyType: asymmetricKeyType });
+    store.set(o, { type: type, raw: raw, asymmetricKeyType: asymmetricKeyType, asymmetricKeyDetails: asymmetricKeyDetails });
     return o;
   }
 
@@ -204,6 +205,10 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
   });
   Object.defineProperty(KeyObject.prototype, 'asymmetricKeyType', {
     get: function () { var e = store.get(this); return e ? e.asymmetricKeyType : undefined; },
+    configurable: true
+  });
+  Object.defineProperty(KeyObject.prototype, 'asymmetricKeyDetails', {
+    get: function () { var e = store.get(this); return e ? e.asymmetricKeyDetails : undefined; },
     configurable: true
   });
   Object.defineProperty(KeyObject.prototype, 'symmetricKeySize', {
@@ -222,7 +227,7 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
   KeyObject.from = function (key) {
     var e = store.get(key);
     if (!e) throw new TypeError('The "key" argument must be a KeyObject');
-    return make(e.type, e.raw, e.asymmetricKeyType);
+    return make(e.type, e.raw, e.asymmetricKeyType, e.asymmetricKeyDetails);
   };
 
   exports.KeyObject = KeyObject;
@@ -249,25 +254,19 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
     return make('secret', raw);
   };
 
-  function pemKey(key, type, asymmetricKeyType) {
-    var text = typeof key === 'string' ? key : (key && key.key !== undefined ? key.key : null);
-    if (typeof text !== 'string' || text.indexOf('-----BEGIN ' + (type === 'private' ? 'PRIVATE' : 'PUBLIC') + ' KEY-----') < 0) {
-      var err = new Error('error:0909006C:PEM routines:get_name:no start line');
-      err.code = 'ERR_OSSL_PEM_NO_START_LINE';
-      throw err;
-    }
-    return make(type, Buffer.from(text, 'utf8'), asymmetricKeyType);
+  // The PEM is read in Go (sign.go), so the type and details are the key's own.
+  function pemKey(key, wantPublic) {
+    var text = key && typeof key === 'object' && !store.has(key) && !Buffer.isBuffer(key) && !(key instanceof Uint8Array) ? key.key : key;
+    if (store.has(text)) text = store.get(text).raw;
+    var info = exports.__keyInfo(text, wantPublic);
+    return make(info.type, Buffer.from(info.pem), info.asymmetricKeyType, info.details);
   }
 
   exports.createPrivateKey = function createPrivateKey(key) {
-    return pemKey(key, 'private', 'rsa');
+    return pemKey(key, false);
   };
   exports.createPublicKey = function createPublicKey(key) {
-    if (store.has(key)) {
-      var e = store.get(key);
-      return make('public', e.raw, e.asymmetricKeyType);
-    }
-    return pemKey(key, 'public', 'rsa');
+    return pemKey(key, true);
   };
 })(__nodeCryptoExports);
 `

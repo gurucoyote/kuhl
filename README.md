@@ -73,7 +73,9 @@ Laufzeit:
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
   randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
-  PEM, PKCS#1 v1.5 und OAEP, `constants`, `webcrypto` mit `subtle`: digest
+  PEM, PKCS#1 v1.5 und OAEP, createSign/createVerify und sign/verify mit
+  RSA (PKCS#1 v1.5, PSS), ECDSA (DER, ieee-p1363) und Ed25519 in PEM oder als
+  KeyObject, `constants`, `webcrypto` mit `subtle`: digest
   (SHA-1/256/384/512 und SHA-3), HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW,
   ECDSA und ECDH auf P-256/P-384/P-521, RSA-OAEP, RSA-PSS, Ed25519, PBKDF2,
   HKDF, importKey/exportKey in raw, jwk, pkcs8 und spki, wrapKey/unwrapKey,
@@ -139,7 +141,8 @@ Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
   minimatch, path-scurry, lru-cache mit), lodash 4.18.1, dotenv 18.0.10,
   chalk 4.1.2, csv-parse/sync, crypto-js, chai 4.5, ajv, uuid 9
 - mit dem stream-Modul dazu: jsonwebtoken 9.0.3 (HS256 signieren, prüfen,
-  decode, Ablauf- und Signaturfehler) und fast-glob 3.3.3 (sync, Promise und
+  decode, Ablauf- und Signaturfehler; RS256, PS256 und ES256 von Hand gegen
+  node 22 geprüft) und fast-glob 3.3.3 (sync, Promise und
   stream-API), Ausgabe byte-gleich zu node; `TestStreamPackages` hält es fest
 - tree-kill braucht `child_process`, das ist die gewollte Grenze
 - ESM: cross-spawn 8.0.0 laedt nicht, `import`/`export` kennt der Lader nicht
@@ -664,11 +667,6 @@ das auch.
 
 ### Aus Zeit nicht gebaut, klein
 
-- `crypto.createSign`/`createVerify`: `crypto.PrivateKey` gibt es, die
-  Signatur fehlt. RS256 und ES256 fallen damit aus, HS256 läuft. Weg: die
-  PEM-Schlüssel liegen schon als `*rsa.PrivateKey` bzw. `*ecdsa.PrivateKey` vor,
-  `rsa.SignPKCS1v15` und `ecdsa.Sign` sind je eine Funktion, samt
-  `KeyObject.asymmetricKeyType`. Ein Tag.
 - `node:sqlite`: `createFunction`, `loadExtension`, `Session`, `serialize`
   fehlen; alles andere an DatabaseSync und StatementSync ist da. Weg:
   `createFunction` über die goja-Instanz im Callback, `serialize` über
@@ -769,9 +767,11 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
   (PKCS#1 v1.5, OAEP mit `oaepHash`); ein falsches Padding beim Entschlüsseln
   ist ein Fehler, Node liefert dort seit OpenSSL 3 teils Zufallsbytes
   (implizite Ablehnung). `testdata/crypto_cipher.js` läuft gleich unter node.
-- `crypto` kennt als KeyObject nur symmetrische Schlüssel (`type: "secret"`);
-  PEM-Schlüssel werden erkannt, aber `createSign`/`createVerify` fehlen, also
-  laufen RS256/ES256-Tokens nicht, HS256 schon.
+- `crypto` signiert mit RSA, ECDSA und Ed25519 aus PEM (PKCS#1, SEC 1,
+  PKCS#8, SPKI, Zertifikat); verschlüsselte PEM-Schlüssel (`passphrase`), JWK
+  als Eingabe, `rsa-pss`-Schlüsseltyp und `saltLength: 0` fehlen.
+  `asymmetricKeyDetails` hat `modulusLength` bzw. `namedCurve`, kein
+  `publicExponent`. `testdata/crypto_sign.js` läuft gleich unter node.
 - `crypto.webcrypto` (und das globale `crypto`) deckt `subtle` so weit, wie
   lib0 und damit yjs es ruft, und darüber hinaus die nahen Ergänzungen: digest
   (SHA-1/256/384/512, SHA3-256/384/512), HMAC, AES-GCM/CBC/CTR/KW, ECDSA und

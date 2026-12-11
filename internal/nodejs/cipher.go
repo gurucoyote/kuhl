@@ -31,10 +31,13 @@ const (
 func installCiphers(rt *goja.Runtime, exports *goja.Object) {
 	constants := rt.NewObject()
 	for name, v := range map[string]int{
-		"RSA_PKCS1_PADDING":      rsaPKCS1Padding,
-		"RSA_NO_PADDING":         rsaNoPadding,
-		"RSA_PKCS1_OAEP_PADDING": rsaPKCS1OAEPPadding,
-		"RSA_PKCS1_PSS_PADDING":  rsaPKCS1PSSPadding,
+		"RSA_PKCS1_PADDING":        rsaPKCS1Padding,
+		"RSA_NO_PADDING":           rsaNoPadding,
+		"RSA_PKCS1_OAEP_PADDING":   rsaPKCS1OAEPPadding,
+		"RSA_PKCS1_PSS_PADDING":    rsaPKCS1PSSPadding,
+		"RSA_PSS_SALTLEN_DIGEST":   -1,
+		"RSA_PSS_SALTLEN_MAX_SIGN": -2,
+		"RSA_PSS_SALTLEN_AUTO":     -2,
 	} {
 		_ = constants.Set(name, v)
 	}
