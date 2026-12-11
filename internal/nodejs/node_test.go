@@ -552,6 +552,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "crypto.js"},
 		{testdata, "crypto_cipher.js"},
 		{testdata, "stream.js"},
+		{testdata, "stream_readable.js"},
 		{testdata, "async.js"},
 		{testdata, "exit.js"},
 		{testdata, "exitcode.js"},

@@ -53,6 +53,7 @@ function initReadable(self, options) {
       : (options.objectMode ? 16 : 16384),
     encoding: options.encoding || null,
     buffer: [],
+    head: 0, // buffer[head] is the next chunk: shift() is O(n) in goja
     length: 0,
     flowing: null,
     ended: false,
@@ -130,14 +131,34 @@ Readable.prototype.unshift = function unshift(chunk) {
   var state = this._readableState;
   if (chunk === null) return;
   if (!state.objectMode) chunk = toBuffer(chunk);
-  state.buffer.unshift(chunk);
+  if (state.head > 0) state.buffer[--state.head] = chunk;
+  else state.buffer.unshift(chunk);
   state.length += chunk.length;
   if (state.flowing) scheduleFlow(this);
 };
 
+// bufLen and bufShift read the buffer from its head. The consumed front is
+// dropped once it is the larger half, so the array does not grow forever.
+function bufLen(state) {
+  return state.buffer.length - state.head;
+}
+
+function bufShift(state) {
+  var chunk = state.buffer[state.head];
+  state.buffer[state.head++] = undefined;
+  if (state.head === state.buffer.length) {
+    state.buffer = [];
+    state.head = 0;
+  } else if (state.head > 1024 && state.head * 2 > state.buffer.length) {
+    state.buffer = state.buffer.slice(state.head);
+    state.head = 0;
+  }
+  return chunk;
+}
+
 function maybeEnd(self) {
   var state = self._readableState;
-  if (!state.ended || state.endEmitted || state.buffer.length > 0) return;
+  if (!state.ended || state.endEmitted || bufLen(state) > 0) return;
   state.endEmitted = true;
   self.readable = false;
   process.nextTick(function () {
@@ -158,8 +179,8 @@ function scheduleFlow(self) {
 
 function flow(self) {
   var state = self._readableState;
-  while (state.flowing && state.buffer.length > 0) {
-    var chunk = state.buffer.shift();
+  while (state.flowing && bufLen(state) > 0) {
+    var chunk = bufShift(state);
     state.length -= chunk.length;
     self.emit('data', chunk);
   }
@@ -167,7 +188,7 @@ function flow(self) {
     maybeEnd(self);
     return;
   }
-  if (state.buffer.length === 0 && typeof self._read === 'function') {
+  if (bufLen(state) === 0 && typeof self._read === 'function') {
     state.reading = true;
     var result = self._read(state.highWaterMark);
     state.reading = false;
@@ -179,7 +200,7 @@ function flow(self) {
 
 Readable.prototype.read = function read(n) {
   var state = this._readableState;
-  if (state.buffer.length === 0) {
+  if (bufLen(state) === 0) {
     if (state.ended) {
       maybeEnd(this);
       return null;
@@ -189,10 +210,10 @@ Readable.prototype.read = function read(n) {
       this._read(n === undefined ? state.highWaterMark : n);
       state.reading = false;
     }
-    if (state.buffer.length === 0) return null;
+    if (bufLen(state) === 0) return null;
   }
   if (state.objectMode) {
-    var item = state.buffer.shift();
+    var item = bufShift(state);
     state.length -= item.length !== undefined ? item.length : 1;
     return item;
   }
@@ -200,16 +221,16 @@ Readable.prototype.read = function read(n) {
     return this.readAll(true);
   }
   var out = Buffer.alloc(n);
-  var at = 0, i = 0;
-  while (i < state.buffer.length && at < n) {
-    var chunk = state.buffer[i];
+  var at = 0;
+  while (bufLen(state) > 0 && at < n) {
+    var chunk = state.buffer[state.head];
     var take = Math.min(chunk.length, n - at);
     chunk.copy ? chunk.copy(out, at, 0, take) : out.set(chunk.subarray(0, take), at);
     at += take;
     if (take === chunk.length) {
-      state.buffer.shift();
+      bufShift(state);
     } else {
-      state.buffer[i] = chunk.subarray(take);
+      state.buffer[state.head] = chunk.subarray(take);
     }
     if (at >= n) break;
   }
@@ -219,8 +240,9 @@ Readable.prototype.read = function read(n) {
 
 Readable.prototype.readAll = function readAll(asBuffer) {
   var state = this._readableState;
-  var parts = state.buffer;
+  var parts = state.head > 0 ? state.buffer.slice(state.head) : state.buffer;
   state.buffer = [];
+  state.head = 0;
   state.length = 0;
   if (state.objectMode || parts.length === 1) return parts[0];
   var total = 0, i;
@@ -581,6 +603,7 @@ inherit(Duplex, Stream);
     }
   }
   Duplex.prototype.on = Readable.prototype.on;
+  Duplex.prototype[Symbol.asyncIterator] = Readable.prototype[Symbol.asyncIterator];
   Duplex.prototype.addListener = Readable.prototype.on;
   Duplex.prototype.once = Readable.prototype.once;
   Duplex.prototype.pipe = Readable.prototype.pipe;

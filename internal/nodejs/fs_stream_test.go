@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestReadStreamRangeDoesNotLoadTheFile: createReadStream with start/end read
@@ -32,5 +33,26 @@ fs.createReadStream("big.bin", { start: 0, end: 99 })
 `)
 	if got := strings.TrimSpace(r.stdout); got != "bytes:100 small:true" {
 		t.Fatalf("got %q, stderr %q", got, r.stderr)
+	}
+}
+
+// TestReadableDrainsManyChunks: the buffer was emptied with Array.shift, which
+// is O(n) in goja; 20000 pushed chunks took six seconds to drain (node: 22 ms).
+func TestReadableDrainsManyChunks(t *testing.T) {
+	start := time.Now()
+	r := run(t, t.TempDir(), "-e", `
+var Readable = require("stream").Readable;
+var r = new Readable({ read: function () {} });
+for (var i = 0; i < 20000; i++) r.push("x");
+var n = 0;
+r.on("data", function (c) { n += c.length; });
+r.on("end", function () { console.log("bytes:" + n); });
+r.push(null);
+`)
+	if got := strings.TrimSpace(r.stdout); got != "bytes:20000" {
+		t.Fatalf("got %q, stderr %q", got, r.stderr)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("draining 20000 chunks took %v", d)
 	}
 }
