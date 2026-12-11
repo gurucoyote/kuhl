@@ -427,7 +427,7 @@ func winFormat(obj map[string]any) string {
 	dir, hasDir := get("dir")
 	if dir == "" {
 		// node treats an empty dir as absent and falls back to the root.
-		dir, hasDir = get("root")
+		dir, _ = get("root")
 		hasDir = false
 	}
 	base, hasBase := get("base")
@@ -472,6 +472,12 @@ func winToNamespacedPath(p string) string {
 	device, _, absolute, _ := winDevice(p)
 	if absolute {
 		if device == "" {
+			// Rooted on the current drive ("//x"): node resolves it first, so
+			// on Windows the drive appears and the result is namespaced. On a
+			// POSIX host the resolve leaves it alone, as node does there.
+			if r := winResolve([]string{p}, cwd()); len(r) > 2 && r[1] == ':' && winIsSep(r[2]) {
+				return `\\?\` + r
+			}
 			return p
 		}
 		if strings.HasPrefix(device, "\\\\") {
