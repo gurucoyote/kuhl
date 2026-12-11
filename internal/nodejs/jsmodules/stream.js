@@ -44,13 +44,17 @@ Stream.prototype.pipe = function pipe(dest, options) {
 
 // ---------------------------------------------------------------- Readable
 
+// node's own default mark: 64 KiB, but 16 KiB on Windows (node picks the
+// smaller value there), so kuhl asks the same question it does.
+var DEFAULT_HWM = process.platform === 'win32' ? 16 * 1024 : 64 * 1024;
+
 function initReadable(self, options) {
   options = options || {};
   self._readableState = {
     objectMode: !!options.objectMode,
     highWaterMark: options.highWaterMark !== undefined
       ? options.highWaterMark
-      : (options.objectMode ? 16 : 64 * 1024),
+      : (options.objectMode ? 16 : DEFAULT_HWM),
     encoding: options.encoding || null,
     buffer: [],
     head: 0, // buffer[head] is the next chunk: shift() is O(n) in goja
@@ -507,7 +511,7 @@ function initWritable(self, options) {
     objectMode: !!options.objectMode,
     highWaterMark: options.highWaterMark !== undefined
       ? options.highWaterMark
-      : (options.objectMode ? 16 : 64 * 1024),
+      : (options.objectMode ? 16 : DEFAULT_HWM),
     length: 0,
     ended: false,
     finished: false,
