@@ -621,6 +621,13 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 			return newJSError(rt, cause.Error(), map[string]any{"code": "ERR_MODULE_SYNTAX"})
 		}
 	}
+	if e, ok := cause.(*jsonError); ok {
+		if ctor, ok := goja.AssertConstructor(rt.Get("SyntaxError")); ok {
+			if o, err := ctor(nil, rt.ToValue(e.Error())); err == nil {
+				return o
+			}
+		}
+	}
 	if e, ok := cause.(*esmError); ok {
 		return newJSError(rt, e.text, map[string]any{"code": e.code})
 	}

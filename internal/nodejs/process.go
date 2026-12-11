@@ -211,6 +211,18 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 		// as 5), which is how ws lost its socket.
 		var extra []goja.Value
 		for _, a := range call.Arguments[1:] {
+			// Primitives live on the call's stack and must be copied out; an
+			// object is a Go pointer and stays itself. Copying every argument
+			// through Export/ToValue turned a Buffer into a plain array.
+			if _, isObj := a.(*goja.Object); isObj {
+				extra = append(extra, a)
+				continue
+			}
+			// undefined and null export as nil and would come back as null.
+			if goja.IsUndefined(a) || goja.IsNull(a) {
+				extra = append(extra, a)
+				continue
+			}
 			extra = append(extra, rt.ToValue(a.Export()))
 		}
 		ticks = append(ticks, tickJob{fn, extra})
