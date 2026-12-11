@@ -59,6 +59,48 @@ async function main() {
     console.log('tampered', 'rejected');
   }
 
+  // AES-CBC with the PKCS#7 padding WebCrypto adds.
+  const cbcKey = await subtle.importKey('raw', Buffer.from('00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff', 'hex'), { name: 'AES-CBC' }, true, ['encrypt', 'decrypt']);
+  const cbcIv = Buffer.from('0f0e0d0c0b0a09080706050403020100', 'hex');
+  const cbc = await subtle.encrypt({ name: 'AES-CBC', iv: cbcIv }, cbcKey, Buffer.from('blockweise'));
+  console.log('aes-cbc', hex(cbc));
+  console.log('aes-cbc open', Buffer.from(await subtle.decrypt({ name: 'AES-CBC', iv: cbcIv }, cbcKey, cbc)).toString());
+  try {
+    await subtle.decrypt({ name: 'AES-CBC', iv: cbcIv }, cbcKey, cbc.slice(0, 16));
+    console.log('aes-cbc short', 'opened');
+  } catch (e) {
+    console.log('aes-cbc short', 'rejected');
+  }
+
+  // ECDH: both sides must arrive at the same secret.
+  const alice = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits', 'deriveKey']);
+  const bob = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits', 'deriveKey']);
+  const aliceView = await subtle.deriveBits({ name: 'ECDH', public: bob.publicKey }, alice.privateKey, 256);
+  const bobView = await subtle.deriveBits({ name: 'ECDH', public: alice.publicKey }, bob.privateKey, 256);
+  console.log('ecdh agree', hex(aliceView) === hex(bobView), aliceView.byteLength);
+  const bobRaw = await subtle.exportKey('raw', bob.publicKey);
+  const bobImported = await subtle.importKey('raw', bobRaw, { name: 'ECDH', namedCurve: 'P-256' }, true, []);
+  const again2 = await subtle.deriveBits({ name: 'ECDH', public: bobImported }, alice.privateKey, 128);
+  console.log('ecdh raw import', hex(again2) === hex(aliceView).slice(0, 32));
+  const derived = await subtle.deriveKey({ name: 'ECDH', public: bob.publicKey }, alice.privateKey, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  const dct = await subtle.encrypt({ name: 'AES-GCM', iv }, derived, Buffer.from('abgeleitet'));
+  const derived2 = await subtle.deriveKey({ name: 'ECDH', public: alice.publicKey }, bob.privateKey, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  console.log('ecdh deriveKey', Buffer.from(await subtle.decrypt({ name: 'AES-GCM', iv }, derived2, dct)).toString());
+
+  // wrapKey and unwrapKey around RSA-OAEP.
+  const rsaPair = await subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']);
+  const rsaJwk = await subtle.exportKey('jwk', rsaPair.privateKey);
+  console.log('rsa key', rsaJwk.kty, rsaJwk.n.length > 300, typeof rsaJwk.d);
+  const cbcJwk = await subtle.exportKey('jwk', cbcKey);
+  const wrapped = await subtle.wrapKey('raw', cbcKey, rsaPair.publicKey, { name: 'RSA-OAEP' });
+  const unwrapped = await subtle.unwrapKey('raw', wrapped, rsaPair.privateKey, { name: 'RSA-OAEP' }, { name: 'AES-CBC' }, true, ['encrypt', 'decrypt']);
+  const cbcAgain = await subtle.encrypt({ name: 'AES-CBC', iv: cbcIv }, unwrapped, Buffer.from('blockweise'));
+  console.log('wrapKey roundtrip', hex(cbcAgain) === hex(cbc));
+  const wrappedJwk = await subtle.wrapKey('jwk', cbcKey, rsaPair.publicKey, { name: 'RSA-OAEP' });
+  const unwrappedJwk = await subtle.unwrapKey('jwk', wrappedJwk, rsaPair.privateKey, { name: 'RSA-OAEP' }, { name: 'AES-CBC' }, true, ['encrypt', 'decrypt']);
+  const cbcJwkAgain = await subtle.encrypt({ name: 'AES-CBC', iv: cbcIv }, unwrappedJwk, Buffer.from('blockweise'));
+  console.log('wrapKey jwk roundtrip', hex(cbcJwkAgain) === hex(cbc), cbcJwk.kty);
+
   // The package that started this: yjs loads through lib0/crypto.
   try {
     const Y = require('yjs');

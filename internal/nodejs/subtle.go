@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"hash"
 	"math/big"
@@ -189,6 +190,79 @@ func newSubtle(rt *goja.Runtime) *goja.Object {
 		return wcDecrypt(rt, wcAlgorithm(rt, arg(call, 0)), k, argBytes(rt, arg(call, 2)))
 	}))
 
+	// wrapKey and unwrapKey are exportKey and importKey around one encrypt or
+	// decrypt call, which is all they are in the spec.
+	subtle.Set("wrapKey", async(func(call goja.FunctionCall) (any, error) {
+		k, err := wcKeyArg(arg(call, 1))
+		if err != nil {
+			return nil, err
+		}
+		wrapped, err := wcExport(rt, arg(call, 0).String(), k)
+		if err != nil {
+			return nil, err
+		}
+		var raw []byte
+		switch w := wrapped.(type) {
+		case goja.ArrayBuffer:
+			raw = w.Bytes()
+		default:
+			// jwk wraps the JSON text of the key, not a binary blob.
+			b, err := json.Marshal(rt.ToValue(wrapped).Export())
+			if err != nil {
+				return nil, fmt.Errorf("wrapKey: key cannot be wrapped: %v", err)
+			}
+			raw = b
+		}
+		wk, err := wcKeyArg(arg(call, 2))
+		if err != nil {
+			return nil, err
+		}
+		a := wcAlgorithm(rt, arg(call, 3))
+		if a.name == "" && arg(call, 3).Export() != nil {
+			if s, ok := arg(call, 3).Export().(string); ok {
+				a.name = s
+			}
+		}
+		return wcEncrypt(rt, a, wk, raw)
+	}))
+
+	subtle.Set("unwrapKey", async(func(call goja.FunctionCall) (any, error) {
+		format := arg(call, 0).String()
+		wk, err := wcKeyArg(arg(call, 2))
+		if err != nil {
+			return nil, err
+		}
+		a := wcAlgorithm(rt, arg(call, 3))
+		if a.name == "" {
+			if s, ok := arg(call, 3).Export().(string); ok {
+				a.name = s
+			}
+		}
+		plainV, err := wcDecrypt(rt, a, wk, argBytes(rt, arg(call, 1)))
+		if err != nil {
+			return nil, err
+		}
+		ab, ok := plainV.(goja.ArrayBuffer)
+		if !ok {
+			return nil, fmt.Errorf("unwrapKey: unwrapped key is not bytes")
+		}
+		plain := ab.Bytes()
+		data := goja.Value(rt.ToValue(plain))
+		if format == "jwk" {
+			var m map[string]any
+			if err := json.Unmarshal(plain, &m); err != nil {
+				return nil, fmt.Errorf("unwrapKey: jwk does not parse: %v", err)
+			}
+			data = rt.ToValue(m)
+		}
+		keyAlg := wcAlgorithm(rt, arg(call, 4))
+		k, err := wcImport(rt, format, data, keyAlg, plain)
+		if err != nil {
+			return nil, err
+		}
+		return wcKeyObject(rt, k, keyAlg, arg(call, 5).ToBoolean(), wcUsages(arg(call, 6))), nil
+	}))
+
 	subtle.Set("deriveBits", async(func(call goja.FunctionCall) (any, error) {
 		k, err := wcKeyArg(arg(call, 1))
 		if err != nil {
@@ -206,13 +280,31 @@ func newSubtle(rt *goja.Runtime) *goja.Object {
 		if err != nil {
 			return nil, err
 		}
-		bits, err := wcDeriveBits(wcAlgorithm(rt, arg(call, 0)), base, int(arg(call, 2).ToInteger()))
+		// deriveKey has no length argument: the length comes from the
+		// algorithm of the key being derived (AES) or the hash (HMAC).
+		derived := wcAlgorithm(rt, arg(call, 2))
+		bits := derived.length
+		if bits == 0 {
+			switch derived.name {
+			case "HMAC":
+				switch normalizeWC(defaultHash(derived.hash)) {
+				case "sha1", "sha256":
+					bits = 512
+				case "sha384":
+					bits = 1024
+				default:
+					bits = 1024
+				}
+			default:
+				bits = 256
+			}
+		}
+		raw, err := wcDeriveBits(wcAlgorithm(rt, arg(call, 0)), base, bits)
 		if err != nil {
 			return nil, err
 		}
-		derived := wcAlgorithm(rt, arg(call, 3))
-		k := &wcKey{kind: "secret", algName: derived.name, hash: derived.hash, raw: bits}
-		return wcKeyObject(rt, k, derived, arg(call, 4).ToBoolean(), wcUsages(arg(call, 5))), nil
+		k := &wcKey{kind: "secret", algName: derived.name, hash: derived.hash, raw: raw}
+		return wcKeyObject(rt, k, derived, arg(call, 3).ToBoolean(), wcUsages(arg(call, 4))), nil
 	}))
 
 	subtle.Set("generateKey", async(func(call goja.FunctionCall) (any, error) {
@@ -220,14 +312,31 @@ func newSubtle(rt *goja.Runtime) *goja.Object {
 		extractable := arg(call, 1).ToBoolean()
 		usages := wcUsages(arg(call, 2))
 		switch a.name {
-		case "ECDSA":
+		case "ECDSA", "ECDH":
 			priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 			if err != nil {
 				return nil, err
 			}
+			privUse, pubUse := []string{"sign"}, []string{"verify"}
+			if a.name == "ECDH" {
+				privUse, pubUse = []string{"deriveBits", "deriveKey"}, []string{}
+			}
 			pair := rt.NewObject()
-			pair.Set("privateKey", wcKeyObject(rt, &wcKey{kind: "private", algName: a.name, curve: "P-256", ec: priv}, a, extractable, []string{"sign"}))
-			pair.Set("publicKey", wcKeyObject(rt, &wcKey{kind: "public", algName: a.name, curve: "P-256", ec: priv}, a, true, []string{"verify"}))
+			pair.Set("privateKey", wcKeyObject(rt, &wcKey{kind: "private", algName: a.name, curve: "P-256", ec: priv}, a, extractable, privUse))
+			pair.Set("publicKey", wcKeyObject(rt, &wcKey{kind: "public", algName: a.name, curve: "P-256", ec: priv}, a, true, pubUse))
+			return pair, nil
+		case "RSA-OAEP":
+			bits := a.length
+			if bits == 0 {
+				bits = 2048
+			}
+			priv, err := rsa.GenerateKey(rand.Reader, bits)
+			if err != nil {
+				return nil, err
+			}
+			pair := rt.NewObject()
+			pair.Set("privateKey", wcKeyObject(rt, &wcKey{kind: "private", algName: a.name, rsa: priv}, a, extractable, []string{"decrypt"}))
+			pair.Set("publicKey", wcKeyObject(rt, &wcKey{kind: "public", algName: a.name, rsa: priv}, a, true, []string{"encrypt"}))
 			return pair, nil
 		case "AES-GCM":
 			bits := a.length
@@ -263,6 +372,7 @@ type wcAlg struct {
 	info    []byte
 	iters   int
 	tagSize int
+	peer    *wcKey // algorithm.public for ECDH
 }
 
 // hashName is the hash for digest, which is called with just a string.
@@ -312,6 +422,9 @@ func wcAlgorithm(rt *goja.Runtime, v goja.Value) wcAlg {
 	}
 	if t := o.Get("tagLength"); t != nil && !goja.IsUndefined(t) {
 		a.tagSize = int(t.ToInteger())
+	}
+	if p := o.Get("public"); p != nil && !goja.IsUndefined(p) && !goja.IsNull(p) {
+		a.peer, _ = wcKeyArg(p)
 	}
 	return a
 }
@@ -377,7 +490,7 @@ func wcDigest(rt *goja.Runtime, alg string, data []byte) (any, error) {
 
 func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []byte) (*wcKey, error) {
 	switch a.name {
-	case "AES-GCM", "HMAC", "PBKDF2", "HKDF":
+	case "AES-GCM", "AES-CBC", "HMAC", "PBKDF2", "HKDF":
 		b := raw
 		if format == "jwk" {
 			s := propString(data.ToObject(rt), "k")
@@ -388,7 +501,7 @@ func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []b
 			b = dec
 		}
 		return &wcKey{kind: "secret", algName: a.name, hash: a.hash, raw: b}, nil
-	case "ECDSA":
+	case "ECDSA", "ECDH":
 		switch format {
 		case "raw":
 			x, y := elliptic.Unmarshal(elliptic.P256(), raw)
@@ -406,7 +519,7 @@ func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []b
 			k.algName, k.curve = a.name, "P-256"
 			return k, nil
 		}
-		return nil, fmt.Errorf("importKey: format %q not supported for ECDSA", format)
+		return nil, fmt.Errorf("importKey: format %q not supported for %s", format, a.name)
 	case "RSA-OAEP":
 		switch format {
 		case "jwk":
@@ -669,6 +782,23 @@ func wcEncrypt(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 			return nil, fmt.Errorf("encrypt: iv is missing")
 		}
 		return rt.NewArrayBuffer(gcm.Seal(nil, a.iv, data, nil)), nil
+	case "AES-CBC":
+		block, err := aes.NewCipher(k.raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(a.iv) != block.BlockSize() {
+			return nil, fmt.Errorf("encrypt: AES-CBC needs a 16-byte iv")
+		}
+		pad := block.BlockSize() - len(data)%block.BlockSize()
+		buf := make([]byte, len(data)+pad)
+		copy(buf, data)
+		for i := len(data); i < len(buf); i++ {
+			buf[i] = byte(pad)
+		}
+		out := make([]byte, len(buf))
+		cipher.NewCBCEncrypter(block, a.iv).CryptBlocks(out, buf)
+		return rt.NewArrayBuffer(out), nil
 	case "RSA-OAEP":
 		hf := wcHashFunc(defaultHash(a.hash))
 		out, err := rsa.EncryptOAEP(hf(), rand.Reader, &k.rsa.PublicKey, data, nil)
@@ -696,6 +826,26 @@ func wcDecrypt(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 			return nil, fmt.Errorf("decrypt: %v", err)
 		}
 		return rt.NewArrayBuffer(out), nil
+	case "AES-CBC":
+		block, err := aes.NewCipher(k.raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(a.iv) != block.BlockSize() || len(data) == 0 || len(data)%block.BlockSize() != 0 {
+			return nil, fmt.Errorf("decrypt: AES-CBC needs a 16-byte iv and whole blocks")
+		}
+		out := make([]byte, len(data))
+		cipher.NewCBCDecrypter(block, a.iv).CryptBlocks(out, data)
+		pad := int(out[len(out)-1])
+		if pad == 0 || pad > block.BlockSize() || pad > len(out) {
+			return nil, fmt.Errorf("decrypt: bad padding")
+		}
+		for _, b := range out[len(out)-pad:] {
+			if int(b) != pad {
+				return nil, fmt.Errorf("decrypt: bad padding")
+			}
+		}
+		return rt.NewArrayBuffer(out[:len(out)-pad]), nil
 	case "RSA-OAEP":
 		hf := wcHashFunc(defaultHash(a.hash))
 		out, err := rsa.DecryptOAEP(hf(), nil, k.rsa, data, nil)
@@ -722,6 +872,31 @@ func wcDeriveBits(a wcAlg, k *wcKey, bits int) ([]byte, error) {
 	alg := a.hash
 	if alg == "" {
 		alg = k.hash
+	}
+	if k.algName == "ECDH" {
+		if k.ec == nil || k.ec.D == nil {
+			return nil, fmt.Errorf("deriveBits: ECDH needs a private base key")
+		}
+		if a.peer == nil || a.peer.ec == nil {
+			return nil, fmt.Errorf("deriveBits: ECDH needs algorithm.public")
+		}
+		priv, err := k.ec.ECDH()
+		if err != nil {
+			return nil, err
+		}
+		pub, err := a.peer.ec.PublicKey.ECDH()
+		if err != nil {
+			return nil, err
+		}
+		secret, err := priv.ECDH(pub)
+		if err != nil {
+			return nil, err
+		}
+		// WebCrypto truncates Z to the requested length.
+		if n > len(secret) {
+			return nil, fmt.Errorf("deriveBits: ECDH secret is only %d bytes", len(secret))
+		}
+		return secret[:n], nil
 	}
 	hf := wcHashFunc(alg)
 	if hf == nil {
