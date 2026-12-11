@@ -66,9 +66,16 @@ jobs:
 
       # The race detector needs a C toolchain: present on the Linux runner,
       # not on Windows, and on macOS it costs minutes.
+      #
+      # checkptr=0: modernc.org/sqlite does pointer arithmetic the runtime
+      # considers invalid, and under -race that is a fatal error before any
+      # test of ours runs (measured on 70622ed and after the 2026-12-11
+      # bundle, job logs 48770655353 and 48797794456). The arithmetic is in
+      # the dependency, so the detector flag goes off; the race detector
+      # itself stays on.
       - name: Test (race)
         if: runner.os == 'Linux'
-        run: go test -race -count=1 ./...
+        run: go test -race -gcflags=all=-d=checkptr=0 -count=1 ./...
 
       - name: Test
         if: runner.os != 'Linux'
