@@ -641,6 +641,35 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "net_order.js"},
 		{testdata, "http_chunked_in.js"},
 	}
+	// kuhl answers as the node version it stands on (process.version reports
+	// v22.11.0). The comparison means the same thing only against that major:
+	// where node itself changed an answer between majors, the script names the
+	// reason below and is skipped - and only while the majors differ. With a
+	// matching major the table is dead weight and every script is strict, so it
+	// cannot hide a regression on the version kuhl claims.
+	majorOf := func(version string) string {
+		if i := strings.IndexByte(version, '.'); i > 0 {
+			return version[:i]
+		}
+		return version
+	}
+	ourVersion := strings.TrimPrefix(strings.TrimSpace(run(t, testdata, "-p", "process.version").stdout), "v")
+	nodeVersion := ""
+	if out, err := exec.Command(real, "-p", "process.version").Output(); err == nil {
+		nodeVersion = strings.TrimPrefix(strings.TrimSpace(string(out)), "v")
+	}
+	otherMajor := nodeVersion != "" && majorOf(nodeVersion) != majorOf(ourVersion)
+	versionSensitive := map[string]string{
+		// node 24 rejects N together with cost as ERR_INCOMPATIBLE_OPTION_PAIR;
+		// 22 (and kuhl) answer ERR_CRYPTO_SCRYPT_INVALID_PARAMETER. Measured
+		// with 24.18.1 and 22.20.0. Nothing else differs: stream_consumers.js
+		// and worker_threads.js needed the bundle, not another node.
+		"crypto_scrypt.js": "the scrypt option names changed in node 24",
+	}
+	if otherMajor {
+		t.Logf("comparing against node %s while kuhl answers as %s: %d scripts are version sensitive and may skip",
+			nodeVersion, ourVersion, len(versionSensitive))
+	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
 			if runtime.GOOS == "windows" && sc.file == "fs_error.js" {
@@ -663,6 +692,11 @@ func TestSameAsRealNode(t *testing.T) {
 				wantCode = ee.ExitCode()
 			} else if err != nil {
 				t.Fatalf("real node: %v", err)
+			}
+			if otherMajor && (ours.stdout != out.String() || ours.code != wantCode) {
+				if why, ok := versionSensitive[sc.file]; ok {
+					t.Skipf("node %s answers differently (%s); kuhl answers as %s", nodeVersion, why, ourVersion)
+				}
 			}
 			if ours.stdout != out.String() {
 				t.Errorf("stdout differs\n ours: %q\n node: %q", ours.stdout, out.String())
