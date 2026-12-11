@@ -3,6 +3,7 @@ package nodejs
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -46,13 +47,18 @@ func installSign(rt *goja.Runtime, exports *goja.Object) {
 		switch k := pub.(type) {
 		case *rsa.PublicKey:
 			_ = info.Set("asymmetricKeyType", "rsa")
-			// shortcut: publicExponent (a BigInt in node) is left out; add it when a package reads it.
+			// publicExponent is a BigInt in node, not a Number: a script that
+			// compares it with === needs the type as well.
 			_ = details.Set("modulusLength", k.N.BitLen())
+			_ = details.Set("publicExponent", rt.ToValue(new(big.Int).SetInt64(int64(k.E))))
 		case *ecdsa.PublicKey:
 			_ = info.Set("asymmetricKeyType", "ec")
 			_ = details.Set("namedCurve", map[string]string{"P-256": "prime256v1", "P-384": "secp384r1", "P-521": "secp521r1"}[k.Curve.Params().Name])
 		case ed25519.PublicKey:
 			_ = info.Set("asymmetricKeyType", "ed25519")
+		case *ecdh.PublicKey:
+			// Only X25519 is generated; a P-256 ECDH key would be "ec" in node.
+			_ = info.Set("asymmetricKeyType", "x25519")
 		}
 		_ = info.Set("type", typ)
 		_ = info.Set("details", details)
@@ -286,6 +292,10 @@ func publicOf(key any) (any, bool) {
 	case ed25519.PrivateKey:
 		return k.Public(), true
 	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+		return k, false
+	case *ecdh.PrivateKey:
+		return k.PublicKey(), true
+	case *ecdh.PublicKey:
 		return k, false
 	}
 	return nil, false

@@ -76,7 +76,10 @@ Laufzeit:
   PEM, PKCS#1 v1.5 und OAEP, scrypt/scryptSync (RFC 7914 ohne x/crypto;
   scrypt, pbkdf2 und hkdf rechnen in der Callback-Form neben dem Loop), createSign/createVerify und sign/verify mit
   RSA (PKCS#1 v1.5, PSS), ECDSA (DER, ieee-p1363) und Ed25519 in PEM oder als
-  KeyObject, `constants`, `webcrypto` mit `subtle`: digest
+  KeyObject, `generateKeyPair`/`generateKeyPairSync` für RSA, EC, Ed25519 und
+  X25519 (KeyObject oder `privateKeyEncoding`/`publicKeyEncoding` in pkcs8,
+  pkcs1, sec1, spki, pem oder der), `generateKey`/`generateKeySync` für hmac
+  und aes, `constants`, `webcrypto` mit `subtle`: digest
   (SHA-1/256/384/512 und SHA-3), HMAC, AES-GCM, AES-CBC, AES-CTR, AES-KW,
   ECDSA und ECDH auf P-256/P-384/P-521, RSA-OAEP, RSA-PSS, Ed25519, PBKDF2,
   HKDF, importKey/exportKey in raw, jwk, pkcs8 und spki, wrapKey/unwrapKey,
@@ -702,6 +705,12 @@ das auch.
 - Fehlertexte und `code`-Felder sind an vielen Stellen ähnlich, aber nicht
   gleich; ein Skript, das `err.code` verzweigt, merkt das. Weg: die Tabelle aus
   dem Audit abarbeiten, jede Abweichung mit einem Fall in `TestSameAsRealNode`.
+- `generateKeyPairSync` sagt in zwei Fällen ab, in denen node liefert:
+  `publicExponent` ungleich 65537 (`ERR_INVALID_ARG_VALUE`) und verschlüsselte
+  private Schlüssel über `cipher`/`passphrase` (`ERR_OSSL_UNSUPPORTED`). Gos
+  `rsa.GenerateKey` kennt nur 65537, und die Standardbibliothek schreibt kein
+  verschlüsseltes PKCS#8 (PBES2); ein Nachbau wäre eigene Kryptografie oder eine
+  neue Abhängigkeit. `TestKeyGenRefusals` hält beide Absagen samt Code fest.
 
 ### Groß
 

@@ -564,6 +564,40 @@ func TestStreamsAreSeparate(t *testing.T) {
 	}
 }
 
+// TestKeyGenRefusals holds the two places where kuhl says no on purpose while
+// node says yes: an encrypted private key (Go has no PKCS#8 writer for one,
+// kuhl-5yw) and a public exponent other than 65537 (rsa.GenerateKey only does
+// 65537). Both fail with the code and a message a script can act on - a silent
+// wrong key would be worse.
+func TestKeyGenRefusals(t *testing.T) {
+	// The script catches the refusal, so the code is visible: an uncaught error
+	// prints only name and message, in kuhl as in node.
+	cases := []struct{ name, call, code, text string }{
+		{
+			"encrypted-pem",
+			`crypto.generateKeyPairSync("rsa", {modulusLength: 2048, privateKeyEncoding: {type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw"}});`,
+			"ERR_OSSL_UNSUPPORTED", "encrypted private keys are not supported",
+		},
+		{
+			"exponent-3",
+			`crypto.generateKeyPairSync("rsa", {modulusLength: 1024, publicExponent: 3});`,
+			"ERR_INVALID_ARG_VALUE", "publicExponent other than 65537",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			script := `var crypto = require("crypto"); try { ` + c.call + ` } catch (e) { console.log(e.code, e.message); }`
+			r := run(t, testdata, "-e", script)
+			if r.code != 0 {
+				t.Fatalf("exit %d: %s", r.code, r.stderr)
+			}
+			if !strings.Contains(r.stdout, c.code) || !strings.Contains(r.stdout, c.text) {
+				t.Fatalf("stdout %q, want %s and %q", r.stdout, c.code, c.text)
+			}
+		})
+	}
+}
+
 // TestSameAsRealNode is the acceptance property of the whole shim: for scripts
 // inside the supported surface, output and exit code must equal the ones of
 // the node binary on this machine. It skips when node is not installed.
@@ -601,6 +635,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "crypto.js"},
 		{testdata, "crypto_cipher.js"},
 		{testdata, "crypto_sign.js"},
+		{testdata, "crypto_keygen.js"},
 		{testdata, "crypto_scrypt.js"},
 		{testdata, "perf_hooks.js"},
 		{testdata, "kdf_async.js"},

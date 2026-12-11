@@ -192,6 +192,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	installSign(rt, exports)
 	installScrypt(rt, exports)
 	installKeyObjects(rt, exports)
+	installKeyGen(rt, exports)
 	installCiphers(rt, exports)
 }
 
@@ -283,6 +284,11 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
   exports.createPublicKey = function createPublicKey(key) {
     return pemKey(key, true);
   };
+
+  // The key generators are in Go (keygen.go); they need these two to hand out
+  // the same objects createPrivateKey hands out.
+  exports.__keyFromPem = pemKey;
+  exports.__makeSecretKey = function (raw) { return make('secret', Buffer.from(raw)); };
 })(__nodeCryptoExports);
 `
 	_ = rt.Set("__nodeCryptoExports", exports)
