@@ -10,29 +10,21 @@ clearImmediate(undefined);
 
 const order = [];
 for (let i = 0; i < 10; i++) setTimeout(() => order.push(i), 1);
-setTimeout(() => console.log("order", order.join(",")), 30);
 
 const cleared = setTimeout(() => console.log("cleared: must not fire"), 5);
 clearTimeout(+cleared);
 
-// The interval and the refresh timer print into one list that is sorted when
-// both have finished. Their relative order is the platform's timer
-// granularity (Windows ticks in ~15 ms steps, Go in 1 ms), so printing them
-// as they happen compares clocks, not behaviour. What is checked stays: the
-// interval fires three times, refresh restarts the timer, and a cleared
-// interval stops.
-const events = [];
-let finished = 0;
-function both() {
-  if (++finished === 2) events.sort().forEach(function (l) { console.log(l); });
-}
-
+// The order of the lines below is decided by one callback, not by the clock:
+// ten 1 ms timers, an interval that fires three times and a refreshed timer all
+// finish long before the 100 ms mark, and what they produced is printed there.
+// Printing as things happen compares timer granularity (Windows ticks in ~15 ms
+// steps, Go in 1 ms) instead of behaviour.
+const seen = {};
 let n = 0;
 const iv = setInterval(() => {
   if (++n === 3) {
+    seen.interval = n;
     clearInterval(iv);
-    events.push("interval ran " + n);
-    both();
   }
 }, 2);
 
@@ -43,8 +35,14 @@ let refreshed = 0;
 const r = setTimeout(() => {
   refreshed++;
   if (refreshed === 1) r.refresh();
-  else { events.push("refreshed " + refreshed); both(); }
+  else seen.refreshed = refreshed;
 }, 5);
+
+setTimeout(() => {
+  console.log("order", order.join(","));
+  console.log("interval ran " + seen.interval);
+  console.log("refreshed " + seen.refreshed);
+}, 100);
 
 setTimeout(() => {
   console.log("throwing");
