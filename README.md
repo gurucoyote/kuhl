@@ -172,9 +172,11 @@ offen, solange gelesen wird; pausiert haelt er die Pipe an, statt zu puffern.
 Endet ein Lauf, waehrend der Leser in Read wartet, weckt ihn eine Lesefrist
 (SetReadDeadline) statt ihn auf die naechsten Bytes warten zu lassen - sonst
 naehme er die Bytes des NAECHSTEN Laufs und verwuerfe sie, was in einem Host mit
-vielen Skripten an einem stdin auffaellt. Wo die Datei keine Frist annimmt
-(Windows-Konsole), bleibt der Leser bis zu den naechsten Bytes oder EOF, wie
-vorher.
+vielen Skripten an einem stdin auffaellt. Windows nimmt keine Lesefrist an
+("file type does not support deadline"), dort fragt der Leser den Deskriptor
+alle 20 ms ueber PeekNamedPipe bzw. die Zahl der Konsolenereignisse und liest
+erst, wenn etwas da ist; ein Pipe-Handle selbst taugt dafuer nicht, weil
+WaitForSingleObject eine leere anonyme Pipe als bereit meldet.
 
 Readable ist async-iterierbar: `for await (const chunk of strom)` laeuft, und
 wer die Schleife frueh verlaesst, zerstoert den Strom wie in node.

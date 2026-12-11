@@ -1,7 +1,6 @@
 package nodejs
 
 import (
-	"errors"
 	"maps"
 	"os"
 	"runtime"
@@ -405,22 +404,14 @@ func (p *processState) stdinStream() goja.Value {
 		done := make(chan struct{})
 		host.OnClose(func() {
 			close(done)
-			if err := p.stdin.SetReadDeadline(time.Now()); err != nil {
-				_ = err
-			}
+			endStdinRead(p.stdin)
 		})
 		go func(f *os.File, more chan struct{}) {
 			for {
-				buf := make([]byte, 64<<10)
-				n, rerr := f.Read(buf)
-				if errors.Is(rerr, os.ErrDeadlineExceeded) {
-					// The run ended while this read waited: hand the file back
-					// without a deadline, so the host reads it as it always did.
-					_ = f.SetReadDeadline(time.Time{})
+				chunk, eof, stop := readStdin(f, done)
+				if stop {
 					return
 				}
-				chunk := buf[:n]
-				eof := rerr != nil
 				if !host.Go(func(rt *goja.Runtime) {
 					push, _ := goja.AssertFunction(self.ToObject(rt).Get("push"))
 					if len(chunk) > 0 {
