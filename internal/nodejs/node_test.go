@@ -469,6 +469,12 @@ func TestReadFileSyncStdin(t *testing.T) {
 	real, _ := exec.LookPath("node")
 	for _, mode := range []string{"fd", "path"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "path" && runtime.GOOS == "windows" {
+				// Node has no /dev/stdin there: the device file exists on
+				// POSIX only, and reading it on Windows fails for node as well.
+				// The descriptor form above is checked on every platform.
+				t.Skip("no /dev/stdin on Windows; node cannot read that path there either")
+			}
 			want := ""
 			for _, bin := range []string{nodeBin, real} {
 				if bin == "" {
@@ -1324,7 +1330,16 @@ func TestSlowReaderDoesNotBlock(t *testing.T) {
 		"http: while big waits small\nhttp: big 8388608\n"
 	bins := []string{nodeBin}
 	if node, err := exec.LookPath("node"); err == nil {
-		bins = append(bins, node)
+		// kuhl is checked against the fixed expectation everywhere. The node
+		// comparison is left out on Windows: there node itself does not finish
+		// this script (measured on the runner, killed by the 30 s timeout
+		// while kuhl printed the expected lines). Comparing against a hang
+		// would say nothing about kuhl.
+		if runtime.GOOS == "windows" {
+			t.Logf("node comparison skipped on Windows: node does not finish slow_reader.js there")
+		} else {
+			bins = append(bins, node)
+		}
 	}
 	for _, bin := range bins {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
