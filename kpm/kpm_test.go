@@ -708,7 +708,13 @@ func slowRegistry(t *testing.T, n int, delay func(path string) time.Duration, mi
 // one request at a time. Packuments of one level and the tarballs are fetched
 // in parallel, and the lock must not depend on which answer came first.
 func TestInstallFetchesInParallel(t *testing.T) {
-	const n, lat = 21, 50 * time.Millisecond
+	// lat is the signal, everything the run costs besides waiting is noise. At
+	// 50 ms the noise won on the Windows runner (1.07 s against a 1.05 s bar,
+	// while the downloads themselves only wait a few hundred ms: process
+	// start, store writes and the 15.6 ms timer tick dominate). 100 ms doubles
+	// the signal, so the same half-of-sequential bar measures fetching again
+	// instead of picking the slower machine.
+	const n, lat = 21, 100 * time.Millisecond
 	var locks []string
 	for _, reverse := range []bool{false, true} {
 		// The second run answers in the opposite order: p20 first, p1 last.
