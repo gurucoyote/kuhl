@@ -69,6 +69,8 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 		return buffer.WrapBytes(rt, key)
 	}
 	exports.Set("pbkdf2Sync", pbkdf2Sync)
+	// webcrypto is what lib0 (and with it yjs) imports: SubtleCrypto over Go.
+	exports.Set("webcrypto", newWebCrypto(rt))
 	// shortcut: pbkdf2 derives on the loop and only delivers later; a worker goroutine when a caller needs a large iteration count.
 	exports.Set("pbkdf2", func(call goja.FunctionCall) goja.Value {
 		key := pbkdf2Sync(call)

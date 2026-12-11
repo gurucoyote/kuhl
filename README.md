@@ -73,7 +73,9 @@ Laufzeit:
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
   randomFillSync/randomFill, randomUUID, timingSafeEqual, secret KeyObject, createCipheriv/createDecipheriv
   für aes-128/192/256-gcm, publicEncrypt/privateDecrypt mit RSA-Schlüsseln in
-  PEM, PKCS#1 v1.5 und OAEP, `constants`), `buffer`, `url`, `process`,
+  PEM, PKCS#1 v1.5 und OAEP, `constants`, `webcrypto` mit `subtle`: digest,
+  HMAC, AES-GCM, ECDSA auf P-256, RSA-OAEP, PBKDF2, HKDF, importKey/exportKey
+  in raw, jwk, pkcs8 und spki), `buffer`, `url`, `process`,
   `console`, `string_decoder`, `tty`, `dns` (lookup mit all/family, resolve for
   A, AAAA, CNAME, NS, MX, TXT, SRV, PTR, reverse, lookupService, getServers und
   setServers, promises), `dgram` (createSocket, bind, send, connect mit
@@ -707,6 +709,13 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 - `crypto` kennt als KeyObject nur symmetrische Schlüssel (`type: "secret"`);
   PEM-Schlüssel werden erkannt, aber `createSign`/`createVerify` fehlen, also
   laufen RS256/ES256-Tokens nicht, HS256 schon.
+- `crypto.webcrypto` (und das globale `crypto`) deckt `subtle` so weit, wie
+  lib0 und damit yjs es ruft: digest (SHA-1/256/384/512), HMAC, AES-GCM,
+  ECDSA nur auf P-256, RSA-OAEP, PBKDF2 und HKDF, `importKey`/`exportKey` in
+  raw, jwk, pkcs8 und spki. Nicht da: ECDH/`deriveKey` zwischen Schlüsselpaaren,
+  AES-CBC/CTR im subtle, `wrapKey`/`unwrapKey` und `generateKey` für RSA.
+  `testdata/webcrypto.js` läuft gleich unter node, yjs eingeschlossen
+  (`TestWebCryptoLikeNode`).
 - `process.nextTick` hat eine eigene Warteschlange, die ein Promise-Job leert:
   Ticks einer Runde laufen zusammen und vor Promise-Callbacks, die nach dem
   ersten Tick angelegt wurden. Ein Promise-Callback, der vor dem ersten Tick
