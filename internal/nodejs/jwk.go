@@ -143,7 +143,7 @@ func jwkToDER(obj *goja.Object, wantPublic bool) ([]byte, string, error) {
 // seed). Base64url without padding, like WebCrypto.
 func installJWKExport(rt *goja.Runtime, exports *goja.Object) {
 	exports.Set("__jwkFromPEM", func(call goja.FunctionCall) goja.Value {
-		key := parseKey(rt, argBytes(rt, arg(call, 0)))
+		key := parseKey(rt, argBytes(rt, arg(call, 0)), nil)
 		obj := rt.NewObject()
 		enc := base64.RawURLEncoding.EncodeToString
 		setBig := func(name string, n *big.Int) { _ = obj.Set(name, enc(n.Bytes())) }

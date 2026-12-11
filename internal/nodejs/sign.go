@@ -23,55 +23,28 @@ import (
 // Ed25519 keys, given as PEM or KeyObject. jsonwebtoken goes through jwa,
 // which signs RS256 and ES256 exactly this way.
 func installSign(rt *goja.Runtime, exports *goja.Object) {
-	// __keyInfo(pem, wantPublic) feeds createPrivateKey/createPublicKey.
+	// __keyInfo(pem, wantPublic, passphrase) feeds createPrivateKey and
+	// createPublicKey; the passphrase opens an ENCRYPTED PRIVATE KEY.
 	exports.Set("__keyInfo", func(call goja.FunctionCall) goja.Value {
-		key := parseKey(rt, argBytes(rt, arg(call, 0)))
-		wantPublic := arg(call, 1).ToBoolean()
-		pub, isPrivate := publicOf(key)
-		if !wantPublic && !isPrivate {
-			panic(newJSError(rt, "error:1E08010C:DECODER routines::unsupported", map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+		raw := argBytes(rt, arg(call, 0))
+		key := parseKey(rt, raw, passphraseArg(call, 2))
+		val := arg(call, 0)
+		if bytes.Contains(raw, []byte("ENCRYPTED PRIVATE KEY")) {
+			// The KeyObject keeps the key itself, not the sealed envelope: every
+			// later use (sign, verify, export) would have to know the passphrase
+			// again otherwise.
+			val = rt.ToValue(string(encodePEM(rt, key, false)))
 		}
-		info := rt.NewObject()
-		raw := arg(call, 0)
-		typ := "private"
-		if wantPublic {
-			typ = "public"
-			if isPrivate {
-				der, err := x509.MarshalPKIXPublicKey(pub)
-				if err != nil {
-					panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
-				}
-				raw = rt.ToValue(string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})))
-			}
-		}
-		details := rt.NewObject()
-		_, pssPriv := key.(pssPrivate)
-		_, pssPub := key.(pssPublic)
-		isPSS := pssPriv || pssPub
-		switch k := pub.(type) {
-		case *rsa.PublicKey:
-			if isPSS {
-				_ = info.Set("asymmetricKeyType", "rsa-pss")
-			} else {
-				_ = info.Set("asymmetricKeyType", "rsa")
-			}
-			// publicExponent is a BigInt in node, not a Number: a script that
-			// compares it with === needs the type as well.
-			_ = details.Set("modulusLength", k.N.BitLen())
-			_ = details.Set("publicExponent", rt.ToValue(new(big.Int).SetInt64(int64(k.E))))
-		case *ecdsa.PublicKey:
-			_ = info.Set("asymmetricKeyType", "ec")
-			_ = details.Set("namedCurve", map[string]string{"P-256": "prime256v1", "P-384": "secp384r1", "P-521": "secp521r1"}[k.Curve.Params().Name])
-		case ed25519.PublicKey:
-			_ = info.Set("asymmetricKeyType", "ed25519")
-		case *ecdh.PublicKey:
-			// Only X25519 is generated; a P-256 ECDH key would be "ec" in node.
-			_ = info.Set("asymmetricKeyType", "x25519")
-		}
-		_ = info.Set("type", typ)
-		_ = info.Set("details", details)
-		_ = info.Set("pem", raw)
-		return info
+		return buildKeyInfo(rt, key, arg(call, 1).ToBoolean(), val)
+	})
+
+	// __keyInfoDer answers the same for {key: der, format: "der", type}: a
+	// private key exported as DER stays a buffer unless someone says how to
+	// read it, and the type says that.
+	exports.Set("__keyInfoDer", func(call goja.FunctionCall) goja.Value {
+		der := argBytes(rt, arg(call, 0))
+		key := parseKeyDER(rt, der, arg(call, 1).String(), passphraseArg(call, 3))
+		return buildKeyInfo(rt, key, arg(call, 2).ToBoolean(), rt.ToValue(string(encodePEM(rt, key, false))))
 	})
 
 	newSigner := func(call goja.FunctionCall, verify bool) goja.Value {
@@ -159,6 +132,7 @@ type signOptions struct {
 	key        any
 	pss        bool
 	saltLength int
+	passphrase []byte
 	p1363      bool
 }
 
@@ -186,8 +160,11 @@ func signKeyArg(rt *goja.Runtime, exports *goja.Object, v goja.Value) signOption
 			o.p1363 = d.String() == "ieee-p1363"
 		}
 		keyVal = unwrapKey(rt, exports, obj.Get("key"))
+		if pass := obj.Get("passphrase"); pass != nil && !goja.IsUndefined(pass) && !goja.IsNull(pass) {
+			o.passphrase = []byte(pass.String())
+		}
 	}
-	o.key = parseKey(rt, argBytes(rt, keyVal))
+	o.key = parseKey(rt, argBytes(rt, keyVal), o.passphrase)
 	return o
 }
 
@@ -266,9 +243,113 @@ func digest(h crypto.Hash, data []byte) []byte {
 	return w.Sum(nil)
 }
 
+// passphraseArg reads an optional passphrase argument.
+func passphraseArg(call goja.FunctionCall, i int) []byte {
+	v := call.Argument(i)
+	if goja.IsUndefined(v) || goja.IsNull(v) {
+		return nil
+	}
+	return []byte(v.String())
+}
+
+// buildKeyInfo turns a parsed key into the {type, pem, asymmetricKeyType,
+// details} object the KeyObject machinery reads. rawPEM is what a KeyObject
+// keeps; for a public view of a private key it is rebuilt as PUBLIC KEY.
+func buildKeyInfo(rt *goja.Runtime, key any, wantPublic bool, rawPEM goja.Value) *goja.Object {
+	pub, isPrivate := publicOf(key)
+	if !wantPublic && !isPrivate {
+		panic(newJSError(rt, "error:1E08010C:DECODER routines::unsupported", map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+	}
+	info := rt.NewObject()
+	raw := rawPEM
+	typ := "private"
+	if wantPublic {
+		typ = "public"
+		if isPrivate {
+			der, err := x509.MarshalPKIXPublicKey(pub)
+			if err != nil {
+				panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+			}
+			raw = rt.ToValue(string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})))
+		}
+	}
+	details := rt.NewObject()
+	_, pssPriv := key.(pssPrivate)
+	_, pssPub := key.(pssPublic)
+	isPSS := pssPriv || pssPub
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		if isPSS {
+			_ = info.Set("asymmetricKeyType", "rsa-pss")
+		} else {
+			_ = info.Set("asymmetricKeyType", "rsa")
+		}
+		// publicExponent is a BigInt in node, not a Number: a script that
+		// compares it with === needs the type as well.
+		_ = details.Set("modulusLength", k.N.BitLen())
+		_ = details.Set("publicExponent", rt.ToValue(new(big.Int).SetInt64(int64(k.E))))
+	case *ecdsa.PublicKey:
+		_ = info.Set("asymmetricKeyType", "ec")
+		_ = details.Set("namedCurve", map[string]string{"P-256": "prime256v1", "P-384": "secp384r1", "P-521": "secp521r1"}[k.Curve.Params().Name])
+	case ed25519.PublicKey:
+		_ = info.Set("asymmetricKeyType", "ed25519")
+	case *ecdh.PublicKey:
+		// Only X25519 is generated; a P-256 ECDH key would be "ec" in node.
+		_ = info.Set("asymmetricKeyType", "x25519")
+	}
+	_ = info.Set("type", typ)
+	_ = info.Set("details", details)
+	_ = info.Set("pem", raw)
+	return info
+}
+
+// encDer tells an encrypted PKCS#8 DER from a plain one: both are a SEQUENCE,
+// only the encryption one begins with PBES2.
+func encDer(der []byte) bool {
+	var info encryptedPrivateKeyInfo
+	if _, err := asn1.Unmarshal(der, &info); err != nil {
+		return false
+	}
+	return info.Algorithm.Algorithm.Equal(oidPBES2) || info.Algorithm.Algorithm.Equal(oidScrypt)
+}
+
+// parseKeyDER reads DER bytes whose kind the caller named.
+func parseKeyDER(rt *goja.Runtime, der []byte, typ string, passphrase []byte) any {
+	var key any
+	var err error
+	switch typ {
+	case "pkcs8":
+		if len(passphrase) > 0 {
+			key, err = decryptPKCS8(der, passphrase)
+		} else if encDer(der) {
+			panic(newJSError(rt, "error:07880109:common libcrypto routines::interrupted or cancelled",
+				map[string]any{"code": "ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED"}))
+		} else {
+			key, err = x509.ParsePKCS8PrivateKey(der)
+		}
+	case "sec1":
+		key, err = x509.ParseECPrivateKey(der)
+	case "pkcs1":
+		if key, err = x509.ParsePKCS1PrivateKey(der); err != nil {
+			key, err = x509.ParsePKCS1PublicKey(der)
+		}
+	case "spki":
+		key, err = x509.ParsePKIXPublicKey(der)
+	default:
+		err = nodeError("The property 'options.type' is invalid. Received '" + typ + "'")
+	}
+	if err == errBadPassphrase {
+		panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_OSSL_BAD_DECRYPT"}))
+	}
+	if err != nil {
+		panic(newJSError(rt, "error:1E08010C:DECODER routines::unsupported", map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+	}
+	return key
+}
+
 // parseKey reads the first PEM block: a private key (PKCS#1, SEC 1, PKCS#8),
 // a public key (PKIX, PKCS#1) or a certificate, whose public key is used.
-func parseKey(rt *goja.Runtime, b []byte) any {
+func parseKey(rt *goja.Runtime, b []byte, passphrase []byte) any {
 	block, _ := pem.Decode(b)
 	if block == nil {
 		panic(newJSError(rt, "error:0909006C:PEM routines:get_name:no start line", map[string]any{"code": "ERR_OSSL_PEM_NO_START_LINE"}))
@@ -294,6 +375,19 @@ func parseKey(rt *goja.Runtime, b []byte) any {
 				key, err = pssPublic{k}, nil
 			}
 		}
+	case "ENCRYPTED PRIVATE KEY":
+		if len(passphrase) == 0 {
+			// OpenSSL reports a cancelled prompt here, and node passes that on.
+			panic(newJSError(rt, "error:07880109:common libcrypto routines::interrupted or cancelled",
+				map[string]any{"code": "ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED"}))
+		}
+		key, err = decryptPKCS8(block.Bytes, passphrase)
+		if err == errBadPassphrase {
+			panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_OSSL_BAD_DECRYPT"}))
+		}
+		if err != nil {
+			panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+		}
 	case "RSA PUBLIC KEY":
 		key, err = x509.ParsePKCS1PublicKey(block.Bytes)
 	case "CERTIFICATE":
@@ -305,7 +399,7 @@ func parseKey(rt *goja.Runtime, b []byte) any {
 		err = x509.ErrUnsupportedAlgorithm
 	}
 	if pub, _ := publicOf(key); err != nil || pub == nil {
-		panic(newJSError(rt, "error:1E08010C:DECODER routines::unsupported ("+block.Type+"; RSA, EC and Ed25519 keys without passphrase)", map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+		panic(newJSError(rt, "error:1E08010C:DECODER routines::unsupported ("+block.Type+")", map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
 	}
 	return key
 }

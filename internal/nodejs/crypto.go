@@ -193,6 +193,7 @@ func RequireCrypto(rt *goja.Runtime, module *goja.Object) {
 	installScrypt(rt, exports)
 	installKeyObjects(rt, exports)
 	installKeyGen(rt, exports)
+	installKeyExport(rt, exports)
 	installJWK(rt, exports)
 	installJWKExport(rt, exports)
 	installCiphers(rt, exports)
@@ -236,12 +237,25 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
   KeyObject.prototype.export = function exportKey(options) {
     var e = store.get(this);
     if (!e) throw new TypeError('Illegal invocation');
-    if (options && options.format === 'jwk') {
-      if (e.type === 'secret') return { kty: 'oct', k: e.raw.toString('base64url') };
+    if (e.type === 'secret') {
+      // node: no options and format 'buffer' both answer the bytes, 'jwk' the
+      // octet key, anything else is refused.
+      if (options === undefined || options === null) return Buffer.from(e.raw);
+      if (typeof options !== 'object') throw new TypeError('The "options" argument must be of type object. Received ' + typeof options);
+      if (options.format === undefined || options.format === 'buffer') return Buffer.from(e.raw);
+      if (options.format === 'jwk') return { kty: 'oct', k: e.raw.toString('base64url') };
+      return exports.__secretExport(e.raw, options.format);
+    }
+    if (options === undefined || options === null || typeof options !== 'object') {
+      throw new TypeError('The "options" argument must be of type object. Received ' + (options === undefined ? 'undefined' : typeof options));
+    }
+    if (options.format === 'jwk') {
       // Asymmetric keys go back through Go: the KeyObject only keeps the PEM.
       return exports.__jwkFromPEM(e.raw);
     }
-    return Buffer.from(e.raw);
+    // type, format, cipher and passphrase are checked in Go (keygen.go), where
+    // the coded errors are built.
+    return exports.__exportKey(e.raw, options.type, options.format, options.cipher, options.passphrase, e.type === 'public');
   };
   KeyObject.from = function (key) {
     var e = store.get(key);
@@ -275,9 +289,19 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
 
   // The PEM is read in Go (sign.go), so the type and details are the key's own.
   function pemKey(key, wantPublic) {
-    var text = key && typeof key === 'object' && !store.has(key) && !Buffer.isBuffer(key) && !(key instanceof Uint8Array) ? key.key : key;
+    var options = key && typeof key === 'object' && !store.has(key) && !Buffer.isBuffer(key) && !(key instanceof Uint8Array);
+    if (options && (key.format === 'der' || key.format === 'pem') && key.type !== undefined) {
+      // {key: bytes, format: 'der', type: 'pkcs8', passphrase}: the type says
+      // how the bytes are read.
+      var derInfo = exports.__keyInfoDer(key.key, key.type, wantPublic, key.passphrase);
+      return make(derInfo.type, Buffer.from(derInfo.pem), derInfo.asymmetricKeyType, derInfo.details);
+    }
+    var text = options ? key.key : key;
     if (store.has(text)) text = store.get(text).raw;
-    var info = exports.__keyInfo(text, wantPublic);
+    // {key: pem, passphrase} opens an encrypted PEM; node takes a string or a
+    // Buffer here and kuhl hands it on as text.
+    var pass = options && key.passphrase !== undefined && key.passphrase !== null ? key.passphrase : undefined;
+    var info = exports.__keyInfo(text, wantPublic, pass);
     return make(info.type, Buffer.from(info.pem), info.asymmetricKeyType, info.details);
   }
 

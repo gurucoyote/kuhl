@@ -564,19 +564,28 @@ func TestStreamsAreSeparate(t *testing.T) {
 	}
 }
 
-// TestKeyGenRefusals holds the two places where kuhl says no on purpose while
-// node says yes: an encrypted private key (Go has no PKCS#8 writer for one,
-// kuhl-5yw) and a public exponent other than 65537 (rsa.GenerateKey only does
-// 65537). Both fail with the code and a message a script can act on - a silent
-// wrong key would be worse.
+// TestKeyGenRefusals holds the places where kuhl says no the way node does: a
+// cipher without a passphrase and the other way round, an unknown cipher, and
+// a public exponent other than 65537 (rsa.GenerateKey only does 65537, node
+// would take 3). A refusal with code and text beats a silently wrong key.
 func TestKeyGenRefusals(t *testing.T) {
 	// The script catches the refusal, so the code is visible: an uncaught error
 	// prints only name and message, in kuhl as in node.
 	cases := []struct{ name, call, code, text string }{
 		{
-			"encrypted-pem",
-			`crypto.generateKeyPairSync("rsa", {modulusLength: 2048, privateKeyEncoding: {type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw"}});`,
-			"ERR_OSSL_UNSUPPORTED", "encrypted private keys are not supported",
+			"cipher-without-passphrase",
+			`crypto.generateKeyPairSync("rsa", {modulusLength: 1024, privateKeyEncoding: {type: "pkcs8", format: "pem", cipher: "aes-256-cbc"}});`,
+			"ERR_INVALID_ARG_VALUE", "options.privateKeyEncoding.passphrase",
+		},
+		{
+			"passphrase-without-cipher",
+			`crypto.generateKeyPairSync("rsa", {modulusLength: 1024, privateKeyEncoding: {type: "pkcs8", format: "pem", passphrase: "pw"}});`,
+			"ERR_INVALID_ARG_VALUE", "options.privateKeyEncoding.cipher",
+		},
+		{
+			"unknown-cipher",
+			`crypto.generateKeyPairSync("rsa", {modulusLength: 1024, privateKeyEncoding: {type: "pkcs8", format: "pem", cipher: "aes-999-cbc", passphrase: "pw"}});`,
+			"ERR_CRYPTO_UNKNOWN_CIPHER", "Unknown cipher",
 		},
 		{
 			"exponent-3",
@@ -616,6 +625,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "shebang.js"},
 		{testdata, "streams_extra.js"},
 		{testdata, "stream_readahead.js"},
+		{testdata, "crypto_pem_encrypted.js"},
 		{testdata, "assert_extra.js"},
 		{filepath.Join(testdata, "scope"), "main.js"},
 		{testdata, "os_shape.js"},

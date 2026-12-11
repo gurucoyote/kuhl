@@ -721,12 +721,27 @@ das auch.
 - Fehlertexte und `code`-Felder sind an vielen Stellen ähnlich, aber nicht
   gleich; ein Skript, das `err.code` verzweigt, merkt das. Weg: die Tabelle aus
   dem Audit abarbeiten, jede Abweichung mit einem Fall in `TestSameAsRealNode`.
-- `generateKeyPairSync` sagt in zwei Fällen ab, in denen node liefert:
-  `publicExponent` ungleich 65537 (`ERR_INVALID_ARG_VALUE`) und verschlüsselte
-  private Schlüssel über `cipher`/`passphrase` (`ERR_OSSL_UNSUPPORTED`). Gos
-  `rsa.GenerateKey` kennt nur 65537, und die Standardbibliothek schreibt kein
-  verschlüsseltes PKCS#8 (PBES2); ein Nachbau wäre eigene Kryptografie oder eine
-  neue Abhängigkeit. `TestKeyGenRefusals` hält beide Absagen samt Code fest.
+- `generateKeyPairSync` sagt in einem Fall ab, in dem node liefert:
+  `publicExponent` ungleich 65537 (`ERR_INVALID_ARG_VALUE`), weil Gos
+  `rsa.GenerateKey` nur 65537 kennt. `TestKeyGenRefusals` hält das samt Code
+  fest, zusammen mit den Absagen, die node selbst gibt (cipher ohne
+  passphrase, passphrase ohne cipher, unbekannte Chiffre).
+Verschlüsselte private Schlüssel (`cipher` und `passphrase`, PEM wie DER)
+gehen in beide Richtungen: `pbes2.go` schreibt und liest PBES2 (RFC 8018) mit
+Bordmitteln - `encoding/asn1`, `crypto/pbkdf2` (seit Go 1.24 in der
+Standardbibliothek), AES und 3DES -, ohne neue Abhängigkeit. Geschrieben wird,
+was node schreibt (PBKDF2-HMAC-SHA-256, 2048 Runden, 16-Byte-Salt,
+aes-128/192/256-cbc und des-ede3-cbc); gelesen zusätzlich PBKDF2 mit SHA-1 und
+SHA-512. scrypt-geschützte Schlüssel (`openssl pkcs8 -scrypt`) sagt kuhl unter
+Nennung des OID ab, und ein fehlendes Passwort meldet wie node
+`ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED`, ein falsches `ERR_OSSL_BAD_DECRYPT`.
+Belegt durch `testdata/crypto_pem_encrypted.js` im node-Vergleich und
+`TestEncryptedPEMCrossRuntime` (kuhl schreibt, node liest - und umgekehrt).
+
+`KeyObject.export()` prüft seine Optionen wie node: `options` muss ein Objekt
+sein, `type` und `format` sind Pflicht und nicht jede Kombination ist erlaubt.
+Vorher gab es immer nur die rohen Bytes zurück.
+
 - Der Leser für den Pausenstrom (`process.stdin`) und das Vorlesen bis
   `highWaterMark` bleiben, wie sie sind; siehe `docs/upstream-2026-12-11.md`.
 

@@ -12,10 +12,10 @@ package nodejs
 // RSA 4096 takes a while, and a script that serves meanwhile should keep
 // serving.
 //
-// Not here: encrypted private keys (cipher/passphrase in privateKeyEncoding).
-// Go's standard library has no PKCS#8 writer for encrypted keys, and a hand-made
-// one would be a new dependency; such a request is refused with a message that
-// names the open point (kuhl-5yw).
+// An encrypted private key (cipher + passphrase in privateKeyEncoding) is
+// written by pbes2.go: PBES2 with the parameters node uses. node asks for both
+// options, takes aes-128/192/256-cbc and des-ede3-cbc, and ignores them for
+// pkcs1 and sec1 (measured); kuhl does the same.
 
 import (
 	"crypto/ecdh"
@@ -27,6 +27,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 
@@ -48,9 +49,82 @@ type keyEncoding struct {
 	format     string
 	cipher     string
 	passphrase string
+	// where names the option in the refusal, as node does: node points at
+	// options.privateKeyEncoding.passphrase for a generated key and at
+	// options.passphrase for KeyObject.export.
+	where string
 }
 
 type generatedPair struct{ priv, pub any }
+
+// installKeyExport backs KeyObject.export(options): the type and format the
+// caller asks for, and - for a PKCS#8 private key - the cipher and passphrase.
+// node insists on options and on type and format inside it, and it does not
+// accept every type for every key, so the checks live here where the coded
+// errors are built.
+func installKeyExport(rt *goja.Runtime, exports *goja.Object) {
+	exports.Set("__exportKey", func(call goja.FunctionCall) goja.Value {
+		raw := argBytes(rt, arg(call, 0))
+		str := func(i int) string {
+			v := call.Argument(i)
+			if goja.IsUndefined(v) || goja.IsNull(v) {
+				return ""
+			}
+			return v.String()
+		}
+		typ, format, cipher, passphrase := str(1), str(2), str(3), str(4)
+		public := arg(call, 5).ToBoolean()
+		if format == "" {
+			panic(newJSError(rt, "The property 'options.format' is invalid. Received undefined",
+				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
+		if format != "pem" && format != "der" {
+			panic(newJSError(rt, "The property 'options.format' is invalid. Received '"+format+"'",
+				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
+		if typ == "" {
+			panic(newJSError(rt, "The property 'options.type' is invalid. Received undefined",
+				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
+		allowed := []string{"pkcs8", "pkcs1", "sec1"}
+		if public {
+			allowed = []string{"spki", "pkcs1"}
+		}
+		found := false
+		for _, a := range allowed {
+			if a == typ {
+				found = true
+			}
+		}
+		if !found {
+			panic(newJSError(rt, "The property 'options.type' is invalid. Received '"+typ+"'",
+				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
+		key := parseKey(rt, raw, nil)
+		return encodeKey(rt, key, &keyEncoding{typ: typ, format: format, cipher: cipher, passphrase: passphrase}, public)
+	})
+
+	// __secretExport answers a secret KeyObject's export: the bytes for
+	// 'buffer', the octet JWK for 'jwk', otherwise node's refusal.
+	exports.Set("__secretExport", func(call goja.FunctionCall) goja.Value {
+		raw := argBytes(rt, arg(call, 0))
+		format := ""
+		if v := call.Argument(1); !goja.IsUndefined(v) && !goja.IsNull(v) {
+			format = v.String()
+		}
+		switch format {
+		case "buffer":
+			return buffer.WrapBytes(rt, raw)
+		case "jwk":
+			obj := rt.NewObject()
+			_ = obj.Set("kty", "oct")
+			_ = obj.Set("k", base64.RawURLEncoding.EncodeToString(raw))
+			return obj
+		}
+		panic(newJSError(rt, "The property 'options.format' must be one of: undefined, 'buffer', 'jwk'. Received '"+format+"'",
+			map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+	})
+}
 
 func installKeyGen(rt *goja.Runtime, exports *goja.Object) {
 	exports.Set("generateKeyPairSync", func(call goja.FunctionCall) goja.Value {
@@ -210,7 +284,11 @@ func encodingArg(rt *goja.Runtime, v goja.Value, public bool, kind string) *keyE
 	if !ok || goja.IsNull(v) || goja.IsUndefined(v) {
 		return nil
 	}
-	e := &keyEncoding{format: "pem"}
+	name := "privateKeyEncoding"
+	if public {
+		name = "publicKeyEncoding"
+	}
+	e := &keyEncoding{format: "pem", where: "options." + name}
 	e.typ = "pkcs8"
 	if public {
 		e.typ = "spki"
@@ -227,10 +305,8 @@ func encodingArg(rt *goja.Runtime, v goja.Value, public bool, kind string) *keyE
 	if p := obj.Get("passphrase"); p != nil && !goja.IsUndefined(p) {
 		e.passphrase = p.String()
 	}
-	if e.cipher != "" || e.passphrase != "" {
-		panic(newJSError(rt, "encrypted private keys are not supported in kuhl (cipher/passphrase in privateKeyEncoding); see kuhl-5yw",
-			map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
-	}
+	// node refuses one half without the other, and only these two ciphers are
+	// checked when the key is written (encodeKey), as node does.
 	compatible := map[string][]string{
 		"rsa":     {"pkcs8", "pkcs1", "spki"},
 		"rsa-pss": {"pkcs8", "spki"},
@@ -325,10 +401,39 @@ func encodeKey(rt *goja.Runtime, key any, enc *keyEncoding, public bool) goja.Va
 	if err != nil {
 		panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS"}))
 	}
+	// cipher and passphrase protect a PKCS#8 private key; node asks for both and
+	// silently ignores them for pkcs1/sec1, which stays plain (measured).
+	encrypted := false
+	if enc.cipher != "" || enc.passphrase != "" {
+		where := enc.where
+		if where == "" {
+			where = "options"
+		}
+		if enc.cipher == "" {
+			panic(newJSError(rt, "The property '"+where+".cipher' is invalid. Received undefined",
+				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
+		if enc.passphrase == "" {
+			panic(newJSError(rt, "The property '"+where+".passphrase' is invalid. Received undefined",
+				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+		}
+		if !public && (enc.typ == "pkcs8" || enc.typ == "") {
+			if _, ok := pbeCipherByName(enc.cipher); !ok {
+				panic(newJSError(rt, "Unknown cipher", map[string]any{"code": "ERR_CRYPTO_UNKNOWN_CIPHER"}))
+			}
+			if der, err = encryptPKCS8(der, enc.cipher, enc.passphrase); err != nil {
+				panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_CRYPTO_OPERATION_FAILED"}))
+			}
+			encrypted = true
+		}
+	}
 	if enc.format == "der" {
 		return buffer.WrapBytes(rt, der)
 	}
 	header := "PRIVATE KEY"
+	if encrypted {
+		header = "ENCRYPTED PRIVATE KEY"
+	}
 	if public {
 		header = "PUBLIC KEY"
 	}
@@ -425,7 +530,7 @@ func encodeDER(key any, typ string, public bool) ([]byte, error) {
 		case "pkcs1":
 			k, ok := key.(*rsa.PublicKey)
 			if !ok {
-				return nil, fmt.Errorf("the selected key encoding pkcs1 can only be used for RSA keys")
+				return nil, nodeError("The selected key encoding pkcs1 can only be used for RSA keys.")
 			}
 			return x509.MarshalPKCS1PublicKey(k), nil
 		default:
@@ -436,13 +541,13 @@ func encodeDER(key any, typ string, public bool) ([]byte, error) {
 	case "pkcs1":
 		k, ok := key.(*rsa.PrivateKey)
 		if !ok {
-			return nil, fmt.Errorf("the selected key encoding pkcs1 can only be used for RSA keys")
+			return nil, nodeError("The selected key encoding pkcs1 can only be used for RSA keys.")
 		}
 		return x509.MarshalPKCS1PrivateKey(k), nil
 	case "sec1":
 		k, ok := key.(*ecdsa.PrivateKey)
 		if !ok {
-			return nil, fmt.Errorf("the selected key encoding sec1 can only be used for EC keys")
+			return nil, nodeError("The selected key encoding sec1 can only be used for EC keys.")
 		}
 		return x509.MarshalECPrivateKey(k)
 	default:
