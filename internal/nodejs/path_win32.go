@@ -61,6 +61,15 @@ func winNormalizeString(path string, allowAboveRoot bool) string {
 // winResolveInner is Node's resolve: walk the arguments from right to left
 // until an absolute path or a device is found, then normalise the tail.
 func winResolve(args []string, cwd string) string {
+	// On Windows the working directory carries a drive, and node resolves
+	// against it: "C:" alone means that drive's root (not "C:."), and a rooted
+	// path without a device ("/a", "//x") belongs to the current drive. On a
+	// POSIX host cwd has no drive, so nothing below fires and path.win32 keeps
+	// answering what node answers there.
+	curDevice := ""
+	if len(cwd) >= 2 && cwd[1] == ':' && isDriveLetter(cwd[0]) {
+		curDevice = cwd[:2]
+	}
 	var resolvedDevice, pending string
 	resolvedAbsolute := false
 
@@ -77,6 +86,17 @@ func winResolve(args []string, cwd string) string {
 			continue
 		}
 		device, rootEnd, absolute, _ := winDevice(path)
+		if curDevice != "" {
+			if device == "" && absolute {
+				// Rooted, no drive: the current drive is meant.
+				path = curDevice + path
+			} else if device != "" && !absolute {
+				// Drive-relative ("C:", "C:.."): the drive's root, with the
+				// tail normalised the way node clamps ".." at the root.
+				path = device + `\` + winNormalizeString(path[rootEnd:], false)
+			}
+			device, rootEnd, absolute, _ = winDevice(path)
+		}
 		if device != "" {
 			if resolvedDevice != "" {
 				if !strings.EqualFold(device, resolvedDevice) {
@@ -132,6 +152,12 @@ func winResolveCall(cwd string, args []string) string {
 // "\\server\share", or nothing), the index where the body starts, and whether
 // the path is absolute and whether a separator followed the device or the
 // leading "\".
+// isDriveLetter reports whether b is an ASCII letter, which is what a drive
+// name starts with.
+func isDriveLetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
 func winDevice(p string) (device string, rootEnd int, absolute, rootSep bool) {
 	if len(p) == 0 {
 		return "", 0, false, false
@@ -399,8 +425,10 @@ func winFormat(obj map[string]any) string {
 		return s, ok
 	}
 	dir, hasDir := get("dir")
-	if !hasDir {
-		dir, _ = get("root")
+	if dir == "" {
+		// node treats an empty dir as absent and falls back to the root.
+		dir, hasDir = get("root")
+		hasDir = false
 	}
 	base, hasBase := get("base")
 	if !hasBase {
@@ -415,6 +443,11 @@ func winFormat(obj map[string]any) string {
 	}
 	if dir == "" {
 		return base
+	}
+	if !hasDir {
+		// dir came from root: node concatenates root and base, and "\" +
+		// "x.js" is "/x.js", not "/\x.js".
+		return dir + base
 	}
 	if base == "" {
 		// node appends a separator even when dir already ends with one.
@@ -447,7 +480,8 @@ func winToNamespacedPath(p string) string {
 		return "\\\\?\\" + winNormalize(p)
 	}
 	r := winResolve([]string{p}, cwd())
-	if winIsDeviceRoot(r) {
+	// Only a drive with a root separator is namespaced; "C:." is not.
+	if len(r) > 2 && r[1] == ':' && winIsSep(r[2]) {
 		return "\\\\?\\" + r
 	}
 	return r
