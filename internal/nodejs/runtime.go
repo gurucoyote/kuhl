@@ -187,6 +187,7 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	moduleObj := vm.NewObject()
 	exportsObj := vm.NewObject()
 	_ = moduleObj.Set("exports", exportsObj)
+	modules.setMain(moduleObj, filename)
 	_ = vm.Set("module", moduleObj)
 	_ = vm.Set("exports", exportsObj)
 	_ = vm.Set("__filename", filename)

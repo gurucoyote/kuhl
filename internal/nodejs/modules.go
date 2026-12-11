@@ -82,6 +82,8 @@ type moduleSystem struct {
 	cache    map[string]*goja.Object
 	coreSeen map[string]goja.Value
 	global   []string
+	main     goja.Value // the entry module, require.main
+	cacheObj *goja.Object
 }
 
 func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSystem {
@@ -90,7 +92,9 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 		core:     core,
 		cache:    make(map[string]*goja.Object),
 		coreSeen: make(map[string]goja.Value),
+		main:     goja.Undefined(),
 	}
+	ms.cacheObj = rt.NewDynamicObject(moduleCache{ms})
 	// The separator is the OS's: ":" breaks a Windows path list at the drive
 	// letter, and NODE_PATH is how a script finds an installed package.
 	for p := range strings.SplitSeq(os.Getenv("NODE_PATH"), string(os.PathListSeparator)) {
@@ -101,16 +105,91 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 	return ms
 }
 
-// requireFor returns the require() function a module in baseDir sees.
+// requireFor returns the require() function a module in baseDir sees, with
+// resolve, cache and main as in Node.
 func (m *moduleSystem) requireFor(baseDir string) goja.Value {
-	return m.rt.ToValue(func(call goja.FunctionCall) goja.Value {
+	req := m.rt.ToValue(func(call goja.FunctionCall) goja.Value {
 		id := call.Argument(0).String()
 		v, err := m.load(id, baseDir)
 		if err != nil {
 			panic(moduleNotFound(m.rt, id, err))
 		}
 		return v
+	}).(*goja.Object)
+	// resolve(request[, {paths}]): the file require would load, not executed.
+	_ = req.Set("resolve", func(call goja.FunctionCall) goja.Value {
+		id := call.Argument(0).String()
+		if coreModules[strings.TrimPrefix(id, "node:")] {
+			return m.rt.ToValue(id)
+		}
+		bases := []string{baseDir}
+		if o := argObject(m.rt, call.Argument(1)); o != nil {
+			if p := o.Get("paths"); p != nil && !goja.IsUndefined(p) {
+				bases = nil
+				_ = m.rt.ExportTo(p, &bases)
+			}
+		}
+		var err error = errModuleNotFound
+		for _, base := range bases {
+			var resolved string
+			if resolved, err = m.resolve(id, absPath(base)); err == nil {
+				return m.rt.ToValue(resolved)
+			}
+		}
+		panic(moduleNotFound(m.rt, id, err))
 	})
+	_ = req.Set("cache", m.cacheObj)
+	_ = req.DefineAccessorProperty("main", m.rt.ToValue(func(goja.FunctionCall) goja.Value {
+		return m.main
+	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	return req
+}
+
+// setMain registers the entry script's module object: require.main and the
+// cache entry under its file name, so requiring the entry returns it.
+func (m *moduleSystem) setMain(mod *goja.Object, filename string) {
+	_ = mod.Set("id", ".")
+	_ = mod.Set("filename", filename)
+	m.main = mod
+	m.cache[filename] = mod
+}
+
+// moduleCache is require.cache: the loader's own map, keyed by absolute file
+// name. Deleting an entry makes the next require run the file again. Core
+// modules (keys starting with "node:") are not listed, as in Node.
+type moduleCache struct{ m *moduleSystem }
+
+func (c moduleCache) Get(key string) goja.Value {
+	if mod, ok := c.m.cache[key]; ok && !strings.HasPrefix(key, "node:") {
+		return mod
+	}
+	return nil
+}
+
+func (c moduleCache) Set(key string, val goja.Value) bool {
+	if o, ok := val.(*goja.Object); ok {
+		c.m.cache[key] = o
+		return true
+	}
+	return false
+}
+
+func (c moduleCache) Has(key string) bool { return c.Get(key) != nil }
+
+func (c moduleCache) Delete(key string) bool {
+	delete(c.m.cache, key)
+	return true
+}
+
+func (c moduleCache) Keys() []string {
+	keys := make([]string, 0, len(c.m.cache))
+	for k := range c.m.cache {
+		if !strings.HasPrefix(k, "node:") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // load resolves id the way Node's loader does: core modules first, then a path
@@ -119,7 +198,15 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 	if v, ok := m.coreModule(id); ok {
 		return v, nil
 	}
+	resolved, err := m.resolve(id, baseDir)
+	if err != nil {
+		return nil, err
+	}
+	return m.loadFile(resolved)
+}
 
+// resolve finds the file a non-core id names, without running it.
+func (m *moduleSystem) resolve(id, baseDir string) (string, error) {
 	if isPathSpecifier(id) {
 		p := id
 		if !filepath.IsAbs(p) {
@@ -127,9 +214,9 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 		}
 		resolved, ok := resolveAsFileOrDirectory(p)
 		if !ok {
-			return nil, errModuleNotFound
+			return "", errModuleNotFound
 		}
-		return m.loadFile(resolved)
+		return resolved, nil
 	}
 
 	dirs := []string{}
@@ -146,16 +233,16 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 	for _, dir := range dirs {
 		pkgDir := filepath.Join(dir, pkgName)
 		if resolved, ok := resolvePackageDir(pkgDir, sub); ok {
-			return m.loadFile(resolved)
+			return resolved, nil
 		}
 		// Nothing resolved: explain why, so a closed "exports" map does not
 		// surface as a plain "not found". The nearest package directory wins
 		// even then - Node does not keep looking further up.
 		if err := diagnosePackage(pkgDir, pkgName, sub); err != nil {
-			return nil, err
+			return "", err
 		}
 	}
-	return nil, errModuleNotFound
+	return "", errModuleNotFound
 }
 
 // diagnosePackage explains why a package directory did not resolve to a file.
@@ -373,7 +460,7 @@ func compileModule(key, filename string, src []byte) (*goja.Program, error) {
 		return p.(*goja.Program), nil
 	}
 	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
-		string(src) + "\n})"
+		stripShebang(string(src)) + "\n})"
 	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
 	if err == nil && embedded {
 		embeddedPrograms.Store(key, prog)
@@ -399,7 +486,7 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Va
 		v, jerr := parseJSON(m.rt, string(src))
 		if jerr != nil {
 			delete(m.cache, key)
-			return nil, jerr
+			return nil, &jsonError{file: filename, cause: jerr}
 		}
 		_ = mod.Set("exports", v)
 		_ = mod.Set("loaded", true)
@@ -501,6 +588,15 @@ func isPathSpecifier(id string) bool {
 		strings.HasPrefix(id, "./") || strings.HasPrefix(id, "../") ||
 		filepath.IsAbs(id)
 }
+
+// jsonError is a .json module that does not parse: Node's SyntaxError, not
+// "not found".
+type jsonError struct {
+	file  string
+	cause error
+}
+
+func (e *jsonError) Error() string { return e.file + ": " + e.cause.Error() }
 
 type loaderError struct{ cause error }
 
