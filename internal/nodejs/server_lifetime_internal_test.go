@@ -60,7 +60,13 @@ func TestServersCloseWithTheirRun(t *testing.T) {
 // TestBootProgramsAreShared: the bootstrap scripts are compiled once and the
 // same programs serve every runtime; two runs in one process both work.
 func TestBootProgramsAreShared(t *testing.T) {
-	if bootPrograms()["bootstrap"] != bootPrograms()["bootstrap"] {
+	// Two calls must hand out the same program: bootPrograms is a
+	// sync.OnceValue, and the pointer is the proof it compiled once.
+	first := bootPrograms()["bootstrap"]
+	if first == nil {
+		t.Fatal("no bootstrap program")
+	}
+	if second := bootPrograms()["bootstrap"]; first != second {
 		t.Fatal("bootstrap compiled twice")
 	}
 	f, err := os.Create(filepath.Join(t.TempDir(), "out"))

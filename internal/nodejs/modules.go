@@ -291,44 +291,6 @@ type esmOnlyError struct{ pkg string }
 
 func (e *esmOnlyError) Error() string { return e.pkg + " only offers ES modules" }
 
-// isESMOnly reports whether a package directory cannot be require()d: it is
-// marked "type": "module" and offers no "require" condition. A package that
-// ships both is fine and never reaches this.
-func isESMOnly(pkgDir string) bool {
-	pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json"))
-	if !ok {
-		return false
-	}
-	if hasRequireCondition(pkg.Exports) {
-		return false
-	}
-	if strings.HasSuffix(pkg.mainPath(), ".cjs") {
-		return false
-	}
-	return pkg.Type == "module"
-}
-
-// hasRequireCondition walks an exports value for a "require" key, which is the
-// only condition that makes a package reachable from require().
-func hasRequireCondition(exp any) bool {
-	switch v := exp.(type) {
-	case map[string]any:
-		for key, val := range v {
-			if key == "require" {
-				return true
-			}
-			if hasRequireCondition(val) {
-				return true
-			}
-		}
-	case []any:
-		if slices.ContainsFunc(v, hasRequireCondition) {
-			return true
-		}
-	}
-	return false
-}
-
 // coreModule asks the goja_nodejs registry for a name from the fixed list. A
 // bare specifier must never reach that registry, because it would resolve the
 // name against its own idea of the current directory.

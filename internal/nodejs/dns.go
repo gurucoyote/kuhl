@@ -38,14 +38,6 @@ var dnsServers struct {
 // never consult dns.setServers; only resolve and reverse do.
 func dnsSystem() *net.Resolver { return net.DefaultResolver }
 
-// dnsResolver answers from the configured servers, or from Go's default one.
-func dnsResolver() *net.Resolver {
-	dnsServers.Lock()
-	list := append([]string(nil), dnsServers.list...)
-	dnsServers.Unlock()
-	return dnsResolverFor(list)
-}
-
 // dnsResolverFor is the same resolver over a given server list. A Resolver
 // instance carries its own list, so it must not read the global one.
 func dnsResolverFor(list []string) *net.Resolver {

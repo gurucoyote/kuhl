@@ -19,14 +19,6 @@ type packageJSON struct {
 	Type    string `json:"type"`
 }
 
-// mainPath is the "main" field when it is a usable path; "" otherwise.
-func (p packageJSON) mainPath() string {
-	if s, ok := p.Main.(string); ok {
-		return s
-	}
-	return ""
-}
-
 func readPackageJSON(p string) (packageJSON, bool) {
 	var pkg packageJSON
 	b, err := os.ReadFile(p)

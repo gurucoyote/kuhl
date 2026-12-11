@@ -547,10 +547,12 @@ func wcImport(rt *goja.Runtime, format string, data goja.Value, a wcAlg, raw []b
 		switch format {
 		case "raw":
 			curve := wcCurve(a.curve)
+			//lint:ignore SA1019 crypto/ecdh has no constructor from a raw EC point
 			x, y := elliptic.Unmarshal(curve, raw)
 			if x == nil {
 				return nil, fmt.Errorf("importKey: raw EC point is not a %s point", defaultCurve(a.curve))
 			}
+			//lint:ignore SA1019 crypto/ecdh has no constructor from raw coordinates
 			return &wcKey{kind: "public", algName: a.name, curve: defaultCurve(a.curve), ec: &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: curve, X: x, Y: y}}}, nil
 		case "jwk":
 			return wcImportJWK(rt, data, a)
@@ -635,9 +637,11 @@ func wcImportJWK(rt *goja.Runtime, data goja.Value, a wcAlg) (*wcKey, error) {
 			return nil, err
 		}
 		crv := defaultCurve(propString(o, "crv"))
+		//lint:ignore SA1019 WebCrypto JWK input carries the raw coordinates
 		priv := &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: wcCurve(crv), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}}
 		kind := "public"
 		if d != nil {
+			//lint:ignore SA1019 WebCrypto JWK input carries the raw private value
 			priv.D = new(big.Int).SetBytes(d)
 			kind = "private"
 		}
@@ -721,6 +725,7 @@ func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 			return rt.NewArrayBuffer(k.raw), nil
 		}
 		if k.ec != nil && k.kind == "public" {
+			//lint:ignore SA1019 WebCrypto raw export is the uncompressed point
 			return rt.NewArrayBuffer(elliptic.Marshal(k.ec.Curve, k.ec.X, k.ec.Y)), nil
 		}
 		if k.raw == nil {
@@ -737,7 +742,9 @@ func wcExport(rt *goja.Runtime, format string, k *wcKey) (any, error) {
 			o.Set("crv", defaultCurve(k.curve))
 			o.Set("x", base64.RawURLEncoding.EncodeToString(k.ec.X.FillBytes(make([]byte, size))))
 			o.Set("y", base64.RawURLEncoding.EncodeToString(k.ec.Y.FillBytes(make([]byte, size))))
+			//lint:ignore SA1019 reading the value for the JWK export, not mutating the key
 			if k.kind == "private" && k.ec.D != nil {
+				//lint:ignore SA1019 reading the value for the JWK export, not mutating the key
 				o.Set("d", base64.RawURLEncoding.EncodeToString(k.ec.D.FillBytes(make([]byte, size))))
 			}
 			return o, nil
@@ -837,6 +844,7 @@ func wcSign(rt *goja.Runtime, a wcAlg, k *wcKey, data []byte) (any, error) {
 		}
 		return rt.NewArrayBuffer(out), nil
 	case "ECDSA":
+		//lint:ignore SA1019 a nil check on the value, not a mutation of the key
 		if k.ec == nil || k.ec.D == nil {
 			return nil, fmt.Errorf("sign: key is not a private key")
 		}
@@ -1064,6 +1072,7 @@ func wcDeriveBits(a wcAlg, k *wcKey, bits int) ([]byte, error) {
 		alg = k.hash
 	}
 	if k.algName == "ECDH" {
+		//lint:ignore SA1019 a nil check on the value, not a mutation of the key
 		if k.ec == nil || k.ec.D == nil {
 			return nil, fmt.Errorf("deriveBits: ECDH needs a private base key")
 		}
