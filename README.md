@@ -252,6 +252,12 @@ Gelesen werden außerdem:
 - `bru.runner.setNextRequest`, `skipRequest`, `stopExecution`
 - Cookies: ein Jar über den ganzen Lauf, damit Login und Folgerequest passen
 - `--data datei.csv`: eine Zeile, ein Lauf, die Spalten sind Variablen
+- `--output datei`: der Bericht geht in die Datei, `console.log` der Skripte
+  bleibt auf stdout - so ist ein JSON-Bericht nicht mit Skriptausgaben vermischt
+- `kuhl.Bruno(args, stdout, stderr, name)` für einbettende Hosts: führt eine
+  Collection wie `kuhl run` aus, aber ohne Skript-Rückfall (eine Datei `run` im
+  Arbeitsverzeichnis macht daraus kein Skript), und Hilfe wie Fehler nennen den
+  Befehl des Hosts statt `kuhl run`
 
 Ein Block, den kuhl nicht liest, wird mit Namen gemeldet; ein `assert`, den er
 nicht prüfen kann, ist ein Fehler. Lieber laut als falsch grün.

@@ -31,9 +31,12 @@ type Options struct {
 	Insecure bool
 	Reporter string // "console" (default) or "json"
 	Out      io.Writer
-	ErrOut   io.Writer
-	Client   *http.Client
-	Timeout  time.Duration
+	// ReportOut receives the report; nil means Out. Kept apart so that console.log
+	// from the scripts (the process's stdout) never ends up inside a JSON report.
+	ReportOut io.Writer
+	ErrOut    io.Writer
+	Client    *http.Client
+	Timeout   time.Duration
 	// Data is a CSV file whose columns become variables; the collection runs
 	// once per row.
 	Data string
@@ -155,13 +158,17 @@ func Run(o Options) (Summary, error) {
 
 // writeReport prints the summary once, after every iteration.
 func writeReport(o Options, sum Summary) {
+	w := o.Out
+	if o.ReportOut != nil {
+		w = o.ReportOut
+	}
 	if o.Reporter == "json" {
-		enc := json.NewEncoder(o.Out)
+		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		enc.Encode(sum)
 		return
 	}
-	writeConsole(o.Out, sum)
+	writeConsole(w, sum)
 }
 
 // runOnce is one walk over the collection with one set of variables.

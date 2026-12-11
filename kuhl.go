@@ -51,7 +51,7 @@ func Command(args []string, stdin, stdout, stderr *os.File, name string) int {
 		return sqlite3.Run(args[1:], stdin, stdout, stderr)
 	}
 	if isRunCommand(args) {
-		return runCommand(args[1:], stdout, stderr, name)
+		return runCommand(args[1:], stdout, stderr, name, name+" run")
 	}
 	execPath, err := os.Executable()
 	if err != nil {
