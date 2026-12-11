@@ -1,12 +1,12 @@
 module github.com/gurucoyote/kuhl
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84
 	github.com/dop251/goja_nodejs v0.0.0-20261204204235-85041cb04762
 	github.com/evanw/esbuild v0.28.2
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	modernc.org/libc v1.80.1
 	modernc.org/sqlite v1.64.0
