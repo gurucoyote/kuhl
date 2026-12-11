@@ -579,7 +579,15 @@ Absicht, und es ist eine Policy, keine fehlende Schicht:
   `exec` und `execSync` bleiben gesperrt, auch mit Erlaubnis.
 - Mit `--allow-process <name|pfad|*>` darf gestartet werden, was da steht. Die
   Erlaubnis steht in der Kommandozeile, damit sie in einer Prozessliste und in
-  einer CI-Datei sichtbar ist.
+  einer CI-Datei sichtbar ist. Ein Name wie `chromium` gilt nur für das, was
+  über PATH gefunden wird, nicht für eine Datei gleichen Namens anderswo; ein
+  relativer Pfad wird gegen `options.cwd` geprüft und genau die geprüfte Datei
+  gestartet. `LD_*`/`DYLD_*` aus `options.env` fallen weg, und kuhl selbst
+  darf nicht mit `--allow-process` gestartet werden: ein Kind bekommt nicht
+  mehr Rechte als sein Elternteil.
+- Grenze: Ein erlaubtes Programm vertraut den Argumenten, die das Skript ihm
+  gibt. Bei Chromium etwa startet `--renderer-cmd-prefix` beliebige Programme.
+  Wer `chromium` erlaubt, erlaubt also mehr als Chromium.
 - `spawn`, `spawnSync`, `execFile` und `fork` sind gebaut; `fork` hat einen
   echten Kanal (Deskriptor 3, JSON-Zeilen, `process.send` in beiden Riechern),
   weil Playwright seinen Browser-Download out-of-process fährt.

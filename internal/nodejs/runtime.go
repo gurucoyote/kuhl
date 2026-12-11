@@ -218,6 +218,48 @@ func stripShebang(src string) string {
 
 // report prints an abort reason the way Node does: the stack for an Error,
 // "Uncaught " plus the value for everything else.
+// trackRejections does what node does with a rejected promise nobody handles:
+// once the microtasks after the rejection have run and still no handler is
+// attached, 'unhandledRejection' gets it, or without a listener the run fails
+// with exit code 1. Before this, such a run ended silently with 0.
+func trackRejections(vm *goja.Runtime, loop *eventloop.EventLoop, proc *processState, stderr io.Writer) {
+	pending := map[*goja.Promise]bool{} // touched on the loop goroutine only
+	vm.SetPromiseRejectionTracker(func(p *goja.Promise, op goja.PromiseRejectionOperation) {
+		if op == goja.PromiseRejectionHandle {
+			delete(pending, p)
+			return
+		}
+		pending[p] = true
+		// A loop job runs after the current microtasks, so a .catch attached
+		// in the meantime has already cleared the entry.
+		loop.RunOnLoop(func(vm *goja.Runtime) {
+			if !pending[p] {
+				return
+			}
+			delete(pending, p)
+			reason := p.Result()
+			set := proc.signals()
+			set.mu.Lock()
+			hooks := set.handlers["unhandledRejection"]
+			set.mu.Unlock()
+			if len(hooks) > 0 {
+				for _, fn := range hooks {
+					if _, err := fn(goja.Undefined(), reason, vm.ToValue(p)); err != nil {
+						panic(err)
+					}
+				}
+				return
+			}
+			if obj, ok := reason.(*goja.Object); ok && obj.Get("stack") != nil && !goja.IsUndefined(obj.Get("stack")) {
+				reportValue(stderr, reason)
+			} else {
+				fmt.Fprintf(stderr, "[UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason \"%s\".] {\n  code: 'ERR_UNHANDLED_REJECTION'\n}\n", reason)
+			}
+			panic(exitSignal{code: 1})
+		})
+	})
+}
+
 func report(w io.Writer, vm *goja.Runtime, r any) {
 	switch e := r.(type) {
 	case *goja.Exception:

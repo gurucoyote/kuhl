@@ -359,10 +359,21 @@ func (st *serverState) closeServer(call goja.FunctionCall) {
 	if srv != nil {
 		_ = srv.Close()
 	}
-	if cb, ok := goja.AssertFunction(call.Argument(0)); ok {
-		_, _ = cb(goja.Undefined(), st.rt.ToValue(st.rt.NewGoError(nil)))
+	// Like node: the callback and 'close' come on a later turn, so a listener
+	// added right after close() still hears it, and the callback gets no error.
+	// cb is read now: goja reuses the argument slice after this call returns.
+	cb, hasCB := goja.AssertFunction(call.Argument(0))
+	finish := func(*goja.Runtime) {
+		if hasCB {
+			if _, err := cb(goja.Undefined()); err != nil {
+				panic(err)
+			}
+		}
+		st.emit("close")
 	}
-	st.emit("close")
+	if st.host == nil || !st.host.Go(finish) {
+		finish(st.rt)
+	}
 }
 
 // serve is the bridge for one request. It runs on a goroutine of the http
@@ -654,9 +665,12 @@ func (m *incomingMessage) startBody() {
 				m.mu.Lock()
 				m.ended = true
 				m.mu.Unlock()
-				m.obj.Set("complete", true)
-				m.obj.Set("readableEnded", true)
-				m.obj.Set("readable", false)
+				// The runtime belongs to the loop; this is the body goroutine.
+				m.st.host.Go(func(*goja.Runtime) {
+					m.obj.Set("complete", true)
+					m.obj.Set("readableEnded", true)
+					m.obj.Set("readable", false)
+				})
 				if m.pipe != nil {
 					m.emitLoopPipeEnd()
 				}

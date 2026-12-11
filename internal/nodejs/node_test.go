@@ -521,6 +521,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "worker_threads.js"},
 		{testdata, "stream_async_iterator.js"},
 		{testdata, "esm_require.js"},
+		{testdata, "http_server_close.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
@@ -1109,5 +1110,26 @@ fs.mkdtemp(path.join(require("os").tmpdir(), "kuhl-promise-")).then(function (di
 `)
 	if strings.TrimSpace(r.stdout) != "made:true" {
 		t.Fatalf("mkdtemp promise: %q (stderr %q)", r.stdout, r.stderr)
+	}
+}
+
+// TestHTTPServerUnderLoadAndClose needs no node: the output is fixed.
+func TestHTTPServerUnderLoadAndClose(t *testing.T) {
+	r := run(t, testdata, "http_server_close.js")
+	if r.code != 0 || r.stdout != "ok 200\nclosed undefined\nclose event\n" {
+		t.Fatalf("code %d\nstdout %q\nstderr %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestUnhandledRejectionFails needs no node: a run with a rejection nobody
+// handled used to end silently with 0.
+func TestUnhandledRejectionFails(t *testing.T) {
+	r := run(t, testdata, "unhandled.js")
+	if r.code != 1 || r.stdout != "late catch ok\nasync catch ok\n" || !strings.Contains(r.stderr, "Error: nobody") {
+		t.Fatalf("code %d\nstdout %q\nstderr %s", r.code, r.stdout, r.stderr)
+	}
+	r = run(t, testdata, "unhandled_hook.js")
+	if r.code != 0 || r.stdout != "hook seen\nstill running\n" {
+		t.Fatalf("hook: code %d\nstdout %q\nstderr %s", r.code, r.stdout, r.stderr)
 	}
 }
