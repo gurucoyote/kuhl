@@ -102,6 +102,9 @@ func (p *printer) closeOutput() {
 		p.file.Close()
 		p.file = nil
 	}
+	// A ".trace FILE" opens a second file; without this the handle outlives
+	// the run, and on Windows the directory cannot be removed afterwards.
+	p.traceCloseFile()
 }
 
 // parseLines feeds text line by line through the same path as stdin, so that
