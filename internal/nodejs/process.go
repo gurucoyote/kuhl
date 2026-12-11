@@ -1,14 +1,18 @@
 package nodejs
 
 import (
+	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dop251/goja"
 
+	"github.com/dop251/goja_nodejs/buffer"
+	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
 	"github.com/gurucoyote/kuhl/internal/sqlite3"
 )
@@ -281,15 +285,122 @@ func processStateOf(rt *goja.Runtime) *processState {
 	return p
 }
 
+// environ is process.env: every value assigned is stored as a string, as in
+// Node (process.env.N = 1 reads back "1").
 func environ(rt *goja.Runtime) *goja.Object {
-	env := rt.NewObject()
+	env := envObject{rt: rt, vars: map[string]string{}}
 	for _, kv := range os.Environ() {
-		parts := strings.SplitN(kv, "=", 2)
-		if len(parts) == 2 {
-			_ = env.Set(parts[0], parts[1])
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			env.vars[k] = v
 		}
 	}
-	return env
+	return rt.NewDynamicObject(env)
+}
+
+type envObject struct {
+	rt   *goja.Runtime
+	vars map[string]string
+}
+
+func (e envObject) Get(key string) goja.Value {
+	if v, ok := e.vars[key]; ok {
+		return e.rt.ToValue(v)
+	}
+	return nil
+}
+
+func (e envObject) Set(key string, val goja.Value) bool {
+	e.vars[key] = val.String()
+	return true
+}
+
+func (e envObject) Has(key string) bool { _, ok := e.vars[key]; return ok }
+
+func (e envObject) Delete(key string) bool { delete(e.vars, key); return true }
+
+func (e envObject) Keys() []string { return slices.Sorted(maps.Keys(e.vars)) }
+
+// stdinSource builds process.stdin as a stream.Readable over fd 0. Reading
+// starts with the first _read (a data listener, resume, read, pipe), and only
+// a stream that wants data keeps the loop alive: pause or the end lets the
+// script finish, so a script that never reads stdin never waits for it.
+const stdinSource = `(function (Readable, start, ref, isTTY) {
+  var s = new Readable({ read: function () {
+    start();
+    // flow() calls _read after the data events, also when a listener paused.
+    if (this._readableState.flowing !== false) ref(true);
+  } });
+  var pause = s.pause;
+  s.pause = function () { ref(false); return pause.call(this); };
+  s.fd = 0;
+  s.isTTY = isTTY;
+  s.setRawMode = function () { return s; };
+  return s;
+})`
+
+func (p *processState) stdinStream() goja.Value {
+	rt := p.rt
+	state := stateOf(rt)
+	req, ok := goja.AssertFunction(rt.Get("require"))
+	if !ok || state == nil || state.host == nil {
+		return rt.NewObject()
+	}
+	streamMod, err := req(goja.Undefined(), rt.ToValue("stream"))
+	if err != nil {
+		panic(err)
+	}
+	build, err := rt.RunString(stdinSource)
+	if err != nil {
+		panic(err)
+	}
+	host := state.host
+	var keep *eventloop.Interval
+	ref := func(want bool) {
+		if want && keep == nil {
+			keep = host.loop.SetInterval(func(*goja.Runtime) {}, 200*time.Millisecond)
+		} else if !want && keep != nil {
+			host.loop.ClearInterval(keep)
+			keep = nil
+		}
+	}
+	var self goja.Value
+	started := false
+	start := func() {
+		if started || p.stdin == nil {
+			return
+		}
+		started = true
+		// shortcut: the reader does not stop on pause (no backpressure); a
+		// paused stdin buffers in the stream. Fine for line input, not for
+		// gigabytes piped in.
+		go func(f *os.File) {
+			for {
+				buf := make([]byte, 64<<10)
+				n, rerr := f.Read(buf)
+				chunk := buf[:n]
+				eof := rerr != nil
+				if !host.Go(func(rt *goja.Runtime) {
+					push, _ := goja.AssertFunction(self.ToObject(rt).Get("push"))
+					if len(chunk) > 0 {
+						_, _ = push(self, buffer.WrapBytes(rt, chunk))
+					}
+					if eof {
+						_, _ = push(self, goja.Null())
+						ref(false)
+					}
+				}) || eof {
+					return
+				}
+			}
+		}(p.stdin)
+	}
+	fn, _ := goja.AssertFunction(build)
+	self, err = fn(goja.Undefined(), streamMod.ToObject(rt).Get("Readable"),
+		rt.ToValue(start), rt.ToValue(ref), rt.ToValue(IsTerminal(p.stdin)))
+	if err != nil {
+		panic(err)
+	}
+	return self
 }
 
 func stream(rt *goja.Runtime, f *os.File) *goja.Object {

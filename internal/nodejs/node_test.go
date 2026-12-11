@@ -457,6 +457,54 @@ func TestStdinScript(t *testing.T) {
 	}
 }
 
+// TestProcessStdin: process.stdin is a Readable fed from fd 0. The output
+// must match node; a script that only touches stdin must end even though the
+// pipe stays open.
+func TestProcessStdin(t *testing.T) {
+	real, _ := exec.LookPath("node")
+	for _, mode := range []string{"data", "readline"} {
+		t.Run(mode, func(t *testing.T) {
+			want := map[string]string{"data": "got \"a\\nb\\n\"\n", "readline": "line a\nline b\nclosed\n"}[mode]
+			for _, bin := range []string{nodeBin, real} {
+				if bin == "" {
+					continue
+				}
+				cmd := exec.Command(bin, "stdin_stream.js", mode)
+				cmd.Dir = testdata
+				cmd.Stdin = strings.NewReader("a\nb\n")
+				out, err := cmd.Output()
+				if err != nil || string(out) != want {
+					t.Errorf("%s: %q (%v), want %q", bin, out, err, want)
+				}
+			}
+		})
+	}
+	t.Run("untouched", func(t *testing.T) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pw.Close()
+		cmd := exec.Command(nodeBin, "stdin_stream.js", "none")
+		cmd.Dir = testdata
+		cmd.Stdin = pr
+		cmd.WaitDelay = time.Second
+		done := make(chan struct{})
+		var out []byte
+		go func() { out, err = cmd.Output(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatal("waited for stdin that the script never read")
+		}
+		pr.Close()
+		if err != nil || string(out) != "fd 0 function\n" {
+			t.Fatalf("%q (%v)", out, err)
+		}
+	})
+}
+
 func TestStreamsAreSeparate(t *testing.T) {
 	r := run(t, testdata, "-e", "console.log('out'); console.error('err')")
 	if r.stdout != "out\n" {
@@ -532,6 +580,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "buffer_encodings.js"},
 		{testdata, "crypto_encodings.js"},
 		{filepath.Join(testdata, "reqapi"), "main.js"},
+		{testdata, "process_env.js"},
 	}
 	for _, sc := range scripts {
 		t.Run(sc.file, func(t *testing.T) {
