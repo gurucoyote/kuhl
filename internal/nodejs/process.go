@@ -394,6 +394,9 @@ func (p *processState) stdinStream() goja.Value {
 			return
 		}
 		more = make(chan struct{}, 1)
+		// The run's end releases a reader that waits for the next request.
+		done := make(chan struct{})
+		host.OnClose(func() { close(done) })
 		go func(f *os.File, more chan struct{}) {
 			for {
 				buf := make([]byte, 64<<10)
@@ -412,8 +415,12 @@ func (p *processState) stdinStream() goja.Value {
 				}) || eof {
 					return
 				}
-				// shortcut: a run that ends while the stream is paused leaves this goroutine waiting; fine for a process, not for a host that runs scripts in a loop.
-				<-more
+				// shortcut: a reader blocked in Read when the run ends stays until the next bytes or EOF and drops them; unblocking it needs a pollable stdin, which Go only gives a non-blocking fd and that would change the host's own stdin.
+				select {
+				case <-more:
+				case <-done:
+					return
+				}
 			}
 		}(p.stdin, more)
 	}
