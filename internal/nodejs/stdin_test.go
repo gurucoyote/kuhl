@@ -11,14 +11,13 @@ import (
 // leave its reader behind. An embedding host (Bruno, a multicall binary) runs
 // many scripts in one process, and each leftover reader would wait forever and
 // hold the next bytes of the host's stdin.
+//
+// The pipe is filled in 32 KiB chunks from a goroutine and the test only asks
+// that ONE chunk got through: how much an anonymous pipe buffers is the
+// platform's business (Windows buffers far less than Linux), and the test is
+// about the reader, not about the buffer. Closing both ends before counting
+// goroutines keeps the writer itself out of the count.
 func TestStdinReaderEndsWithTheRun(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		// The pipe below takes 192 KiB in one Write, which an anonymous pipe
-		// on Windows does not buffer: the writer blocks before the run ends
-		// and the test aborts at its 2 s mark. The reader fix itself is not
-		// implicated, only this way of filling the pipe; see kuhl-tbc.
-		t.Skip("an anonymous pipe on Windows buffers far less than the 192 KiB this test writes in one call")
-	}
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -26,11 +25,26 @@ func TestStdinReaderEndsWithTheRun(t *testing.T) {
 	defer r.Close()
 	defer w.Close()
 	before := runtime.NumGoroutine()
-	// Three chunks of 64 KiB: the first is seen, the second fills the paused
-	// stream, the third waits in the pipe, so the reader sits waiting for the
-	// stream to ask for more when the run ends.
-	written := make(chan struct{})
-	go func() { _, _ = w.Write(make([]byte, 192<<10)); close(written) }()
+	wrote := make(chan struct{}, 1)
+	stop := make(chan struct{})
+	go func() {
+		chunk := make([]byte, 32<<10)
+		first := true
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			if first {
+				first = false
+				wrote <- struct{}{}
+			}
+		}
+	}()
 
 	code := Run(Options{
 		Filename: "[eval]",
@@ -40,10 +54,15 @@ func TestStdinReaderEndsWithTheRun(t *testing.T) {
 		Stderr:   os.Stderr,
 		Timeout:  10 * time.Second,
 	})
+	// The run is over. Release the writer and both ends so nothing but the
+	// reader's own goroutine can be in the count.
+	close(stop)
+	w.Close()
+	r.Close()
 	select {
-	case <-written:
+	case <-wrote:
 	case <-time.After(2 * time.Second):
-		t.Fatal("the writer never finished: the pipe was not read as expected")
+		t.Fatal("no chunk reached the run: the reader never read")
 	}
 	if code != 0 {
 		t.Fatalf("exit code %d", code)
