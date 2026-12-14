@@ -3,7 +3,6 @@ package nodejs
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +21,8 @@ import (
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
+
+	"github.com/go-browserhttp/browserhttp"
 )
 
 // http and https are the pieces an API test needs: request, headers, body,
@@ -679,10 +680,8 @@ func transportFor(rt *goja.Runtime, insecure bool) *http.Transport {
 			}
 		}
 	}
-	t := &http.Transport{
-		Proxy:           nil,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure},
-	}
+	t := browserhttp.NewTransportWithOptions(browserhttp.Options{InsecureSkipVerify: insecure})
+	t.Proxy = nil
 	if !insecure {
 		_ = rt.Set(httpTransportKey, rt.ToValue(t))
 	}

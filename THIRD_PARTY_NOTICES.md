@@ -16,9 +16,16 @@ here, and this file does not replace them.
 | github.com/dop251/base64dec | v0.0.0-20231022112746-c6c9f9a96217 | BSD 3-Clause | Copyright (c) 2023 Dmitry Panov; Copyright (c) 2009 The Go Authors |
 | github.com/dlclark/regexp2/v2 | v2.11.0 | MIT | Copyright (c) Doug Clark |
 | github.com/evanw/esbuild | v0.28.2 | MIT | Copyright (c) 2020 Evan Wallace |
+| github.com/go-browserhttp/browserhttp | v0.2.0 | BSD 3-Clause | Copyright (c) 2026, the go-browserhttp/browserhttp authors |
 | github.com/go-sourcemap/sourcemap | v2.1.4+incompatible | BSD 3-Clause | Copyright (c) 2016 The github.com/go-sourcemap/sourcemap Contributors |
 | github.com/google/pprof | v0.0.0-20261202234627-4b15199a2382 | Apache-2.0 | Google LLC (the Apache text carries no separate copyright line) |
-| golang.org/x/net | v0.63.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
+| github.com/refraction-networking/utls | v1.8.2 | BSD 3-Clause | Copyright (c) 2009 The Go Authors. All rights reserved. |
+| github.com/tetratelabs/wazero | v1.12.0 | Apache-2.0 | Copyright 2020-2023 wazero authors (NOTICE file, see below) |
+| github.com/andybalholm/brotli | v1.0.6 | BSD 3-Clause | Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors. |
+| github.com/breml/rootcerts | v0.3.7 | BSD 2-Clause; embedded CA bundle MPL-2.0 (`LICENSE.certificates`) | Copyright (c) 2020, Lucas Bremgartner |
+| github.com/klauspost/compress | v1.17.4 | BSD 3-Clause | Copyright (c) 2012 The Go Authors. All rights reserved.; Copyright (c) 2019 Klaus Post. All rights reserved. |
+| golang.org/x/crypto | v0.60.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
+| golang.org/x/net | v0.64.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/sys | v0.50.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/text | v0.44.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | modernc.org/sqlite | v1.64.0 | BSD 3-Clause | Copyright (c) 2017 The Sqlite Authors |
@@ -30,6 +37,11 @@ here, and this file does not replace them.
 `LICENSE-SQLITE` in the module) and sqlite-vec (MIT, `LICENSE-SQLITE_VEC`);
 `modernc.org/memory` carries Go and mmap-go parts under their own licences
 (`LICENSE-GO`, `LICENSE-MMAP-GO`). The full texts ship in each module directory.
+
+`github.com/tetratelabs/wazero` ships an Apache-2.0 NOTICE, carried here:
+
+    wazero
+    Copyright 2020-2023 wazero authors
 
 ## Code copied between kuhl and suntoad
 

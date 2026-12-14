@@ -171,7 +171,8 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	// The state comes first: process.on needs the live host to deliver a signal.
 	setState(vm, host, opts.AllowProcesses, opts.SelfName)
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
-	installGlobals(vm)
+	wasm := installGlobals(vm, opts.Timeout)
+	host.OnClose(wasm.close)
 	// Only the CLI turns an unhandled rejection into a fatal error; a Session
 	// reports it to its caller instead (see RunBlock).
 	installUnhandledRejections(vm)

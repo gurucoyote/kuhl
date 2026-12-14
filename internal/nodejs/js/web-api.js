@@ -1393,4 +1393,28 @@
     // Messages are delivered on a timer here, so there is no sync queue.
     return undefined;
   };
+
+  // ---- WebAssembly streaming compile ---------------------------------------
+  // The Go side owns compile/instantiate; these two await a Response (or a
+  // promise of one) and hand its bytes to the synchronous core.
+  if (G.WebAssembly) {
+    var wasmBytesFrom = function (source) {
+      return Promise.resolve(source).then(function (resp) {
+        if (!resp || typeof resp.arrayBuffer !== "function") {
+          throw new TypeError("WebAssembly streaming compile: argument did not resolve to a Response");
+        }
+        return resp.arrayBuffer();
+      });
+    };
+    G.WebAssembly.compileStreaming = function (source) {
+      return wasmBytesFrom(source).then(function (buf) {
+        return G.WebAssembly.compile(buf);
+      });
+    };
+    G.WebAssembly.instantiateStreaming = function (source, imports) {
+      return wasmBytesFrom(source).then(function (buf) {
+        return G.WebAssembly.instantiate(buf, imports);
+      });
+    };
+  }
 })();

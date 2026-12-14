@@ -240,7 +240,13 @@ steht in `docs/playwright-install.md`.
 Es fehlen unter anderem: v8, os/constants; worker_threads ohne echte Threads,
 vm ohne eigenen Kontext, perf_hooks nur mit `performance`.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
-Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft.
+Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft. Der
+TLS-ClientHello ist der von Chrome (go-browserhttp/utls, wie in suntoads
+Engine), nicht Gos Standard-TLS; der User-Agent bleibt node-förmig.
+
+WebAssembly ist als Global vorhanden (wazero, pure Go): compile, instantiate,
+validate, compileStreaming/instantiateStreaming, Module/Instance/Memory und
+die Fehlerklassen; WASI-Importe und Shared Memory fehlen.
 
 Ein Bruno-förmiges Skript (HMAC-SHA256, HS256-JWT von Hand, drei
 chai-Assertions) gibt bei beiden dieselben vier Zeilen aus, inklusive der

@@ -3,6 +3,7 @@ package nodejs
 import (
 	_ "embed"
 	"sync"
+	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/require"
@@ -52,9 +53,10 @@ func init() {
 // installGlobals must run after the process object exists: console writes
 // through process.stdout and process.stderr. The bootstrap after it repairs
 // library-level gaps that are cheaper to patch than to reimplement.
-func installGlobals(rt *goja.Runtime) {
+func installGlobals(rt *goja.Runtime, timeout time.Duration) *wasmEnv {
 	// Node 24 has a global crypto: the same object as crypto.webcrypto.
 	rt.GlobalObject().Set("crypto", newWebCrypto(rt))
+	wasm := installWasm(rt, timeout)
 	// First, so that every module below captures node's timers.
 	installTimers(rt)
 	runBoot(rt, "console")
@@ -69,4 +71,5 @@ func installGlobals(rt *goja.Runtime) {
 	runBoot(rt, "events-web")
 	runBoot(rt, "web-api")
 	runBoot(rt, "bootstrap")
+	return wasm
 }

@@ -88,7 +88,8 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		setState(vm, s.live, opts.AllowProcesses, opts.SelfName)
 		proc := installProcess(vm, opts.Argv, DefaultNodeVersion, ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
 		s.proc = proc
-		installGlobals(vm)
+		wasm := installGlobals(vm, opts.Timeout)
+		s.live.OnClose(wasm.close)
 
 		coreRegistry := require.NewRegistry()
 		coreModule := coreRegistry.Enable(vm)

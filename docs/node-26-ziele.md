@@ -59,8 +59,9 @@ druckt.
 1. `node:test/reporters` und `trace_events` (klein, aber von Werkzeugen gefragt)
 2. `v8` (die Namen, die Pakete abfragen: `getHeapStatistics`, `cachedDataVersionTag`)
 3. `repl` (nur die Fläche, die ein Skript prüft)
-4. `cluster` und `wasi` bleiben offen: ohne echte Prozesse bzw. ohne WASM-Laufzeit
-   ist alles davon eine Attrappe, und eine Attrappe ist schlechter als eine
-   ehrliche Absage
+4. `cluster` und `wasi` bleiben offen: ohne echte Prozesse bzw. ohne WASI-Host.
+   Der WebAssembly-Global läuft inzwischen auf wazero, aber ein WASI-Modul
+   instanziiert nicht (die `wasi_snapshot_preview1`-Importe fehlen); eine
+   Attrappe ist schlechter als eine ehrliche Absage.
 5. Danach die gemeldete Version ziehen - 22 auf 24 auf 26, jede Stufe mit einem
    Skript, das unter echtem node derselben Linie dasselbe ausgibt

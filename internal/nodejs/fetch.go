@@ -19,6 +19,8 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/eventloop"
+
+	"github.com/go-browserhttp/browserhttp"
 )
 
 // fetchMaxBody caps what one answer may pull into memory.
@@ -119,7 +121,7 @@ func doFetch(rawURL, method string, headers [][2]string, body []byte, redirect s
 		return nil, errors.New("unsupported protocol scheme \"" + u.Scheme + "\"")
 	}
 
-	client := &http.Client{}
+	client := &http.Client{Transport: browserhttp.NewTransport()}
 	if timeoutMs > 0 {
 		client.Timeout = time.Duration(timeoutMs) * time.Millisecond
 	} else {
