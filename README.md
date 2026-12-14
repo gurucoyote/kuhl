@@ -7,6 +7,13 @@ Aktuelle Version: 0.4.0 (`kuhl -V` meldet `kuhl v0.4.0`). `kuhl -v` meldet
 weiter `v22.11.0`: das ist `process.version`, die Angabe, an der Pakete ihren
 Codepfad wählen; die eigene Version steht in `process.versions.kuhl`.
 
+Ziel ist die Fläche der aktiven LTS-Linie, also Node 26 (v26.15.0, Codename
+Lithium, LTS seit 28.10.2026). `process.version` bleibt trotzdem bei 22.11.0,
+solange die Fläche nicht da ist: Pakete wählen an dieser Zahl ihren Codepfad,
+und eine Zahl ohne die zugehörige Fläche schickt sie in Zweige, die hier
+scheitern. Was fehlt, misst `TestModuleSurfaceAgainstNode` bei jedem Lauf gegen
+die Liste der Ziel-Linie; der Stand steht in `docs/node-26-ziele.md`.
+
 Die Idee: ein Agent, der node-Code ausführt, bekommt einen Lauf, der sich wie
 node verhält (argv, require, ENOENT, Promises, Exit-Codes), aber kein echtes
 Node ist und keine Shell mitbringt. Genau das ist die Akmesh-Richtung: dem
@@ -158,7 +165,8 @@ events, fs, fs/promises, http, https, net, tls, zlib, dns, constants, http2,
 module, async_hooks, readline, readline/promises, child_process, os, path,
 path/posix, path/win32, process, punycode, stream, string_decoder, sys, timers,
 timers/promises, tty, url, util, util/types, dns/promises, querystring,
-diagnostics_channel, sqlite, stream/consumers, stream/web.
+diagnostics_channel, sqlite, stream/consumers, stream/web, test (nur als
+`node:test`, wie in node).
 
 path/win32 ist nicht der Host: es antwortet auf jeder Plattform mit
 Backslashes, Laufwerken und ";" als Listen-Trenner, wie node es tut; path,
@@ -674,8 +682,10 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   ein fehlendes Modul kommt als `ERR_MODULE_NOT_FOUND`). Was fehlt: `import`
   als Anweisung, Top-level await und `import.meta`; native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
-- Web-APIs über das hinaus, was Playwright braucht (kein `WebSocket`-Client;
-  `fetch` gibt es über `net/http` - ohne HTTP/2,
+- Web-APIs über das hinaus, was Playwright braucht: `WebSocket` gibt es als
+  Client (Text, Binärdaten als Buffer statt Blob, Fragmente werden vor der
+  Zustellung zusammengesetzt), aber keinen `WebSocketServer`; `fetch` gibt es
+  über `net/http` - ohne HTTP/2,
   `Response.body` ist ein Strom; `URL`, `Headers`, `Event`, `EventTarget`,
   `structuredClone` und `MessageChannel` ebenfalls, letzteres ohne echte
   Threads - siehe `worker_threads`)
