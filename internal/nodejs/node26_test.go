@@ -72,7 +72,10 @@ func TestGlob(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}
-	wantLines(t, r.stdout, []string{
+	// Paths arrive with the platform separator: the comparison script and node
+	// agree on that, only this expectation has to speak the same language.
+	sep := string(filepath.Separator)
+	lines := []string{
 		"star: c.js",
 		"deep: c.js,sub/deep/e.js",
 		"question: a.txt,b.txt",
@@ -82,7 +85,11 @@ func TestGlob(t *testing.T) {
 		"types: d:sub",
 		"absolute: 2",
 		"promises: a.txt,b.txt,sub/d.txt",
-	})
+	}
+	for i := range lines {
+		lines[i] = strings.ReplaceAll(lines[i], "/", sep)
+	}
+	wantLines(t, r.stdout, lines)
 }
 
 func TestWebSocketGlobal(t *testing.T) {
