@@ -109,13 +109,24 @@ func splitTopLevel(body string) []string {
 func globWalk(pattern, cwd string) ([]globHit, error) {
 	pattern = strings.ReplaceAll(pattern, "\\", "/")
 	abs := strings.HasPrefix(pattern, "/")
+	root := "/"
+	// A Windows absolute pattern starts with the drive ("C:/..."), not a slash:
+	// without this it would be joined onto cwd and match nothing.
+	if len(pattern) >= 3 && pattern[1] == ':' && pattern[2] == '/' && isASCIILetter(pattern[0]) {
+		abs = true
+		root = pattern[:3]
+		pattern = pattern[3:]
+	} else if abs {
+		pattern = strings.TrimPrefix(pattern, "/")
+	}
+	sep := string(filepath.Separator)
 	display := pattern
-	segs := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
+	segs := strings.Split(pattern, "/")
 	// Leading segments without a wildcard are the base; everything after is
 	// matched while walking.
 	base := cwd
 	if abs {
-		base = "/"
+		base = root
 	}
 	at := 0
 	for at < len(segs)-1 && !hasMagic(segs[at]) {
@@ -152,7 +163,7 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 				child := filepath.Join(dir, e.Name())
 				childShown := e.Name()
 				if shown != "" {
-					childShown = shown + "/" + e.Name()
+					childShown = shown + sep + e.Name()
 				}
 				// ... or one entry below, and then itself again: a bare ** reports
 				// what is there, a ** with more segments only walks through
@@ -183,7 +194,7 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 			child := filepath.Join(dir, e.Name())
 			childShown := e.Name()
 			if shown != "" {
-				childShown = shown + "/" + e.Name()
+				childShown = shown + sep + e.Name()
 			}
 			if last {
 				hits = append(hits, globHit{path: childShown, isDir: e.IsDir(), isLink: e.Type()&os.ModeSymlink != 0})
@@ -200,7 +211,17 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 	if err := walk(base, "", rest); err != nil {
 		return nil, err
 	}
+	// An absolute pattern answers absolute paths, as node does.
+	if abs {
+		for i := range hits {
+			hits[i].path = filepath.Join(base, hits[i].path)
+		}
+	}
 	return hits, nil
+}
+
+func isASCIILetter(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 func hasMagic(seg string) bool {

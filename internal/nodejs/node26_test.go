@@ -123,10 +123,12 @@ func TestNodeTestRunner(t *testing.T) {
 		t.Fatal("node did not fail the run, although a test fails")
 	}
 	text := string(out)
+	// node prints the spec reporter on a terminal and TAP otherwise, so the
+	// same counter arrives as "ℹ tests 10" or "# tests 10".
 	for _, pair := range [][2]string{
-		{"tests", "# tests 10"}, {"pass", "# pass 7"}, {"fail", "# fail 1"},
+		{"tests", "10"}, {"pass", "7"}, {"fail", "1"},
 	} {
-		if !strings.Contains(text, "ℹ "+pair[0]+" "+strings.TrimPrefix(pair[1], "# "+pair[0]+" ")) {
+		if !strings.Contains(text, "ℹ "+pair[0]+" "+pair[1]) && !strings.Contains(text, "# "+pair[0]+" "+pair[1]+"\n") {
 			t.Errorf("node disagrees on %s:\n%s", pair[0], text)
 		}
 	}
