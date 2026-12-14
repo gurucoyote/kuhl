@@ -129,6 +129,30 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("versions", versions)
 	_ = obj.Set("version", "v"+nodeVersion)
 
+	// process.getBuiltinModule answers a core module without going through the
+	// file-relative require: Node added it so a module can be reached before
+	// require exists. Only core names answer; anything else is undefined, as in
+	// Node, and the loader is asked lazily because it is installed after this.
+	_ = obj.Set("getBuiltinModule", func(call goja.FunctionCall) goja.Value {
+		v := call.Argument(0)
+		if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+			panic(rt.NewTypeError("The \"id\" argument must be of type string"))
+		}
+		name := strings.TrimPrefix(v.String(), "node:")
+		if !coreModules[name] {
+			return goja.Undefined()
+		}
+		req, ok := goja.AssertFunction(rt.GlobalObject().Get("require"))
+		if !ok {
+			return goja.Undefined()
+		}
+		out, err := req(goja.Undefined(), rt.ToValue(name))
+		if err != nil {
+			return goja.Undefined()
+		}
+		return out
+	})
+
 	_ = obj.Set("cwd", func() string { return cwd() })
 	_ = obj.Set("chdir", func(call goja.FunctionCall) goja.Value {
 		target := arg(call, 0).String()

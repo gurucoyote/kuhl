@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -185,6 +186,21 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 			out = append(out, dirent(rt, e.Name(), e.IsDir(), e.Type()&os.ModeSymlink != 0))
 		}
 		return rt.ToValue(out)
+	})
+
+	// fs.glob: the pattern walker lives in glob.go; here it is joined to the
+	// callback and Dirent shapes Node answers with.
+	exports.Set("globSync", func(call goja.FunctionCall) goja.Value {
+		pattern := arg(call, 0).String()
+		return globResult(rt, pattern, arg(call, 1))
+	})
+
+	exports.Set("glob", func(call goja.FunctionCall) goja.Value {
+		pattern := arg(call, 0).String()
+		opts := arg(call, 1)
+		cb := lastFuncArg(call)
+		callbackLater(rt, cb, goja.Undefined(), globResult(rt, pattern, opts))
+		return goja.Undefined()
 	})
 
 	exports.Set("statSync", func(call goja.FunctionCall) goja.Value {
@@ -770,6 +786,20 @@ __p.promises = {};
 ].forEach(function (name) {
   __p.promises[name] = __wrapPromise(__p[name + 'Sync']);
 });
+// glob answers an async iterator, as Node's fs.promises.glob does: one promise
+// per match, then done. An array would be a different contract.
+__p.promises.glob = function (pattern, opts) {
+  var first = __p.globSync(pattern, opts);
+  var at = 0;
+  var iter = {
+    next: function () {
+      if (at >= first.length) return Promise.resolve({ value: undefined, done: true });
+      return Promise.resolve({ value: first[at++], done: false });
+    }
+  };
+  iter[Symbol.asyncIterator] = function () { return this; };
+  return iter;
+};
 __p.promises.constants = __p.constants;
 // These three do their I/O off the loop; their promise form is built on the
 // callback form so it does too.
@@ -1067,4 +1097,58 @@ func isDir(p string) bool {
 // path made existsSync()-style checks look true for paths that are not there.
 func realPath(p string) (string, error) {
 	return filepath.EvalSymlinks(absPath(p))
+}
+
+// globResult runs the matcher for both the sync and the callback form. A bad
+// option or an unreadable base directory throws like Node does; a pattern that
+// matches nothing is an empty array, not an error.
+func globResult(rt *goja.Runtime, pattern string, optsVal goja.Value) goja.Value {
+	cwd := ""
+	withTypes := false
+	var exclude func(string) bool
+	if optsVal != nil && !goja.IsUndefined(optsVal) && !goja.IsNull(optsVal) {
+		o := optsVal.ToObject(rt)
+		if v := o.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+			cwd = v.String()
+		}
+		withTypes = truthy(o.Get("withFileTypes"))
+		if fn, ok := goja.AssertFunction(o.Get("exclude")); ok {
+			exclude = func(p string) bool {
+				out, err := fn(goja.Undefined(), rt.ToValue(p))
+				return err == nil && truthy(out)
+			}
+		}
+	}
+	if cwd == "" {
+		cwd = cwdForGlob()
+	}
+	hits, err := globMatch(pattern, cwd, exclude)
+	if err != nil {
+		panic(rt.NewGoError(err))
+	}
+	out := make([]any, 0, len(hits))
+	for _, h := range hits {
+		if !withTypes {
+			out = append(out, h.path)
+			continue
+		}
+		name := h.path
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			name = name[i+1:]
+		}
+		out = append(out, dirent(rt, name, h.isDir, h.isLink))
+	}
+	return rt.ToValue(out)
+}
+
+func cwdForGlob() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "."
+	}
+	return dir
+}
+
+func truthy(v goja.Value) bool {
+	return v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) && v.ToBoolean()
 }

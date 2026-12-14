@@ -173,6 +173,175 @@ function deprecate(fn, message) {
   };
 }
 
+// parseArgs is node:util's command-line parser, not a reduced copy: packages
+// (and this project's own scripts) pick their arguments with it. The rules are
+// node's: --name=value, --name value, -x value, -xvalue, bundled short boolean
+// flags, "--" ends option parsing, strict mode refuses what is not declared.
+function parseArgs(config) {
+  config = config || {};
+  var args = config.args === undefined ? process.argv.slice(2) : config.args;
+  var options = config.options || {};
+  var allowPositionals = config.allowPositionals === true;
+  var strict = config.strict !== false;
+  var wantTokens = config.tokens === true;
+
+  function fail(code, message) {
+    var err = new TypeError(message);
+    err.code = code;
+    throw err;
+  }
+
+  var byShort = {};
+  var names = Object.keys(options);
+  names.forEach(function (name) {
+    var spec = options[name] || {};
+    if (spec.short !== undefined) {
+      var s = spec.short;
+      if (typeof s !== 'string' || s.length !== 1 || s === '-') {
+        fail('ERR_INVALID_ARG_VALUE', "'short' option must be exactly one character and not a hyphen");
+      }
+      if (byShort[s]) {
+        fail('ERR_INVALID_ARG_VALUE', "Duplicate short option '" + s + "'");
+      }
+      byShort[s] = name;
+    }
+  });
+
+  var values = {};
+  var positionals = [];
+  var tokens = [];
+  var seen = {};
+  names.forEach(function (name) {
+    var spec = options[name] || {};
+    if (spec.default !== undefined) {
+      values[name] = spec.multiple && Array.isArray(values[name]) === false
+        ? [].concat(spec.default)
+        : spec.default;
+      if (!spec.multiple) seen[name] = 1;
+    }
+  });
+
+  function set(name, value, rawName, index, inline) {
+    var spec = options[name] || {};
+    var isMultiple = spec.multiple === true;
+    if (spec.type === 'boolean') {
+      if (inline) {
+        fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE',
+          "Option '" + rawName + "' does not take an argument");
+      }
+      value = true;
+    }
+    if (isMultiple) {
+      if (!seen[name]) { values[name] = []; seen[name] = 1; }
+      values[name].push(value);
+    } else {
+      // A second occurrence is not an error: node keeps the last value.
+      values[name] = value;
+      seen[name] = 1;
+    }
+    if (wantTokens) tokens.push({ kind: "option", name: name, rawName: rawName, index: index, value: value, inlineValue: !!inline });
+  }
+
+  var at = 0;
+  while (at < args.length) {
+    var arg = String(args[at]);
+    var index = at;
+    if (arg === '--') {
+      if (wantTokens) tokens.push({ kind: 'option-terminator', index: index });
+      for (at++; at < args.length; at++) {
+        positionals.push(String(args[at]));
+        if (wantTokens && !allowPositionals) {
+          // node still reports the token; values alone decide the refusal
+          tokens.push({ kind: 'positional', index: at, value: String(args[at]) });
+        }
+      }
+      break;
+    }
+    if (arg.length > 1 && arg[0] === '-') {
+      if (arg[1] === '-') {
+        var body = arg.slice(2);
+        if (body === '') {
+          positionals.push(arg);
+          at++;
+          continue;
+        }
+        var eq = body.indexOf('=');
+        var longName = eq < 0 ? body : body.slice(0, eq);
+        var inline = eq >= 0 ? body.slice(eq + 1) : undefined;
+        var name = longName;
+        if (!Object.prototype.hasOwnProperty.call(options, name)) {
+          if (strict) {
+            fail('ERR_PARSE_ARGS_UNKNOWN_OPTION', "Unknown option '--" + longName + "'");
+          }
+          values[name] = inline === undefined ? true : inline;
+          if (wantTokens) tokens.push({ kind: 'option', name: name, rawName: "--" + longName, index: index, value: values[name], inlineValue: inline !== undefined });
+          at++;
+          continue;
+        }
+        var spec = options[name] || {};
+        if (spec.type === 'string') {
+          if (inline === undefined) {
+            var next = args[at + 1];
+            if (next === undefined || (String(next).length > 1 && String(next)[0] === '-')) {
+              fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '--" + longName + "' argument is missing");
+            }
+            inline = String(next);
+            at++;
+          }
+          set(name, inline, "--" + longName, index, false);
+        } else {
+          set(name, true, "--" + longName, index, inline !== undefined);
+        }
+        at++;
+        continue;
+      }
+      // short options, possibly bundled: -abc, -ovalue
+      var bundle = arg.slice(1);
+      var consumed = false;
+      for (var k = 0; k < bundle.length; k++) {
+        var ch = bundle[k];
+        var target = byShort[ch];
+        if (!target) {
+          if (strict) {
+            fail('ERR_PARSE_ARGS_UNKNOWN_OPTION', "Unknown option '-" + ch + "'");
+          }
+          values[ch] = true;
+          if (wantTokens) tokens.push({ kind: 'option', name: ch, rawName: "-" + ch, index: index, value: true, inlineValue: false });
+          continue;
+        }
+        var targetSpec = options[target] || {};
+        if (targetSpec.type === 'string') {
+          var rest = bundle.slice(k + 1);
+          if (rest === '') {
+            var following = args[at + 1];
+            if (following === undefined || (String(following).length > 1 && String(following)[0] === '-')) {
+              fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '-" + ch + "' argument is missing");
+            }
+            rest = String(following);
+            at++;
+          }
+          set(target, rest, "-" + ch, index, false);
+          consumed = true;
+          break;
+        }
+        set(target, true, "-" + ch, index, false);
+      }
+      at++;
+      continue;
+    }
+    positionals.push(arg);
+    if (wantTokens) tokens.push({ kind: 'positional', index: index, value: arg });
+    at++;
+  }
+
+  if (strict && !allowPositionals && positionals.length > 0) {
+    fail('ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL', "Unexpected argument '" + positionals[0] + "'");
+  }
+  var out = { values: values, positionals: positionals };
+  if (wantTokens) out.tokens = tokens;
+  return out;
+}
+
 // util.types is node:util/types, the same object: packages compare them.
 var types = require("util/types");
 
@@ -184,6 +353,7 @@ module.exports = {
   promisify: promisify,
   callbackify: callbackify,
   deprecate: deprecate,
+  parseArgs: parseArgs,
   types: types,
   debuglog: function () { return function () {}; },
   debug: function () { return function () {}; }
