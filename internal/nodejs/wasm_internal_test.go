@@ -263,6 +263,56 @@ try { new WebAssembly.Memory({ initial: 1, shared: true, maximum: 2 }); } catch 
 	}
 }
 
+func growModuleBytes() []byte {
+	const i32 = 0x7f
+	var m bytes.Buffer
+	m.WriteString("\x00asm")
+	_ = binary.Write(&m, binary.LittleEndian, uint32(1))
+
+	m.Write(wasmSection(1, wasmVec([][]byte{wasmFuncType([]byte{i32}, []byte{i32})})))
+	m.Write(wasmSection(3, wasmVec([][]byte{{0}})))
+
+	var mem bytes.Buffer
+	mem.WriteByte(0x00)
+	wasmULEB(&mem, 1)
+	m.Write(wasmSection(5, wasmVec([][]byte{mem.Bytes()})))
+
+	expMem := append(wasmName("memory"), 0x02, 0)
+	expGrow := append(wasmName("grow"), 0x00, 0)
+	m.Write(wasmSection(7, wasmVec([][]byte{expMem, expGrow})))
+
+	var body bytes.Buffer
+	body.WriteByte(0)
+	body.Write([]byte{0x20, 0x00, 0x40, 0x00, 0x0b})
+	var wrapped bytes.Buffer
+	wasmULEB(&wrapped, uint32(body.Len()))
+	wrapped.Write(body.Bytes())
+	m.Write(wasmSection(10, wasmVec([][]byte{wrapped.Bytes()})))
+
+	return m.Bytes()
+}
+
+func TestWebAssemblyModuleMemoryLimit(t *testing.T) {
+	src := jsByteArray("bytes", growModuleBytes()) + `
+WebAssembly.instantiate(bytes).then(function (r) {
+  var ex = r.instance.exports;
+  console.log("grow1=" + ex.grow(1));
+  try {
+    console.log("over=" + ex.grow(4096));
+  } catch (e) {
+    console.log("over=" + e.name);
+  }
+});
+`
+	out := runKuhlScript(t, src, 10*time.Second)
+	if !strings.Contains(out, "grow1=1") {
+		t.Errorf("module memory did not grow by one page:\n%s", out)
+	}
+	if !strings.Contains(out, "over=-1") {
+		t.Errorf("module memory grew past 256 MiB instead of returning -1:\n%s", out)
+	}
+}
+
 func TestWebAssemblyHostImportExceptionAndStart(t *testing.T) {
 	src := jsByteArray("startBytes", startExportModuleBytes()) + `
 function Boom(code) { this.code = code; }

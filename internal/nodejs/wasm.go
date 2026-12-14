@@ -90,7 +90,7 @@ func (e *wasmEnv) wasmRT() wazero.Runtime {
 	if e.runtime == nil {
 		cfg := wazero.NewRuntimeConfigInterpreter().
 			WithCoreFeatures(api.CoreFeaturesV2).
-			WithMemoryLimitPages(maxWasmMemoryPages).
+			WithMemoryLimitPages(uint32(defaultMaxWasmMemoryBytes / wasmPageSize)).
 			WithCloseOnContextDone(true)
 		e.runtime = wazero.NewRuntimeWithConfig(context.Background(), cfg)
 	}
