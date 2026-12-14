@@ -264,3 +264,16 @@
     return count;
   };
 })();
+
+// The global WebSocket (node 22+). It is answered by a module, but only when a
+// script touches the name: loading it always would pay for a client most runs
+// never use. The getter needs the file-relative require, which exists by the
+// time any script asks.
+(function () {
+  if (typeof globalThis.WebSocket === 'function') return;
+  Object.defineProperty(globalThis, 'WebSocket', {
+    configurable: true,
+    enumerable: false,
+    get: function () { return globalThis.require('websocket'); }
+  });
+})();

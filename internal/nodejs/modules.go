@@ -13,6 +13,9 @@ import (
 	"github.com/dop251/goja_nodejs/require"
 )
 
+// nodeOnlyModules are answered only with the node: prefix, as in Node.
+var nodeOnlyModules = map[string]bool{"test": true}
+
 // coreModules are the module names answered by Go code instead of by a file.
 // The list must name everything our own packages and goja_nodejs register,
 // because for these names require() must not look at the filesystem at all.
@@ -24,8 +27,8 @@ var coreModules = map[string]bool{
 	"stream/consumers": true, "stream/web": true, "worker_threads": true,
 	"os": true, "crypto": true,
 	"process": true, "console": true,
-	"buffer": true,
-	"errors": true, "eventloop": true, "goutil": true,
+	"buffer":    true,
+	"eventloop": true, "goutil": true,
 	"assert": true, "assert/strict": true, "sys": true, "punycode": true,
 	// answered by an embedded module source (jsmodules/*.js)
 	"events": true, "timers": true,
@@ -57,6 +60,12 @@ var coreModules = map[string]bool{
 	"browser": true,
 	// child_process: only starts programs named with --allow-process
 	"child_process": true,
+	// websocket: the global WebSocket client lives here; node has no module of
+	// that name, the boot script installs the getter.
+	"websocket": true,
+	// test: node:test, the runner packages use for their own tests. Bare
+	// require("test") is refused (nodeOnlyModules), as in Node.
+	"test": true,
 }
 
 // slashedModules maps module names that contain a slash onto the flat file
@@ -297,6 +306,12 @@ func (e *esmOnlyError) Error() string { return e.pkg + " only offers ES modules"
 func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 	name := strings.TrimPrefix(id, "node:")
 	if !coreModules[name] {
+		return goja.Undefined(), false
+	}
+	// A few names exist only under the node: prefix in Node; a bare require
+	// must not find them, or a package that probes require("test") believes
+	// something Node would refuse.
+	if nodeOnlyModules[name] && !strings.HasPrefix(id, "node:") {
 		return goja.Undefined(), false
 	}
 	if v, ok := m.coreSeen[name]; ok {
