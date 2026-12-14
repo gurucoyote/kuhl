@@ -76,6 +76,23 @@ chromium.launch({ executablePath: process.env.KUHL_CHROMIUM, args: ["--no-sandbo
 	}
 }
 
+func TestTextEncoderEncodeInto(t *testing.T) {
+	r := run(t, testdata, "encode_into.js")
+	if r.code != 0 {
+		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
+	}
+	want := "ascii1 read=1 written=1 bytes=97\n" +
+		"ae1 read=0 written=0 bytes=0\n" +
+		"ae2 read=1 written=2 bytes=195,164\n" +
+		"emoji3 read=0 written=0 bytes=0,0,0\n" +
+		"emoji4 read=2 written=4 bytes=240,159,152,128\n" +
+		"mix4 read=2 written=3 bytes=97,195,164,0\n" +
+		"mix5 read=2 written=3 bytes=97,195,164,0,0\n"
+	if r.stdout != want {
+		t.Fatalf("encodeInto answers\n  got  %q\n  want %q", r.stdout, want)
+	}
+}
+
 // TestWebAPIWhatLibrariesUse pins the behaviour of the global types Playwright
 // and other libraries construct while they load. Each line is a claim a user
 // would make about them.

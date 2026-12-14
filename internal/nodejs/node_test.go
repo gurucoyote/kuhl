@@ -646,6 +646,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "http_tables.js"},
 		{testdata, "querystring_dc.js"},
 		{testdata, "decoder.js"},
+		{testdata, "encode_into.js"},
 		{testdata, "asserts.js"},
 		{testdata, "crypto.js"},
 		{testdata, "crypto_cipher.js"},

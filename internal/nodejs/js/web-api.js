@@ -26,10 +26,50 @@
     return new Uint8Array(buf);
   };
   TextEncoder.prototype.encodeInto = function (input, dest) {
-    var bytes = this.encode(input);
-    var n = Math.min(bytes.length, dest.length);
-    for (var i = 0; i < n; i++) dest[i] = bytes[i];
-    return { read: String(input).length, written: n };
+    var s = input === undefined ? "" : String(input);
+    var read = 0;
+    var written = 0;
+    var i = 0;
+    while (i < s.length) {
+      var code = s.charCodeAt(i);
+      var cp, units;
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+        var next = s.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+          units = 2;
+        } else {
+          cp = 0xfffd;
+          units = 1;
+        }
+      } else if (code >= 0xd800 && code <= 0xdfff) {
+        cp = 0xfffd;
+        units = 1;
+      } else {
+        cp = code;
+        units = 1;
+      }
+      var need = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (written + need > dest.length) break;
+      if (need === 1) {
+        dest[written++] = cp;
+      } else if (need === 2) {
+        dest[written++] = 0xc0 | (cp >> 6);
+        dest[written++] = 0x80 | (cp & 0x3f);
+      } else if (need === 3) {
+        dest[written++] = 0xe0 | (cp >> 12);
+        dest[written++] = 0x80 | ((cp >> 6) & 0x3f);
+        dest[written++] = 0x80 | (cp & 0x3f);
+      } else {
+        dest[written++] = 0xf0 | (cp >> 18);
+        dest[written++] = 0x80 | ((cp >> 12) & 0x3f);
+        dest[written++] = 0x80 | ((cp >> 6) & 0x3f);
+        dest[written++] = 0x80 | (cp & 0x3f);
+      }
+      read += units;
+      i += units;
+    }
+    return { read: read, written: written };
   };
   G.TextEncoder = TextEncoder;
 
