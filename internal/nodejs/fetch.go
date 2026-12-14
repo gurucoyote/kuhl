@@ -23,8 +23,14 @@ import (
 	"github.com/go-browserhttp/browserhttp"
 )
 
-// fetchMaxBody caps what one answer may pull into memory.
-const fetchMaxBody = 64 << 20
+// fetchMaxBody caps what one answer may pull into memory. It is a variable
+// so tests can lower the cap instead of serving 64 MiB.
+var fetchMaxBody int64 = 64 << 20
+
+// fetchTransport is shared across all fetch requests so connections are
+// pooled and reused; each request builds only its own http.Client around it
+// because timeout and redirect policy differ per call.
+var fetchTransport = browserhttp.NewTransport()
 
 func installFetch(rt *goja.Runtime) {
 	_ = rt.Set("__kuhlFetch", map[string]any{
@@ -121,7 +127,7 @@ func doFetch(rawURL, method string, headers [][2]string, body []byte, redirect s
 		return nil, errors.New("unsupported protocol scheme \"" + u.Scheme + "\"")
 	}
 
-	client := &http.Client{Transport: browserhttp.NewTransport()}
+	client := &http.Client{Transport: fetchTransport}
 	if timeoutMs > 0 {
 		client.Timeout = time.Duration(timeoutMs) * time.Millisecond
 	} else {
@@ -162,9 +168,14 @@ func doFetch(rawURL, method string, headers [][2]string, body []byte, redirect s
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, fetchMaxBody))
+	// Read one byte past the cap so an oversized answer is rejected instead
+	// of silently handing back a truncated prefix as if it were complete.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, fetchMaxBody+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(data)) > fetchMaxBody {
+		return nil, errors.New("fetch: response body exceeds " + strconv.FormatInt(fetchMaxBody, 10) + " bytes")
 	}
 
 	pairs := make([][2]string, 0, len(resp.Header))
