@@ -129,6 +129,17 @@ func TestWebEventTargetSemantics(t *testing.T) {
 	}
 }
 
+func TestStructuredCloneLimits(t *testing.T) {
+	r := run(t, testdata, "clone_limits.js")
+	if r.code != 0 {
+		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
+	}
+	want := "shallow=object\ndeep=DataCloneError\ncycle=true\n"
+	if r.stdout != want {
+		t.Fatalf("structuredClone answers\n  got  %q\n  want %q", r.stdout, want)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	r := run(t, testdata, "--version")
 	if strings.TrimSpace(r.stdout) != "v22.11.0" || r.code != 0 {

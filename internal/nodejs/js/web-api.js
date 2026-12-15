@@ -1308,8 +1308,15 @@
     });
   }
 
-  function cloneValue(v, transfers, seen) {
+  var cloneMaxDepth = 64;
+  var cloneMaxValues = 20000;
+
+  function cloneValue(v, transfers, seen, depth, state) {
     if (v === null || v === undefined) return v;
+    state.values++;
+    if (state.values > cloneMaxValues) {
+      throw dataCloneError("Maximum number of values in structuredClone exceeded");
+    }
     var t = typeof v;
     if (t === "number" || t === "string" || t === "boolean" || t === "bigint") return v;
     if (t === "symbol" || t === "function") {
@@ -1329,12 +1336,15 @@
       return v.slice(0);
     }
     if (typeof v === "object" && seen.has(v)) return seen.get(v);
+    if (depth > cloneMaxDepth) {
+      throw dataCloneError("Maximum nesting depth in structuredClone exceeded");
+    }
 
     if (v instanceof ArrayBuffer || Object.prototype.toString.call(v) === "[object SharedArrayBuffer]") {
       return v.slice ? v.slice(0) : v;
     }
     if (ArrayBuffer.isView(v)) {
-      var buf = cloneValue(v.buffer, transfers, seen);
+      var buf = cloneValue(v.buffer, transfers, seen, depth + 1, state);
       if (v instanceof DataView) return new DataView(buf, v.byteOffset, v.byteLength);
       return new v.constructor(buf, v.byteOffset, v.length);
     }
@@ -1350,14 +1360,14 @@
       var m = new Map();
       seen.set(v, m);
       v.forEach(function (val, key) {
-        m.set(cloneValue(key, transfers, seen), cloneValue(val, transfers, seen));
+        m.set(cloneValue(key, transfers, seen, depth + 1, state), cloneValue(val, transfers, seen, depth + 1, state));
       });
       return m;
     }
     if (v instanceof Set) {
       var st = new Set();
       seen.set(v, st);
-      v.forEach(function (val) { st.add(cloneValue(val, transfers, seen)); });
+      v.forEach(function (val) { st.add(cloneValue(val, transfers, seen, depth + 1, state)); });
       return st;
     }
 
@@ -1365,14 +1375,14 @@
     seen.set(v, out);
     var keys = Object.keys(v);
     for (var k = 0; k < keys.length; k++) {
-      out[keys[k]] = cloneValue(v[keys[k]], transfers, seen);
+      out[keys[k]] = cloneValue(v[keys[k]], transfers, seen, depth + 1, state);
     }
     return out;
   }
 
   G.structuredClone = function (value, options) {
     var transfers = (options && options.transfer) || [];
-    return cloneValue(value, transfers, new Map());
+    return cloneValue(value, transfers, new Map(), 0, { values: 0 });
   };
 
   function MessagePort() {
@@ -1406,7 +1416,7 @@
     if (this._closed) return;
     var other = this._other;
     if (!other) return;
-    var data = cloneValue(value, transferList || [], new Map());
+    var data = cloneValue(value, transferList || [], new Map(), 0, { values: 0 });
     setTimeout(function () {
       if (other._closed) return;
       var event = { data: data, type: "message", target: other };
