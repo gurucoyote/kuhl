@@ -7,7 +7,9 @@ SQLite shell joined the binary. Modules that only the build needs are not
 listed, because they are not distributed.
 
 Full licence texts live in each module's own directory; they are not copied
-here, and this file does not replace them.
+here, and this file does not replace them. Exception: the Apache-2.0 licence
+text required for `github.com/google/pprof` and `github.com/tetratelabs/wazero`
+is included in the repository at `licenses/Apache-2.0.txt`.
 
 | Module | Version | Licence | Copyright |
 | --- | --- | --- | --- |
@@ -42,6 +44,9 @@ here, and this file does not replace them.
 
     wazero
     Copyright 2020-2023 wazero authors
+
+The Apache License 2.0 text that applies to `wazero` and `google/pprof` is
+`licenses/Apache-2.0.txt`.
 
 ## Code copied between kuhl and suntoad
 

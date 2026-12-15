@@ -1036,7 +1036,9 @@ Multicall-Binary kein Alias, sondern ein zweiter Befehl mit eigener Hilfe.
 
 kuhl steht unter BSD 3-Clause (siehe `LICENSE`). Die Module, die im Binary
 landen, sind MIT, BSD und Apache-2.0; die Liste mit Version und Copyright-Zeile
-steht in `THIRD_PARTY_NOTICES.md`, die Kurzfassung in `NOTICE`.
+steht in `THIRD_PARTY_NOTICES.md`, die Kurzfassung in `NOTICE`. Der
+vollständige Apache-2.0-Text liegt in `licenses/Apache-2.0.txt`.
 
-Wer kuhl einbettet, gibt die Lizenzhinweise des Binaries weiter - `NOTICE` und
-`THIRD_PARTY_NOTICES.md` gehören dann mit in die Auslieferung.
+Wer kuhl einbettet, gibt die Lizenzhinweise des Binaries weiter - `NOTICE`,
+`THIRD_PARTY_NOTICES.md` und `licenses/Apache-2.0.txt` gehören dann mit in die
+Auslieferung.
