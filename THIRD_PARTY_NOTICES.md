@@ -23,9 +23,9 @@ is included in the repository at `licenses/Apache-2.0.txt`.
 | github.com/google/pprof | v0.0.0-20261202234627-4b15199a2382 | Apache-2.0 | Google LLC (the Apache text carries no separate copyright line) |
 | github.com/refraction-networking/utls | v1.8.2 | BSD 3-Clause | Copyright (c) 2009 The Go Authors. All rights reserved. |
 | github.com/tetratelabs/wazero | v1.12.0 | Apache-2.0 | Copyright 2020-2023 wazero authors (NOTICE file, see below) |
-| github.com/andybalholm/brotli | v1.0.6 | BSD 3-Clause | Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors. |
+| github.com/andybalholm/brotli | v1.2.7 | BSD 3-Clause | Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors. |
 | github.com/breml/rootcerts | v0.3.7 | BSD 2-Clause; embedded CA bundle MPL-2.0 (`LICENSE.certificates`) | Copyright (c) 2020, Lucas Bremgartner |
-| github.com/klauspost/compress | v1.17.4 | BSD 3-Clause | Copyright (c) 2012 The Go Authors. All rights reserved.; Copyright (c) 2019 Klaus Post. All rights reserved. |
+| github.com/klauspost/compress | v1.20.2 | BSD 3-Clause | Copyright (c) 2012 The Go Authors. All rights reserved.; Copyright (c) 2019 Klaus Post. All rights reserved. |
 | golang.org/x/crypto | v0.60.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/net | v0.64.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/sys | v0.50.0 | BSD 3-Clause | Copyright 2009 The Go Authors |
