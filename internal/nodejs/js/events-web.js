@@ -20,12 +20,15 @@
     this.currentTarget = null;
     this.timeStamp = Date.now();
     this.isTrusted = false;
+    this._stopImmediate = false;
   }
   Event.prototype.preventDefault = function () {
     if (this.cancelable) this.defaultPrevented = true;
   };
   Event.prototype.stopPropagation = function () {};
-  Event.prototype.stopImmediatePropagation = function () {};
+  Event.prototype.stopImmediatePropagation = function () {
+    this._stopImmediate = true;
+  };
   Event.prototype.composedPath = function () {
     return [];
   };
@@ -44,24 +47,39 @@
   function EventTarget() {
     this.__listeners = {};
   }
-  EventTarget.prototype.addEventListener = function (type, listener) {
+  EventTarget.prototype.addEventListener = function (type, listener, options) {
     if (typeof listener !== "function" && (listener === null || typeof listener !== "object")) return;
     if (!this.__listeners) this.__listeners = {};
-    (this.__listeners[type] = this.__listeners[type] || []).push(listener);
+    var list = (this.__listeners[type] = this.__listeners[type] || []);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].listener === listener) return;
+    }
+    var once = !!(options && typeof options === "object" && options.once);
+    list.push({ listener: listener, once: once });
   };
   EventTarget.prototype.removeEventListener = function (type, listener) {
     var list = this.__listeners && this.__listeners[type];
     if (!list) return;
-    var i = list.indexOf(listener);
-    if (i >= 0) list.splice(i, 1);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].listener === listener) {
+        list.splice(i, 1);
+        return;
+      }
+    }
   };
   EventTarget.prototype.dispatchEvent = function (event) {
     event.target = event.target || this;
     event.currentTarget = this;
+    event._stopImmediate = false;
     var list = (this.__listeners && this.__listeners[event.type]) || [];
     var copy = list.slice();
     for (var i = 0; i < copy.length; i++) {
-      var fn = copy[i];
+      if (event._stopImmediate) break;
+      var entry = copy[i];
+      var pos = list.indexOf(entry);
+      if (pos < 0) continue;
+      if (entry.once) list.splice(pos, 1);
+      var fn = entry.listener;
       try {
         if (typeof fn === "function") fn.call(this, event);
         else if (fn && typeof fn.handleEvent === "function") fn.handleEvent(event);

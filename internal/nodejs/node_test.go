@@ -118,6 +118,17 @@ func TestRequireCJSAsyncGenerator(t *testing.T) {
 	}
 }
 
+func TestWebEventTargetSemantics(t *testing.T) {
+	r := run(t, testdata, "web_events.js")
+	if r.code != 0 {
+		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
+	}
+	want := "dedup=1\nonce=1\nremoved=0\nstop=ab\nobj=1\n"
+	if r.stdout != want {
+		t.Fatalf("EventTarget answers\n  got  %q\n  want %q", r.stdout, want)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	r := run(t, testdata, "--version")
 	if strings.TrimSpace(r.stdout) != "v22.11.0" || r.code != 0 {
@@ -658,6 +669,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "decoder.js"},
 		{testdata, "encode_into.js"},
 		{testdata, "lazy_cjs.js"},
+		{testdata, "web_events.js"},
 		{testdata, "asserts.js"},
 		{testdata, "crypto.js"},
 		{testdata, "crypto_cipher.js"},
