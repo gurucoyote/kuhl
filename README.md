@@ -74,7 +74,10 @@ Laufzeit:
 - `require`: CommonJS, relativ zur anfordernden Datei, node_modules-Suche nach
   oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungsmap,
   Subpfade wie `pkg/sync`, Sternchen-Muster wie `./features/*`), `index.js`,
-  `.json`; Zyklen sehen die halbfertigen exports wie in Node
+  `.json`; Zyklen sehen die halbfertigen exports wie in Node. Eine CJS-Datei,
+  die goja nicht parst (etwa `async function*`), wird beim Laden einmalig im
+  Speicher mit esbuild auf ES2017 heruntertransformiert; Dateien auf Platte
+  bleiben unverändert, `kpm transpile` bleibt der Vorlauf-Weg.
 - Module aus Go: `fs` (sync, Callback-Form für readdir/stat/lstat/readFile und
   `fs.promises`, dazu `createReadStream`/`createWriteStream`), `fs/promises`,
   `path`, `os`, `crypto` (sha1/256/512, md5, createHmac, randomBytes,
@@ -246,7 +249,9 @@ Engine), nicht Gos Standard-TLS; der User-Agent bleibt node-förmig.
 
 WebAssembly ist als Global vorhanden (wazero, pure Go): compile, instantiate,
 validate, compileStreaming/instantiateStreaming, Module/Instance/Memory und
-die Fehlerklassen; WASI-Importe und Shared Memory fehlen.
+die Fehlerklassen; WASI-Importe und Shared Memory fehlen. Das lineare
+Gedächtnis eines Moduls ist auf 256 MiB begrenzt (4096 Seiten); `memory.grow`
+liefert darüber -1, wie bei `WebAssembly.Memory`.
 
 Ein Bruno-förmiges Skript (HMAC-SHA256, HS256-JWT von Hand, drei
 chai-Assertions) gibt bei beiden dieselben vier Zeilen aus, inklusive der
@@ -696,6 +701,11 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   `structuredClone` und `MessageChannel` ebenfalls, letzteres ohne echte
   Threads - siehe `worker_threads`)
 
+Harte Grenzen: `fetch` liest höchstens 64 MiB pro Antwort und lehnt größere
+mit Fehler ab statt zu kürzen (der Transport wird über Requests geteilt);
+`structuredClone` klont bis Tiefe 64 und 20000 Werte, darüber DataCloneError;
+ein WASM-Modul belegt höchstens 256 MiB.
+
 Wer eines davon braucht, braucht echtes Node. Der Prototyp beantwortet die
 Frage, wie weit der Shim-Weg für Agenten-Skripte trägt, nicht die Frage nach
 einem Node-Ersatz.
@@ -983,6 +993,11 @@ Rückgabe. Die Ströme aus `Options` sind die, die das Skript als
 `process.stdout`, `process.stderr`, `process.stdin` und über `require("tty")`
 sieht - ein Host, der seine eigenen Dateien durchreicht, bekommt die Ausgabe
 dort und nicht auf seinem eigenen Standardausgang.
+
+`Options.Timeout` begrenzt die Laufzeit, `Options.MaxJSHeapBytes` den Heap
+(`SessionOptions` hat beide Felder ebenso): ein positiver Wert bricht einen
+allokierenden Lauf mit `JavaScript heap limit exceeded` ab, 0 oder negativ
+lässt ihn ohne Grenze (der Default).
 
 `TestRunUsesTheGivenStreams`, `TestRunReturnsExitCode`,
 `TestRunTwiceInOneProcess` und `TestCommandReadsStdin` halten das fest.

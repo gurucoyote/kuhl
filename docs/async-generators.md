@@ -166,3 +166,14 @@ aufgibt, haelt die Version fuer unmoeglich.
 - `--target=es2017` ist eine Annahme darueber, was goja traegt. Belegt ist bisher
   nur: der Parser nimmt das Ergebnis an und das Modul laedt. Was erst zur Laufzeit
   auffaellt (etwa `for await`), ist ungeprueft und gehoert in L7.
+
+## Fortschreibung 15.12.: der Lader kann es jetzt auch selbst
+
+Seit dem 15.12. (kuhl-a3c.4) transformiert der CJS-Lader eine Datei, die goja
+nicht parst, einmalig im Speicher mit esbuild (Ziel ES2017) und kompiliert sie
+erneut; normales ES2017 zahlt nichts davon, und Dateien auf Platte bleiben
+unveraendert. Damit laedt ein unveraendertes Paket mit `async function*` ueber
+`require`, ohne `kpm transpile`; der Befehl bleibt der ausdrueckliche Vorlauf-Weg
+fuer ganze Baeume. Belege: `TestRequireCJSAsyncGenerator`,
+`TestCJSFallbackOnlyOnCompileError` (0 Transforms fuer normales ES2017, 1 fuer
+`async function*`), `testdata/lazy_cjs.js` im node-Vergleich.
