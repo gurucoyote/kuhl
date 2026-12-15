@@ -445,6 +445,9 @@ var esmNamespaces sync.Map
 // session.
 var embeddedPrograms sync.Map
 
+// cjsFallbackTransform is replaced in tests to count fallback calls.
+var cjsFallbackTransform = transformCJSFallback
+
 // compileModule wraps a module body in its function and compiles it.
 func compileModule(key, filename string, src []byte) (*goja.Program, error) {
 	embedded := strings.HasPrefix(key, "node:internal/")
@@ -453,7 +456,17 @@ func compileModule(key, filename string, src []byte) (*goja.Program, error) {
 	}
 	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
 		stripShebang(string(src)) + "\n})"
-	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
+	body := rewriteDynamicImport(wrapped)
+	prog, err := goja.Compile(filename, body, false)
+	if err != nil && !embedded {
+		// Lazy fallback: only a file goja cannot parse pays for an esbuild
+		// downlevel (async function*), and the result lives in memory only.
+		if down, terr := cjsFallbackTransform(filename, []byte(body)); terr == nil {
+			if p2, err2 := goja.Compile(filename, string(down), false); err2 == nil {
+				return p2, nil
+			}
+		}
+	}
 	if err == nil && embedded {
 		embeddedPrograms.Store(key, prog)
 	}

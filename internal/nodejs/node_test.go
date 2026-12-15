@@ -108,6 +108,16 @@ func runEnv(t *testing.T, dir string, extra []string, args ...string) result {
 	return result{stdout: out.String(), stderr: errb.String(), code: code}
 }
 
+func TestRequireCJSAsyncGenerator(t *testing.T) {
+	r := run(t, testdata, "lazy_cjs.js")
+	if r.code != 0 {
+		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
+	}
+	if strings.TrimSpace(r.stdout) != "numbers=1,2" {
+		t.Fatalf("got %q, want numbers=1,2 (stderr %q)", r.stdout, r.stderr)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	r := run(t, testdata, "--version")
 	if strings.TrimSpace(r.stdout) != "v22.11.0" || r.code != 0 {
@@ -647,6 +657,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "querystring_dc.js"},
 		{testdata, "decoder.js"},
 		{testdata, "encode_into.js"},
+		{testdata, "lazy_cjs.js"},
 		{testdata, "asserts.js"},
 		{testdata, "crypto.js"},
 		{testdata, "crypto_cipher.js"},

@@ -9,6 +9,7 @@ package nodejs
 // await are refused with a message instead of being half-supported.
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,23 @@ func transformESM(absPath string, src []byte) esmTransformResult {
 		}
 	}
 	return esmTransformResult{code: res.Code}
+}
+
+// transformCJSFallback downlevels one wrapped CommonJS body to ES2017 when
+// goja cannot parse it (async generators). It only rewrites the text in
+// memory; no file on disk changes.
+func transformCJSFallback(filename string, src []byte) ([]byte, error) {
+	res := api.Transform(string(src), api.TransformOptions{
+		Loader:     api.LoaderJS,
+		Format:     api.FormatDefault,
+		Target:     api.ES2017,
+		Sourcefile: filename,
+		Sourcemap:  api.SourceMapNone,
+	})
+	if len(res.Errors) > 0 {
+		return nil, errors.New(res.Errors[0].Text)
+	}
+	return res.Code, nil
 }
 
 func itoaLocal(n int) string {
