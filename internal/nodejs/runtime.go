@@ -43,6 +43,9 @@ type Options struct {
 	// Timeout stops a script that runs too long (a loop that never ends, a
 	// request that hangs). Zero means no limit.
 	Timeout time.Duration
+	// MaxJSHeapBytes stops a run whose heap grows by more than this many bytes
+	// over its start. Zero or negative means no limit (the default).
+	MaxJSHeapBytes int64
 	// AllowProcesses names the programs child_process may start. Empty means
 	// none: the module loads, every start is refused.
 	AllowProcesses []string
@@ -96,6 +99,8 @@ func Run(opts Options) (code int) {
 	}()
 
 	var timer *time.Timer
+	stopHeap := func() {}
+	defer func() { stopHeap() }()
 	loop.Run(func(rt *goja.Runtime) {
 		vm = rt
 		if opts.Timeout > 0 {
@@ -108,6 +113,7 @@ func Run(opts Options) (code int) {
 				host.close()
 			})
 		}
+		stopHeap = watchHeap(rt, host, opts.MaxJSHeapBytes, host.close)
 		code, proc = execute(rt, host, opts)
 	})
 	// The loop drained by itself: 'beforeExit' may schedule more work, and

@@ -47,6 +47,9 @@ type SessionOptions struct {
 	Stderr   *os.File
 	// Timeout stops a block that runs too long; zero means no limit.
 	Timeout time.Duration
+	// MaxJSHeapBytes stops a block whose heap grows by more than this many
+	// bytes over its start. Zero or negative means no limit (the default).
+	MaxJSHeapBytes int64
 	// AllowProcesses names the programs child_process may start. Empty means
 	// none: the module loads, every start is refused.
 	AllowProcesses []string
@@ -138,6 +141,7 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 	var value goja.Value
 	var runErr error
 	var timer *time.Timer
+	stopHeap := func() {}
 	s.loop.Run(func(vm *goja.Runtime) {
 		if s.opts.Timeout > 0 {
 			// As in Run: stop the loop and close the host, so a block that
@@ -148,6 +152,7 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 				s.live.close()
 			})
 		}
+		stopHeap = watchHeap(vm, s.live, s.opts.MaxJSHeapBytes, s.live.close)
 		s.live.guard(func() {
 			fnVal, err := vm.RunProgram(prog)
 			if err != nil {
@@ -170,6 +175,7 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 	if timer != nil {
 		timer.Stop()
 	}
+	stopHeap()
 	switch f := s.live.takeFailure().(type) {
 	case nil:
 	case exitSignal:
