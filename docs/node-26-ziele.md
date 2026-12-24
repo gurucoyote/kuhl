@@ -46,13 +46,15 @@ Testlog, kein roter Lauf - sonst wäre jeder Lauf rot, bis alles gebaut ist.
   Async-Iterator wie in node)
 - `WebSocket` als Global (Client, auf dem `http`-Upgrade-Weg: Handshake, Frames,
   Fragmente, Ping/Pong, sauberes Schließen)
-- `node:test` (test/describe/it, Haken, Untertests, skip/todo, TAP-Ausgabe,
-  Exitcode 1 bei Fehlschlag; nur unter `node:test`, `require("test")` wird wie
+- `node:test` (test/describe/it, verschachtelte Suiten, Haken auf jeder Ebene,
+  Untertests, skip/todo, `t.plan`/`t.assert`/`t.signal`, `timeout`, Abbruch
+  hängender Tests, verschachtelte TAP-Ausgabe wie node, Exitcode 1 bei
+  Fehlschlag oder Abbruch; nur unter `node:test`, `require("test")` wird wie
   in node abgelehnt)
 
 Verglichen gegen node 22.20.0 und 26.15.0, Ausgabe Zeile für Zeile gleich; für
-`node:test` werden die Zähler verglichen, weil node einen anderen Reporter
-druckt.
+`node:test` werden Testpunkte (Einrückung, Nummer, Name, SKIP/TODO), Zähler
+und Exitcode der TAP-Ausgabe verglichen; YAML-Blöcke und Dauer nicht.
 
 ## Was als Nächstes dran wäre
 

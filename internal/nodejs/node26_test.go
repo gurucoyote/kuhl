@@ -3,12 +3,15 @@ package nodejs_test
 // Tests for the surface that came with the move towards Node 26's line:
 // process.getBuiltinModule, util.parseArgs, fs.glob, the global WebSocket and
 // node:test. Every script here also runs under real node in TestSameAsRealNode
-// or is compared with node's own counters, so a drift is visible from both
+// or is compared with node's own TAP output, so a drift is visible from both
 // sides.
 
 import (
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -105,38 +108,92 @@ func TestWebSocketGlobal(t *testing.T) {
 	})
 }
 
-// TestNodeTestRunner: the counters of our runner against node's own. The
-// reporter's layout differs (node prints the spec reporter), so the numbers are
-// what gets compared - exactly the part a CI run reads.
-func TestNodeTestRunner(t *testing.T) {
-	r := run(t, testdata, "node_test_runner.js")
-	if r.code != 1 {
-		t.Fatalf("a failing test must end the run with 1, got %d (stderr %q)", r.code, r.stderr)
-	}
-	for _, line := range []string{
-		"# tests 10", "# suites 1", "# pass 7", "# fail 1", "# skipped 1", "# todo 1",
-	} {
-		if !strings.Contains(r.stdout, line+"\n") {
-			t.Errorf("missing %q in:\n%s", line, r.stdout)
-		}
-	}
+// tapPoint matches a TAP test point; the indentation is the nesting depth.
+var tapPoint = regexp.MustCompile(`^(\s*)(not )?ok \d+ - `)
 
-	real, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
-	out, err := exec.Command(real, filepath.Join(testdata, "node_test_runner.js")).CombinedOutput()
-	if err == nil {
-		t.Fatal("node did not fail the run, although a test fails")
-	}
-	text := string(out)
-	// node prints the spec reporter on a terminal and TAP otherwise, so the
-	// same counter arrives as "ℹ tests 10" or "# tests 10".
-	for _, pair := range [][2]string{
-		{"tests", "10"}, {"pass", "7"}, {"fail", "1"},
-	} {
-		if !strings.Contains(text, "ℹ "+pair[0]+" "+pair[1]) && !strings.Contains(text, "# "+pair[0]+" "+pair[1]+"\n") {
-			t.Errorf("node disagrees on %s:\n%s", pair[0], text)
+// tapCounter matches the summary counters node and kuhl print at the end.
+var tapCounter = regexp.MustCompile(`^# (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$`)
+
+// parseTAP keeps what two runs of the same file must agree on: the test points
+// (indent, verdict, number, name, directive) and the counters. YAML blocks,
+// stack lines and duration_ms are left out.
+func parseTAP(out string) (points []string, counters map[string]string) {
+	counters = map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, " \r")
+		if tapPoint.MatchString(line) {
+			points = append(points, line)
+		} else if m := tapCounter.FindStringSubmatch(line); m != nil {
+			counters[m[1]] = m[2]
 		}
+	}
+	return points, counters
+}
+
+// TestNodeTestRunner runs each node:test scenario under kuhl, checks the
+// counters and exit code it must produce, and then compares test points,
+// counters and exit code with real node (TAP, since stdout is not a terminal).
+func TestNodeTestRunner(t *testing.T) {
+	type counts struct{ tests, suites, pass, fail, cancelled, skipped, todo int }
+	scenarios := []struct {
+		file string
+		code int
+		want counts
+	}{
+		{"node_test_runner.js", 1, counts{tests: 10, suites: 1, pass: 7, fail: 1, skipped: 1, todo: 1}},
+		{"node_test_pending.js", 1, counts{tests: 2, pass: 1, cancelled: 1}},
+		{"node_test_toplevel.js", 0, counts{tests: 2, pass: 2}},
+		{"node_test_nested.js", 0, counts{tests: 4, suites: 2, pass: 4}},
+		{"node_test_subtests.js", 1, counts{tests: 6, pass: 4, fail: 2}},
+		{"node_test_todo.js", 0, counts{tests: 6, suites: 1, skipped: 1, todo: 5}},
+		{"node_test_before_throws.js", 1, counts{tests: 3, suites: 1, pass: 1, cancelled: 2}},
+		{"node_test_context.js", 1, counts{tests: 10, pass: 8, fail: 1, cancelled: 1}},
+	}
+	real, _ := exec.LookPath("node")
+	for _, sc := range scenarios {
+		t.Run(sc.file, func(t *testing.T) {
+			r := run(t, testdata, sc.file)
+			points, got := parseTAP(r.stdout)
+			if r.code != sc.code {
+				t.Errorf("exit code %d, want %d (stderr %q)", r.code, sc.code, r.stderr)
+			}
+			w := sc.want
+			for name, n := range map[string]int{"tests": w.tests, "suites": w.suites, "pass": w.pass,
+				"fail": w.fail, "cancelled": w.cancelled, "skipped": w.skipped, "todo": w.todo} {
+				if got[name] != strconv.Itoa(n) {
+					t.Errorf("# %s %q, want %d", name, got[name], n)
+				}
+			}
+			if len(points) == 0 {
+				t.Errorf("no test points")
+			}
+			if t.Failed() {
+				t.Fatalf("kuhl output:\n%s\nstderr:\n%s", r.stdout, r.stderr)
+			}
+
+			if real == "" {
+				t.Skip("node not installed: kuhl checked alone, no comparison")
+			}
+			cmd := exec.Command(real, sc.file)
+			cmd.Dir = testdata
+			out, err := cmd.Output()
+			code := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else if err != nil {
+				t.Fatalf("running node: %v", err)
+			}
+			nodePoints, nodeCounters := parseTAP(string(out))
+			if code != r.code {
+				t.Errorf("exit code: kuhl %d, node %d", r.code, code)
+			}
+			if !reflect.DeepEqual(got, nodeCounters) {
+				t.Errorf("counters: kuhl %v, node %v", got, nodeCounters)
+			}
+			if !reflect.DeepEqual(points, nodePoints) {
+				t.Errorf("test points differ\nkuhl:\n%s\nnode:\n%s",
+					strings.Join(points, "\n"), strings.Join(nodePoints, "\n"))
+			}
+		})
 	}
 }

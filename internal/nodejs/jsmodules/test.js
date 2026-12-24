@@ -1,248 +1,293 @@
 'use strict';
 
-// node:test, the runner packages use for their own tests. Sequential by design:
-// one test after the other, subtests awaited, hooks in order. What it does not
-// do yet is the reporter's depth (no nested TAP subtests as indented blocks),
-// concurrency, or snapshots - each of those is named in the README.
+// node:test, the runner packages use for their own tests. Loading the file
+// builds a tree (root suite -> suites and tests, hooks per suite); the run walks
+// it one node after the other and prints TAP shaped like node's: each node opens
+// with "# Subtest:", children are indented four spaces per level, and a node's
+// test point follows its children. Sequential by design: no concurrency, no
+// snapshots, no other reporters, no --test-only.
 
-var current = { children: [], hooks: {} };
+var assert = require('assert');
 
-function defaults() {
-  return { before: [], after: [], beforeEach: [], afterEach: [] };
+function Node(kind, name, options, fn, parent) {
+  this.kind = kind;
+  this.name = name;
+  this.options = options;
+  this.fn = fn;
+  this.parent = parent;
+  this.depth = parent ? parent.depth + 1 : -1;
+  this.children = [];
+  this.hooks = { before: [], after: [], beforeEach: [], afterEach: [] };
+  this.skip = options.skip;
+  this.todo = options.todo;
+  this.error = null;
+  this.cancelled = false;
+  this.blocked = null;
+  this.reported = 0;
+  this.asserts = 0;
+  this.subtests = [];
+  this.diagnostics = [];
 }
 
-function makeContext(record, parent) {
-  var ctx;
-  ctx = {
-    name: record.name,
-    diagnostic: function (message) {
-      record.diagnostics.push(String(message));
-    },
-    plan: function (n) {
-      record.planned = n;
-    },
-    // t.test awaits its subtest: the promise settles when the subtest is done,
-    // which is what `await t.test(...)` relies on.
-    test: function (name, options, fn) {
-      // A subtest starts when it is created, as in node: `await t.test(...)`
-      // would deadlock if the parent first had to finish. The parent's child
-      // phase skips what already ran.
-      var child = addTest(record.children, name, options, fn, record);
-      child.started = true;
-      return runRecord(child, makeContext(child, ctx));
-    },
-    todo: function (message) {
-      record.todo = message || true;
-    },
-    skip: function (message) {
-      record.skip = message || true;
-    }
-  };
-  if (parent) for (var k in parent) if (!(k in ctx)) ctx[k] = parent[k];
-  return ctx;
-}
+var root = new Node('suite', '<root>', {}, null, null);
+var current = root; // the suite whose describe callback is running
+var totals = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
+var startedAt = 0;
+var started = false;
+var done = false;
 
-function addTest(list, name, options, fn, parent) {
-  if (typeof options === 'function') { fn = options; options = undefined; }
-  options = options || {};
-  var record = {
-    name: String(name),
-    fn: fn,
-    options: options,
-    children: [],
-    diagnostics: [],
-    parent: parent || null,
-    skip: options.skip,
-    todo: options.todo,
-    failed: 0,
-    passed: 0
-  };
-  list.push(record);
-  return record;
-}
-
-function runHooks(hooks) {
-  var chain = Promise.resolve();
-  hooks.forEach(function (h) {
-    chain = chain.then(function () { return h(); });
-  });
-  return chain;
-}
-
-function runRecord(record, ctx) {
-  var started = Date.now();
-  if (record.skip) {
-    report(record, "ok", " # SKIP " + (typeof record.skip === 'string' ? record.skip : ""));
-    return Promise.resolve();
-  }
-  var body = Promise.resolve();
-  if (typeof record.fn === 'function') {
-    body = body.then(function () {
-      var out = record.fn(ctx);
-      if (out && typeof out.then === 'function') return out;
-      return undefined;
-    });
-  }
-  body = body.then(function () {
-    var chain = Promise.resolve();
-    record.children.forEach(function (child) {
-      if (child.started) return;
-      chain = chain.then(function () { return runRecord(child, makeContext(child, ctx)); });
-    });
-    return chain;
-  });
-  return body.then(function () {
-    if (record.todo) {
-      report(record, "ok", " # TODO " + (typeof record.todo === 'string' ? record.todo : ""));
-      return;
-    }
-    report(record, record.failed ? "not ok" : "ok", "");
-    totals.duration += Date.now() - started;
-  }, function (err) {
-    record.failed++;
-    totals.duration += Date.now() - started;
-    report(record, "not ok", "", err);
-  });
-}
-
-var totals = { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0, duration: 0 };
-
-function pad(n) { return String(n).padStart(3, " "); }
-
-function report(record, ok, suffix, err) {
-  totals.tests++;
-  if (ok === "ok") {
-    if (suffix.indexOf("SKIP") >= 0) totals.skipped++;
-    else if (suffix.indexOf("TODO") >= 0) totals.todo++;
-    else totals.pass++;
-  } else {
-    totals.fail++;
-  }
-  var line = ok + " " + totals.tests + " - " + record.name + suffix;
-  console.log(line);
-  if (err) {
-    var message = err && err.message ? err.message : String(err);
-    console.log("  ---");
-    console.log("  error: |");
-    String(message).split("\n").forEach(function (l) { console.log("    " + l); });
-    console.log("  ...");
-  }
-  record.diagnostics.forEach(function (d) {
-    console.log("  # " + d);
-  });
-}
-
-var root = { name: "", children: [], hooks: defaults(), entries: [] };
-
-function test(name, options, fn) {
-  var record = addTest(root.children, name, options, fn, null);
-  root.entries.push({ kind: "test", record: record });
-  return record;
-}
-test.skip = function (name, options, fn) {
-  if (typeof options === 'function') { fn = options; options = undefined; }
-  var record = addTest(root.children, name, Object.assign({}, options || {}, { skip: true }), fn, null);
-  root.entries.push({ kind: "test", record: record });
-  return record;
-};
-test.todo = function (name, options, fn) {
-  if (typeof options === 'function') { fn = options; options = undefined; }
-  var record = addTest(root.children, name, Object.assign({}, options || {}, { todo: true }), fn, null);
-  root.entries.push({ kind: "test", record: record });
-  return record;
-};
-test.only = test;
-
-function describe(name, options, fn) {
-  if (typeof options === 'function') { fn = options; options = undefined; }
-  var suite = { name: String(name), children: [], hooks: defaults(), parent: null, options: options || {} };
-  root.entries.push({ kind: "suite", suite: suite });
-  var previous = current;
-  current = suite;
-  try { fn(); } finally { current = previous; }
-  return suite;
-}
-describe.skip = function (name, options, fn) {
-  if (typeof options === 'function') { fn = options; options = undefined; }
-  var suite = { name: String(name), children: [], hooks: defaults(), skip: true };
-  root.entries.push({ kind: "suite", suite: suite });
-  return suite;
-};
-describe.only = describe;
-
-["before", "after", "beforeEach", "afterEach"].forEach(function (name) {
-  exports[name] = function (fn) { current.hooks[name].push(fn); };
+// The loop drained with tests still pending: node cancels them and still
+// prints the summary. abortPromise takes part in every race below.
+var aborted = null;
+var abortRun;
+var abortPromise = new Promise(function (_, reject) { abortRun = reject; });
+abortPromise.catch(function () {});
+process.on('beforeExit', function () {
+  if (!started || done || aborted) return;
+  aborted = cancellation('Promise resolution is still pending but the event loop has already resolved');
+  abortRun(aborted);
 });
 
-function it(name, options, fn) {
-  return addTest(current.children, name, options, fn, null);
+function cancellation(message) {
+  var err = new Error(message);
+  err.cancelled = true;
+  return err;
 }
-it.skip = function (name, options, fn) {
-  if (typeof options === 'function') { fn = options; options = undefined; }
-  return addTest(current.children, name, Object.assign({}, options || {}, { skip: true }), fn, null);
-};
-it.todo = it.skip;
-it.only = it;
 
-// run walks the tests registered so far: node starts them when the file ends.
-function run() {
-  console.log("TAP version 13");
-  var chain = Promise.resolve();
-  // Declarations run in file order: a suite sits where it was declared, and a
-  // test after it sees its hooks already run.
-  root.entries.forEach(function (entry) {
-    if (entry.kind === "test") {
-      chain = chain.then(function () { return runRecord(entry.record, makeContext(entry.record, null)); });
-      return;
-    }
-    var suite = entry.suite;
-    if (suite.skip) {
-      chain = chain.then(function () {
-        totals.tests++;
-        totals.skipped++;
-        console.log("ok " + totals.tests + " - " + suite.name + " # SKIP");
-      });
-      return;
-    }
-    chain = chain.then(function () {
-      return runHooks(suite.hooks.before).then(function () {
-        var inner = Promise.resolve();
-        suite.children.forEach(function (record) {
-          inner = inner.then(function () {
-            return runHooks(suite.hooks.beforeEach)
-              .then(function () { return runRecord(record, makeContext(record, null)); })
-              .then(function () { return runHooks(suite.hooks.afterEach); },
-                function () { return runHooks(suite.hooks.afterEach); });
-          });
-        });
-        return inner.then(function () { return runHooks(suite.hooks.after); });
-      });
-    });
+// args accepts node's shapes: (name, options, fn), (name, fn), (fn), (options, fn).
+function args(name, options, fn) {
+  if (typeof name === 'function') { fn = name; options = undefined; name = fn.name; }
+  else if (name && typeof name === 'object') { fn = options; options = name; name = fn && fn.name; }
+  else if (typeof options === 'function') { fn = options; options = undefined; }
+  return { name: String(name || '<anonymous>'), options: options || {}, fn: fn };
+}
+
+function print(depth, line) {
+  console.log('    '.repeat(Math.max(depth, 0)) + line);
+}
+
+// guard runs fn and settles with it, unless the run was aborted or the
+// timeout passed first; a timeout aborts the test's signal.
+function guard(fn, node, timeout) {
+  var timer;
+  var racers = [abortPromise, Promise.resolve().then(fn)];
+  if (timeout > 0 && timeout !== Infinity) {
+    racers.push(new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        var err = cancellation('test timed out after ' + timeout + 'ms');
+        if (node.controller) node.controller.abort(err);
+        reject(err);
+      }, timeout);
+    }));
+  }
+  return Promise.race(racers).finally(function () { clearTimeout(timer); });
+}
+
+function runHooks(list, ctx, node) {
+  return list.reduce(function (chain, hook) {
+    return chain.then(function () { return guard(function () { return hook(ctx); }, node); });
+  }, Promise.resolve());
+}
+
+// inherited collects a hook kind from every ancestor: beforeEach outermost
+// first, afterEach innermost first, as node runs them (subtests included).
+function inherited(node, kind) {
+  var lists = [];
+  for (var p = node.parent; p; p = p.parent) lists.push(p.hooks[kind]);
+  if (kind === 'beforeEach') lists.reverse();
+  return [].concat.apply([], lists);
+}
+
+function blockedBy(node) {
+  if (aborted) return aborted;
+  for (var p = node; p; p = p.parent) if (p.blocked) return p.blocked;
+  return null;
+}
+
+function fail(node, err) {
+  if (node.error) return;
+  node.error = err;
+  node.cancelled = !!(err && err.cancelled);
+}
+
+function failedChildren(node) {
+  var n = node.children.filter(function (c) { return c.error && !c.todo; }).length;
+  return n ? new Error(n + ' subtest' + (n > 1 ? 's' : '') + ' failed') : null;
+}
+
+function countingAssert(node) {
+  var out = {};
+  Object.keys(assert).forEach(function (k) {
+    if (typeof assert[k] !== 'function' || !/^[a-z]/.test(k)) return;
+    out[k] = function () {
+      node.asserts++;
+      return assert[k].apply(assert, arguments);
+    };
   });
-  return chain.then(function () {
-    console.log("1.." + totals.tests);
-    console.log("# tests " + totals.tests);
-    console.log("# suites " + root.entries.filter(function (e) { return e.kind === "suite"; }).length);
-    console.log("# pass " + totals.pass);
-    console.log("# fail " + totals.fail);
-    console.log("# cancelled 0");
-    console.log("# skipped " + totals.skipped);
-    console.log("# todo " + totals.todo);
-    console.log("# duration_ms " + totals.duration);
-    if (totals.fail > 0) process.exitCode = 1;
+  return out;
+}
+
+function makeContext(node) {
+  node.controller = new AbortController();
+  return {
+    name: node.name,
+    signal: node.controller.signal,
+    assert: countingAssert(node),
+    diagnostic: function (message) { node.diagnostics.push(String(message)); },
+    plan: function (n) { node.planned = n; },
+    todo: function (message) { node.todo = message === undefined ? true : message; },
+    skip: function (message) { node.skip = message === undefined ? true : message; },
+    after: function (fn) { node.hooks.after.push(fn); },
+    beforeEach: function (fn) { node.hooks.beforeEach.push(fn); },
+    afterEach: function (fn) { node.hooks.afterEach.push(fn); },
+    // A subtest starts when it is created: `await t.test(...)` would deadlock
+    // if the parent first had to finish. The parent waits for it either way.
+    // shortcut: subtests started without await run interleaved and their TAP
+    // lines mix; serialise them if a package relies on that.
+    test: function (name, options, fn) {
+      var a = args(name, options, fn);
+      var child = new Node('test', a.name, a.options, a.fn, node);
+      node.children.push(child);
+      var p = runTest(child);
+      node.subtests.push(p);
+      return p;
+    }
+  };
+}
+
+function runTest(node) {
+  print(node.depth, '# Subtest: ' + node.name);
+  var stop = blockedBy(node);
+  if (stop) fail(node, stop);
+  if (node.skip || stop) return Promise.resolve(finish(node));
+  var ctx = makeContext(node);
+  var onError = function (err) { fail(node, err); };
+  return runHooks(inherited(node, 'beforeEach'), ctx, node)
+    .then(function () { return guard(function () { return node.fn && node.fn(ctx); }, node, node.options.timeout); })
+    .then(function () { return Promise.all(node.subtests); })
+    .then(function () {
+      var err = failedChildren(node);
+      if (err) throw err;
+      var got = node.asserts + node.children.length;
+      if (node.planned !== undefined && got !== node.planned) {
+        throw new Error('plan expected ' + node.planned + ' assertions but received ' + got);
+      }
+    })
+    .catch(onError)
+    .then(function () { return runHooks(node.hooks.after, ctx, node); })
+    .catch(onError)
+    .then(function () { return runHooks(inherited(node, 'afterEach'), ctx, node); })
+    .catch(onError)
+    .then(function () { finish(node); });
+}
+
+function runSuite(suite) {
+  if (suite !== root) print(suite.depth, '# Subtest: ' + suite.name);
+  if (suite.skip) return Promise.resolve(finish(suite));
+  var ctx = { name: suite.name };
+  var setup = blockedBy(suite) ? Promise.resolve() : runHooks(suite.hooks.before, ctx, suite);
+  return setup
+    .catch(function (err) {
+      // node cancels every test of a suite whose before hook failed
+      suite.blocked = err;
+      err.cancelled = true;
+      fail(suite, err);
+    })
+    .then(function () {
+      return suite.children.reduce(function (chain, child) {
+        return chain.then(function () { return child.kind === 'suite' ? runSuite(child) : runTest(child); });
+      }, Promise.resolve());
+    })
+    .then(function () { return runHooks(suite.hooks.after, ctx, suite); })
+    .catch(function (err) { fail(suite, err); })
+    .then(function () {
+      var err = failedChildren(suite);
+      if (err) fail(suite, err);
+      if (suite !== root) finish(suite);
+    });
+}
+
+function directive(value) {
+  return typeof value === 'string' && value ? ' ' + value : '';
+}
+
+function finish(node) {
+  if (node.reported) print(node.depth + 1, '1..' + node.reported);
+  var suffix = node.skip ? ' # SKIP' + directive(node.skip) : node.todo ? ' # TODO' + directive(node.todo) : '';
+  print(node.depth, (node.error ? 'not ok ' : 'ok ') + ++node.parent.reported + ' - ' + node.name + suffix);
+  if (node.error) {
+    var message = node.error && node.error.message ? node.error.message : String(node.error);
+    print(node.depth, '  ---');
+    print(node.depth, '  error: |');
+    String(message).split('\n').forEach(function (l) { print(node.depth, '    ' + l); });
+    print(node.depth, '  ...');
+  }
+  node.diagnostics.forEach(function (d) { print(node.depth, '# ' + d); });
+
+  if (node.kind === 'suite') totals.suites++;
+  else {
+    totals.tests++;
+    if (node.skip) totals.skipped++;
+    else if (node.todo) totals.todo++;
+    else if (node.cancelled) totals.cancelled++;
+    else if (node.error) totals.fail++;
+    else totals.pass++;
+  }
+}
+
+// run walks the tree registered so far: node starts it when the file ends.
+function run() {
+  if (started) return Promise.resolve();
+  started = true;
+  startedAt = Date.now();
+  console.log('TAP version 13');
+  return runSuite(root).then(function () {
+    done = true;
+    print(0, '1..' + root.reported);
+    Object.keys(totals).forEach(function (k) { console.log('# ' + k + ' ' + totals[k]); });
+    console.log('# duration_ms ' + (Date.now() - startedAt));
+    if (totals.fail > 0 || totals.cancelled > 0) process.exitCode = 1;
   });
 }
+
+function test(name, options, fn) {
+  var a = args(name, options, fn);
+  current.children.push(new Node('test', a.name, a.options, a.fn, current));
+}
+
+function describe(name, options, fn) {
+  var a = args(name, options, fn);
+  var suite = new Node('suite', a.name, a.options, a.fn, current);
+  current.children.push(suite);
+  var previous = current;
+  current = suite;
+  try { if (typeof a.fn === 'function') a.fn({ name: suite.name }); } finally { current = previous; }
+}
+
+[test, describe].forEach(function (register) {
+  ['skip', 'todo'].forEach(function (flag) {
+    register[flag] = function (name, options, fn) {
+      var a = args(name, options, fn);
+      var extra = {};
+      extra[flag] = true;
+      register(a.name, Object.assign({}, a.options, extra), a.fn);
+    };
+  });
+  register.only = register;
+});
+
+['before', 'after', 'beforeEach', 'afterEach'].forEach(function (kind) {
+  exports[kind] = function (fn) { current.hooks[kind].push(fn); };
+});
 
 // The file itself is the test file: registration happens as it loads, and the
 // run starts after the last synchronous statement. A 0 ms timer is the seam:
 // node's runner starts in the same place.
-setTimeout(function () {
-  run();
-}, 0);
+setTimeout(run, 0);
 
 exports.test = test;
+exports.it = test;
 exports.describe = describe;
-exports.it = it;
 exports.suite = describe;
 exports.run = run;
 exports.default = test;
