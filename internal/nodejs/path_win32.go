@@ -174,12 +174,6 @@ func winResolveRoot(path string) (device string, rootEnd int, isAbsolute bool) {
 // "\\server\share", or nothing), the index where the body starts, and whether
 // the path is absolute and whether a separator followed the device or the
 // leading "\".
-// isDriveLetter reports whether b is an ASCII letter, which is what a drive
-// name starts with.
-func isDriveLetter(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-}
-
 func winDevice(p string) (device string, rootEnd int, absolute, rootSep bool) {
 	if len(p) == 0 {
 		return "", 0, false, false
