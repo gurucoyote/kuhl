@@ -283,11 +283,18 @@ function describe(name, options, fn) {
 // The file itself is the test file: registration happens as it loads, and the
 // run starts after the last synchronous statement. A 0 ms timer is the seam:
 // node's runner starts in the same place.
-setTimeout(run, 0);
+// Only a file that registered something gets a report: node prints nothing
+// for a bare require("node:test").
+setTimeout(function () { if (root.children.length) run(); }, 0);
 
-exports.test = test;
-exports.it = test;
-exports.describe = describe;
-exports.suite = describe;
-exports.run = run;
-exports.default = test;
+// As in node, the module is the test function itself, carrying the rest.
+var hooks = {};
+['before', 'after', 'beforeEach', 'afterEach'].forEach(function (kind) { hooks[kind] = exports[kind]; });
+module.exports = Object.assign(test, hooks, {
+  test: test,
+  it: test,
+  describe: describe,
+  suite: describe,
+  run: run,
+  default: test
+});
