@@ -163,9 +163,6 @@ func routeUncaughtTo(host *liveHost, p *processState) {
 
 // emit calls the handlers for name with one argument, on the loop goroutine.
 func (p *processState) emit(name string, arg any) {
-	set := p.signals()
-	set.mu.Lock()
-	set.mu.Unlock()
 	for _, fn := range p.handlersFor(name) {
 		if _, err := fn(goja.Undefined(), p.rt.ToValue(arg)); err != nil {
 			panic(err)
