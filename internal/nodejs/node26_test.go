@@ -109,6 +109,24 @@ func TestGlob(t *testing.T) {
 	wantLines(t, r.stdout, lines)
 }
 
+// TestStreamModes: objectMode counts chunks, setEncoding decodes across chunk
+// borders, a 'readable' listener pulls the stream; also run against node.
+func TestStreamModes(t *testing.T) {
+	r := run(t, testdata, "stream_modes.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	wantLines(t, r.stdout, []string{
+		"objahead 5 str 5 push true",
+		"split \"\u20acx|\" 3",
+		"late string \"h\u00e9llo\" 0",
+		"flowing false",
+		"readable abc true",
+		"objreadable 1,2,3",
+		"iterate p q,s",
+	})
+}
+
 func TestWebSocketGlobal(t *testing.T) {
 	r := run(t, testdata, "websocket_global.js")
 	if r.code != 0 {

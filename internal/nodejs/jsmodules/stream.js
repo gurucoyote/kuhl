@@ -8,6 +8,7 @@
 // already has.
 
 var EventEmitter = require('events');
+var StringDecoder = require('string_decoder').StringDecoder;
 
 function noop() {}
 
@@ -56,6 +57,11 @@ function initReadable(self, options) {
       ? options.highWaterMark
       : (options.objectMode ? 16 : DEFAULT_HWM),
     encoding: options.encoding || null,
+    // With an encoding the buffer holds strings and the decoder keeps the
+    // bytes of a character split across chunks.
+    decoder: options.encoding ? new StringDecoder(options.encoding) : null,
+    readableListening: false,
+    emittedReadable: false,
     buffer: [],
     head: 0, // buffer[head] is the next chunk: shift() is O(n) in goja
     length: 0,
@@ -87,22 +93,58 @@ function shouldFlow(state) {
   return state && (!state.ended || (state.buffer && state.buffer.length > 0));
 }
 
+// chunkLen is what a chunk adds to readableLength: one per chunk in
+// objectMode, bytes or characters otherwise.
+function chunkLen(state, chunk) {
+  return state.objectMode ? 1 : chunk.length;
+}
+
+// listenerAdded starts what a new listener asks for: 'data' makes the stream
+// flow, 'readable' stops it flowing and pulls it with read() instead.
+// shortcut: removing the last 'readable' listener does not resume the stream,
+// as node does; add it when a package relies on it.
+function listenerAdded(self, name) {
+  var state = self._readableState;
+  if (name === 'data' && shouldFlow(state)) {
+    self.resume();
+  } else if (name === 'readable' && state && !state.endEmitted) {
+    state.readableListening = true;
+    state.flowing = false;
+    state.emittedReadable = false;
+    if (bufLen(state) > 0) {
+      emitReadable(self);
+    } else if (!state.reading) {
+      process.nextTick(function () { self.read(0); });
+    }
+  }
+}
+
 Readable.prototype.on = function on(name, fn) {
   EventEmitter.prototype.on.call(this, name, fn);
-  if (name === 'data' && shouldFlow(this._readableState)) {
-    this.resume();
-  }
+  listenerAdded(this, name);
   return this;
 };
 Readable.prototype.addListener = Readable.prototype.on;
 
 Readable.prototype.once = function once(name, fn) {
   EventEmitter.prototype.once.call(this, name, fn);
-  if (name === 'data' && shouldFlow(this._readableState)) {
-    this.resume();
-  }
+  listenerAdded(this, name);
   return this;
 };
+
+// emitReadable tells a 'readable' listener on the next tick that data (or the
+// end) is there; one event per tick, however many chunks arrived.
+function emitReadable(self) {
+  var state = self._readableState;
+  if (state.emittedReadable || state.destroyed) return;
+  state.emittedReadable = true;
+  process.nextTick(function () {
+    state.emittedReadable = false;
+    if (!state.destroyed && !state.endEmitted && (bufLen(state) > 0 || state.ended)) {
+      self.emit('readable');
+    }
+  });
+}
 
 Readable.prototype.push = function push(chunk, encoding) {
   var state = this._readableState;
@@ -110,7 +152,14 @@ Readable.prototype.push = function push(chunk, encoding) {
     throw new Error('stream.push() after EOF');
   }
   if (chunk === null) {
+    var tail = state.decoder ? state.decoder.end() : '';
+    if (tail) {
+      state.buffer.push(tail);
+      state.length += tail.length;
+    }
     state.ended = true;
+    if (state.readableListening) emitReadable(this);
+    if (state.flowing) scheduleFlow(this);
     maybeEnd(this);
     return false;
   }
@@ -120,17 +169,22 @@ Readable.prototype.push = function push(chunk, encoding) {
     chunk = toBuffer(chunk, encoding);
   } else if (!state.objectMode) {
     chunk = toBuffer(chunk, encoding);
-    if (state.encoding) chunk = chunk.toString(state.encoding);
+    if (state.decoder) chunk = state.decoder.write(chunk);
   }
 
-  state.buffer.push(chunk);
-  state.length += chunk.length;
+  // A decoder that holds back a partial character answers '': nothing to buffer.
+  if (state.objectMode || chunk.length > 0) {
+    state.buffer.push(chunk);
+    state.length += chunkLen(state, chunk);
+  }
   // push answers the outstanding _read, so the flag is cleared here; whatever
   // is still missing below highWaterMark is asked for again.
   state.reading = false;
 
   if (state.flowing) {
     scheduleFlow(this);
+  } else if (state.readableListening && bufLen(state) > 0) {
+    emitReadable(this);
   }
   if (state.length < state.highWaterMark) maybeReadMore(this);
   return state.length < state.highWaterMark && !state.ended;
@@ -139,10 +193,13 @@ Readable.prototype.push = function push(chunk, encoding) {
 Readable.prototype.unshift = function unshift(chunk) {
   var state = this._readableState;
   if (chunk === null) return;
-  if (!state.objectMode) chunk = toBuffer(chunk);
+  if (!state.objectMode) {
+    chunk = toBuffer(chunk);
+    if (state.decoder) chunk = chunk.toString(state.encoding);
+  }
   if (state.head > 0) state.buffer[--state.head] = chunk;
   else state.buffer.unshift(chunk);
-  state.length += chunk.length;
+  state.length += chunkLen(state, chunk);
   if (state.flowing) scheduleFlow(this);
 };
 
@@ -231,7 +288,7 @@ function flow(self) {
   var state = self._readableState;
   while (state.flowing && bufLen(state) > 0) {
     var chunk = bufShift(state);
-    state.length -= chunk.length;
+    state.length -= chunkLen(state, chunk);
     self.emit('data', chunk);
   }
   if (state.ended) {
@@ -253,21 +310,38 @@ Readable.prototype.read = function read(n) {
     if (bufLen(state) === 0) callRead(this, state.highWaterMark);
     return null;
   }
-  if (bufLen(state) === 0) {
-    if (state.ended) {
-      maybeEnd(this);
-      return null;
-    }
-    callRead(this, n === undefined ? state.highWaterMark : n);
-    if (bufLen(state) === 0) return null;
+  if (bufLen(state) === 0 && state.ended) {
+    maybeEnd(this);
+    return null;
   }
+  // As node: ask the source first when this read would leave the buffer below
+  // the mark, so a synchronous source refills before the chunk is taken.
+  var taking = state.objectMode ? 1 : (n === undefined || n === null ? state.length : n);
+  if (state.length === 0 || state.length - taking < state.highWaterMark) {
+    callRead(this, state.highWaterMark);
+  }
+  if (bufLen(state) === 0) return null;
   if (state.objectMode) {
     var item = bufShift(state);
-    state.length -= item.length !== undefined ? item.length : 1;
+    state.length -= 1;
+    if (state.length < state.highWaterMark) maybeReadMore(this);
     return item;
   }
   if (n === undefined || n === null || n >= state.length) {
     return this.readAll(true);
+  }
+  if (state.decoder) {
+    var str = '';
+    while (bufLen(state) > 0 && str.length < n) {
+      var part = state.buffer[state.head];
+      var want = n - str.length;
+      str += part.slice(0, want);
+      if (want >= part.length) bufShift(state);
+      else state.buffer[state.head] = part.slice(want);
+    }
+    state.length -= str.length;
+    if (state.length < state.highWaterMark) maybeReadMore(this);
+    return str;
   }
   var out = Buffer.alloc(n);
   var at = 0;
@@ -295,6 +369,7 @@ Readable.prototype.readAll = function readAll(asBuffer) {
   state.head = 0;
   state.length = 0;
   if (state.objectMode || parts.length === 1) return parts[0];
+  if (state.decoder) return parts.join('');
   var total = 0, i;
   for (i = 0; i < parts.length; i++) total += parts[i].length;
   var out = Buffer.alloc(total), at = 0;
@@ -322,8 +397,18 @@ Readable.prototype.isPaused = function isPaused() {
   return this._readableState.flowing === false;
 };
 
+// setEncoding decodes from now on and turns what is buffered into a string too.
 Readable.prototype.setEncoding = function setEncoding(encoding) {
-  this._readableState.encoding = encoding;
+  var state = this._readableState;
+  var decoder = new StringDecoder(encoding);
+  state.encoding = decoder.encoding;
+  state.decoder = decoder;
+  if (!state.objectMode && bufLen(state) > 0) {
+    var text = decoder.write(Buffer.concat(state.buffer.slice(state.head)));
+    state.buffer = text ? [text] : [];
+    state.head = 0;
+    state.length = text.length;
+  }
   return this;
 };
 
@@ -391,8 +476,10 @@ function asyncIterator() {
   // waits for an end that has been and gone.
   var state = stream._readableState;
   if (state) {
-    if (state.buffer && state.buffer.length) {
-      queue = state.buffer.splice(0, state.buffer.length);
+    if (state.buffer && bufLen(state) > 0) {
+      queue = state.buffer.slice(state.head);
+      state.buffer = [];
+      state.head = 0;
       state.length = 0;
     }
     if (state.ended) ended = true;
