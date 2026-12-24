@@ -1,7 +1,7 @@
-// Where node 22 (undici) parts from the WHATWG spec, kuhl follows the spec, so
-// this script is not compared with node: close() while connecting and a
-// rejected handshake fire error and close 1006 (node fires no close), and a
-// 64-bit frame length above 2^53 is refused (node waits for the payload).
+// Where node 22 parted from the WHATWG spec (22.20: no close on a rejected
+// handshake, readyState 0; node 24: readyState 3 on a 64-bit frame error), the
+// spec is the expectation. node 22.24 matches this output line for line.
+// A 64-bit frame length above 2^53 is refused (node waits for the payload).
 var http = require("http");
 var crypto = require("crypto");
 

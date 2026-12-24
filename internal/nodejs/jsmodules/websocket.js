@@ -99,6 +99,7 @@ function WebSocket(url, protocols) {
   this._fragments = null;
   this._fragmentOp = 0;
   this._closeSent = false;
+  this._opened = false;
 
   var secure = parsed.protocol === 'wss:';
   var lib = secure ? require('https') : http;
@@ -147,6 +148,7 @@ function WebSocket(url, protocols) {
     }
     socket = sock;
     self.protocol = chosen;
+    self._opened = true;
     self.readyState = OPEN;
     sock.on('data', function (chunk) { self._receive(chunk); });
     sock.on('close', function () { self._closed(1006, '', false); });
@@ -271,9 +273,18 @@ WebSocket.prototype.close = function (code, reason) {
   this._socket().write(encodeFrame(8, payload));
 };
 
+// _fail reports a failed connection or a broken stream. Before the socket was
+// open node 22.24 sets readyState to CLOSED before the error event, then fires
+// close 1006; after open the error still sees OPEN, and close follows.
 WebSocket.prototype._fail = function (err) {
   if (this.readyState === CLOSED) return;
+  var beforeOpen = !this._opened;
+  if (beforeOpen) this.readyState = CLOSED;
   this._emit('error', { error: err, message: err && err.message });
+  if (beforeOpen) {
+    this._emit('close', { code: 1006, reason: '', wasClean: false });
+    return;
+  }
   this._closed(1006, '', false);
 };
 

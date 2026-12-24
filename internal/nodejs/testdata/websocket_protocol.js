@@ -279,8 +279,8 @@ server.listen(0, "127.0.0.1", function () {
       ws.onopen = function () { log("protocol", ws.protocol); ws.close(); };
     });
   }).then(function () {
-    // A failed handshake: node 22 fires error but no close event (the spec
-    // asks for close 1006 too), so the close is not printed here.
+    // A failed handshake: node 22.24 sets readyState to CLOSED and fires error
+    // (the close event is checked in websocket_spec.js, not printed here).
     return new Promise(function (resolve) {
       var ws = new WebSocket(base + "/proto?answer=c", ["a", "b"]);
       ws.onopen = function () { console.log("proto-bad: open (must not happen)"); };

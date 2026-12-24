@@ -225,7 +225,7 @@ func TestWebSocketProtocol(t *testing.T) {
 		`blob: blob text bin`,
 		`proto: protocol b`,
 		`proto: close 1005 "" wasClean true readyState 3`,
-		`proto-bad: error event, readyState 0`,
+		`proto-bad: error event, readyState 3`,
 		`proto-bad: protocol "" open false`,
 		`bad-ctrl-len: error event, readyState 1`,
 		`bad-ctrl-len: close 1006 "" wasClean false readyState 3`,
@@ -252,9 +252,9 @@ func TestWebSocketSpec(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}
 	wantLines(t, r.stdout, []string{
-		"connecting: error, readyState 2",
+		"connecting: error, readyState 3",
 		"connecting: close 1006 wasClean false readyState 3",
-		"proto: error, readyState 0",
+		"proto: error, readyState 3",
 		"proto: close 1006 wasClean false readyState 3",
 		"huge: open",
 		"huge: error, readyState 1",
