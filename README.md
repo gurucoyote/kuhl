@@ -750,10 +750,15 @@ das auch.
 
 ### Mittel
 
-- `WebSocket` als Client fehlt. Weg: der Handshake ist ein HTTP-Request mit
-  `Upgrade`, die Frames sind RFC 6455 über die bestehende Socket-Schicht; für
-  CDP gegen einen Browser ist das der fehlende Baustein, und chen und roderik
-  zeigen in Go, wie es geht. Eine Woche, mit Test gegen einen echten Browser.
+- `process.on("uncaughtException")` und `process.emit` fehlen: ein Fehler aus
+  einem Timer oder Listener beendet den Lauf, ein Handler fängt ihn nicht.
+  Auch WebSocket und EventTarget können Fehler deshalb nicht an einen solchen
+  Handler weitergeben. Weg: `process` als EventEmitter, die Loop-Fehler über
+  `emit("uncaughtException")` leiten, erst wenn niemand hört, abbrechen.
+- `generateKeyPairSync` für RSA unter 1024 Bit sagt ab
+  (`ERR_CRYPTO_OPERATION_FAILED`), weil Go 1.24+ solche Schlüssel verweigert;
+  node erzeugt sie. PSS mit `saltLength: 0` sagt ebenfalls ab: Go kann mit
+  leerem Salz nicht signieren.
 - `node:sqlite` Sessions und Erweiterungen, siehe oben.
 - Fehlertexte und `code`-Felder sind an vielen Stellen ähnlich, aber nicht
   gleich; ein Skript, das `err.code` verzweigt, merkt das. Weg: die Tabelle aus
