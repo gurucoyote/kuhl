@@ -64,3 +64,25 @@ func TestFetchLikeNode(t *testing.T) {
 		t.Fatalf("fetch differs\n--- node\n%s\n--- kuhl\n%s", fromNode, fromKuhl)
 	}
 }
+
+// fetch honours HTTP_PROXY and NO_PROXY (README, "Offene Lücken"); http and
+// https do not, as in node.
+func TestFetchHonoursProxyEnvironment(t *testing.T) {
+	var proxied []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = append(proxied, r.URL.String())
+		_, _ = io.WriteString(w, "via-proxy")
+	}))
+	defer proxy.Close()
+
+	script := `fetch("http://kuhl-proxy-probe.invalid/x").then(r => r.text()).then(t => console.log("body=" + t), e => console.log("failed"));`
+	r := runEnv(t, testdata, []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=", "NO_PROXY=", "no_proxy="}, "-e", script)
+	if strings.TrimSpace(r.stdout) != "body=via-proxy" || len(proxied) != 1 || proxied[0] != "http://kuhl-proxy-probe.invalid/x" {
+		t.Fatalf("with HTTP_PROXY: stdout %q, proxy saw %v (stderr %q)", r.stdout, proxied, r.stderr)
+	}
+
+	r = runEnv(t, testdata, []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=", "NO_PROXY=kuhl-proxy-probe.invalid", "no_proxy="}, "-e", script)
+	if strings.TrimSpace(r.stdout) != "failed" || len(proxied) != 1 {
+		t.Fatalf("with NO_PROXY: stdout %q, proxy saw %v (stderr %q)", r.stdout, proxied, r.stderr)
+	}
+}

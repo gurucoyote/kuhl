@@ -68,4 +68,14 @@ func TestDoFetchReusesConnections(t *testing.T) {
 	if got := newConns.Load(); got != 1 {
 		t.Fatalf("expected 1 TCP connection reused across two fetches, got %d", got)
 	}
+	// The pool that kept it is fetchTransport's: emptying it forces a new
+	// connection. Any other transport (http.DefaultTransport, one per call)
+	// would not notice.
+	fetchTransport.CloseIdleConnections()
+	if _, err := doFetch(srv.URL, "GET", nil, nil, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := newConns.Load(); got != 2 {
+		t.Fatalf("after emptying fetchTransport's pool: %d connections, want 2", got)
+	}
 }

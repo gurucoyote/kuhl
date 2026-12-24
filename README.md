@@ -732,8 +732,10 @@ das auch.
   offen, modernc.org/sqlite kann beides nicht.
 - `fetch`: kein HTTP/2; HTTP/2 wird ohne `golang.org/x/net` nichts. Einen
   Proxy nimmt `fetch` schon heute aus `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`
-  (Go's Standard-Transport; node 22 tut das nicht, node 24 erst mit
-  `NODE_USE_ENV_PROXY=1`), `http`/`https` nehmen keinen, wie node. Einen
+  (`http.ProxyFromEnvironment`; node 22 tut das nicht, node 24 erst mit
+  `NODE_USE_ENV_PROXY=1`; durch einen Proxy spricht HTTPS das TLS von Go statt
+  Chromes ClientHello), `http`/`https` nehmen keinen, wie node
+  (`TestFetchHonoursProxyEnvironment`). Einen
   Cookie-Jar hat node's `fetch` auch nicht, er fehlt also nicht.
 - `perf_hooks` hat nur `performance` (dasselbe Objekt wie das globale);
   `PerformanceObserver`, `monitorEventLoopDelay` und `createHistogram` fehlen,

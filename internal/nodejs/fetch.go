@@ -29,8 +29,16 @@ var fetchMaxBody int64 = 64 << 20
 
 // fetchTransport is shared across all fetch requests so connections are
 // pooled and reused; each request builds only its own http.Client around it
-// because timeout and redirect policy differ per call.
-var fetchTransport = browserhttp.NewTransport()
+// because timeout and redirect policy differ per call. It takes its proxy from
+// HTTP_PROXY/HTTPS_PROXY/NO_PROXY like Go's default transport (the README
+// promises that for fetch; http and https take none, as in node). Through a
+// proxy, net/http does the TLS after CONNECT itself, so that hop presents Go's
+// ClientHello, not browserhttp's Chrome one.
+var fetchTransport = func() *http.Transport {
+	t := browserhttp.NewTransport()
+	t.Proxy = http.ProxyFromEnvironment
+	return t
+}()
 
 func installFetch(rt *goja.Runtime) {
 	_ = rt.Set("__kuhlFetch", map[string]any{
