@@ -24,19 +24,31 @@ type globHit struct {
 }
 
 // globMatch expands braces, then walks the filesystem for every alternative.
-func globMatch(pattern, cwd string, exclude func(string) bool) ([]globHit, error) {
+// exclude, when set, is asked about every hit and every directory above it:
+// an excluded directory takes everything below it along, as in node.
+func globMatch(pattern, cwd string, exclude func(globHit) bool) ([]globHit, error) {
 	var hits []globHit
 	seen := map[string]bool{}
+	excluded := map[string]bool{}
+	var isExcluded func(h globHit) bool
+	isExcluded = func(h globHit) bool {
+		if v, ok := excluded[h.path]; ok {
+			return v
+		}
+		v := exclude(h)
+		if parent := filepath.Dir(h.path); !v && parent != h.path && parent != "." {
+			v = isExcluded(globHit{path: parent, isDir: true})
+		}
+		excluded[h.path] = v
+		return v
+	}
 	for _, alt := range expandBraces(pattern) {
 		found, err := globWalk(alt, cwd)
 		if err != nil {
 			return nil, err
 		}
 		for _, h := range found {
-			if exclude != nil && exclude(h.path) {
-				continue
-			}
-			if seen[h.path] {
+			if seen[h.path] || exclude != nil && isExcluded(h) {
 				continue
 			}
 			seen[h.path] = true
@@ -105,8 +117,11 @@ func splitTopLevel(body string) []string {
 	return append(parts, body[start:])
 }
 
-// globWalk matches one brace-free pattern against the tree.
+// globWalk matches one brace-free pattern against the tree. Hits keep the
+// literal leading segments of the pattern ("sub/*.txt" answers "sub/d.txt"),
+// cleaned like path.join does.
 func globWalk(pattern, cwd string) ([]globHit, error) {
+	// node 22 reads a backslash as a separator on every platform, not as an escape.
 	pattern = strings.ReplaceAll(pattern, "\\", "/")
 	abs := strings.HasPrefix(pattern, "/")
 	root := "/"
@@ -119,8 +134,13 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 	} else if abs {
 		pattern = strings.TrimPrefix(pattern, "/")
 	}
+	// A trailing slash asks for directories only.
+	dirsOnly := strings.HasSuffix(pattern, "/")
+	pattern = strings.TrimRight(pattern, "/")
+	if pattern == "" {
+		return nil, nil
+	}
 	sep := string(filepath.Separator)
-	display := pattern
 	segs := strings.Split(pattern, "/")
 	// Leading segments without a wildcard are the base; everything after is
 	// matched while walking.
@@ -130,51 +150,65 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 	}
 	at := 0
 	for at < len(segs)-1 && !hasMagic(segs[at]) {
-		base = filepath.Join(base, segs[at])
 		at++
 	}
-	rest := segs[at:]
-	if len(rest) == 0 {
-		return nil, nil
+	prefix := filepath.Join(segs[:at]...)
+	base = filepath.Join(base, prefix)
+	if prefix == "." {
+		prefix = ""
 	}
+	rest := segs[at:]
 
 	var hits []globHit
-	// A bare "**" also answers with ".": it matches the directory it started in.
-	if display == "**" || display == "./**" {
-		hits = append(hits, globHit{path: ".", isDir: true})
+	add := func(path string, isDir, isLink bool) {
+		if isDir || !dirsOnly {
+			hits = append(hits, globHit{path: path, isDir: isDir, isLink: isLink})
+		}
 	}
-	var walk func(dir, shown string, rest []string) error
-	walk = func(dir, shown string, rest []string) error {
+	join := func(shown, name string) string {
+		if shown == "" {
+			return name
+		}
+		return shown + sep + name
+	}
+	// afterGlobstar: node 22 lets neither ** nor the segment right after it
+	// match a name that starts with a dot ("**/.d*" finds nothing).
+	var walk func(dir, shown string, rest []string, afterGlobstar bool) error
+	walk = func(dir, shown string, rest []string, afterGlobstar bool) error {
 		if len(rest) == 0 {
 			return nil
 		}
 		seg := rest[0]
 		last := len(rest) == 1
 		if seg == "**" {
-			// ** may match no directory at all ...
-			if err := walk(dir, shown, rest[1:]); err != nil {
+			// ** may match no directory at all: at the end of the pattern that
+			// answers the directory itself ("**" gives ".", "sub/**" gives "sub"),
+			// otherwise the next segment is tried here ...
+			if last {
+				if shown == "" {
+					add(".", true, false)
+				} else {
+					add(shown, true, false)
+				}
+			} else if err := walk(dir, shown, rest[1:], true); err != nil {
 				return err
 			}
 			entries, err := os.ReadDir(dir)
 			if err != nil {
 				return nil
 			}
+			// ... or one directory more, and then itself again.
 			for _, e := range entries {
-				child := filepath.Join(dir, e.Name())
-				childShown := e.Name()
-				if shown != "" {
-					childShown = shown + sep + e.Name()
+				if strings.HasPrefix(e.Name(), ".") {
+					continue
 				}
-				// ... or one entry below, and then itself again: a bare ** reports
-				// what is there, a ** with more segments only walks through
-				// directories and lets the next segment decide.
-				if last {
-					hits = append(hits, globHit{path: childShown, isDir: e.IsDir(), isLink: e.Type()&os.ModeSymlink != 0})
-				}
+				childShown := join(shown, e.Name())
 				if e.IsDir() {
-					if err := walk(child, childShown, rest); err != nil {
+					if err := walk(filepath.Join(dir, e.Name()), childShown, rest, false); err != nil {
 						return err
 					}
+				} else if last {
+					add(childShown, false, e.Type()&os.ModeSymlink != 0)
 				}
 			}
 			return nil
@@ -183,38 +217,36 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 		if err != nil {
 			return err
 		}
+		// A dotfile needs the dot spelled out: "*" and "?" do not match it.
+		hideDots := afterGlobstar || strings.HasPrefix(seg, "*") || strings.HasPrefix(seg, "?")
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return nil
 		}
 		for _, e := range entries {
-			if !re.MatchString(e.Name()) {
+			if hideDots && strings.HasPrefix(e.Name(), ".") || !re.MatchString(e.Name()) {
 				continue
 			}
-			child := filepath.Join(dir, e.Name())
-			childShown := e.Name()
-			if shown != "" {
-				childShown = shown + sep + e.Name()
-			}
+			childShown := join(shown, e.Name())
 			if last {
-				hits = append(hits, globHit{path: childShown, isDir: e.IsDir(), isLink: e.Type()&os.ModeSymlink != 0})
+				add(childShown, e.IsDir(), e.Type()&os.ModeSymlink != 0)
 				continue
 			}
 			if e.IsDir() {
-				if err := walk(child, childShown, rest[1:]); err != nil {
+				if err := walk(filepath.Join(dir, e.Name()), childShown, rest[1:], false); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	if err := walk(base, "", rest); err != nil {
+	if err := walk(base, prefix, rest, false); err != nil {
 		return nil, err
 	}
 	// An absolute pattern answers absolute paths, as node does.
 	if abs {
 		for i := range hits {
-			hits[i].path = filepath.Join(base, hits[i].path)
+			hits[i].path = filepath.Join(root, hits[i].path)
 		}
 	}
 	return hits, nil
@@ -254,7 +286,13 @@ func segmentRegexp(seg string) (*regexp.Regexp, error) {
 			b.WriteString("[" + class + "]")
 			i += end
 		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
+			// Copy the literal run whole: a byte at a time would split UTF-8.
+			n := strings.IndexAny(seg[i:], "*?[")
+			if n < 0 {
+				n = len(seg) - i
+			}
+			b.WriteString(regexp.QuoteMeta(seg[i : i+n]))
+			i += n - 1
 		}
 	}
 	b.WriteString("$")

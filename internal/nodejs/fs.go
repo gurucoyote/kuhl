@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -1105,22 +1104,60 @@ func realPath(p string) (string, error) {
 func globResult(rt *goja.Runtime, pattern string, optsVal goja.Value) goja.Value {
 	cwd := ""
 	withTypes := false
-	var exclude func(string) bool
+	var excludeVal goja.Value
 	if optsVal != nil && !goja.IsUndefined(optsVal) && !goja.IsNull(optsVal) {
 		o := optsVal.ToObject(rt)
 		if v := o.Get("cwd"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
 			cwd = v.String()
 		}
 		withTypes = truthy(o.Get("withFileTypes"))
-		if fn, ok := goja.AssertFunction(o.Get("exclude")); ok {
-			exclude = func(p string) bool {
-				out, err := fn(goja.Undefined(), rt.ToValue(p))
-				return err == nil && truthy(out)
-			}
-		}
+		excludeVal = o.Get("exclude")
 	}
+	// A Dirent's parentPath is the hit's directory joined onto the cwd option as
+	// given (relative stays relative), or the absolute directory of an absolute hit.
+	parentBase := cwd
 	if cwd == "" {
 		cwd = cwdForGlob()
+		parentBase = "."
+	}
+	toDirent := func(h globHit) *goja.Object {
+		parent := filepath.Dir(h.path)
+		if !filepath.IsAbs(h.path) {
+			parent = filepath.Join(parentBase, parent)
+		}
+		d := dirent(rt, filepath.Base(h.path), h.isDir, h.isLink)
+		_ = d.Set("parentPath", parent)
+		_ = d.Set("path", parent)
+		return d
+	}
+	var exclude func(globHit) bool
+	if fn, ok := goja.AssertFunction(excludeVal); ok {
+		// A throwing exclude counts as "keep", as in node 22.
+		exclude = func(h globHit) bool {
+			arg := rt.ToValue(h.path)
+			if withTypes {
+				arg = toDirent(h)
+			}
+			out, err := fn(goja.Undefined(), arg)
+			return err == nil && truthy(out)
+		}
+	} else if excludeVal != nil && !goja.IsUndefined(excludeVal) && !goja.IsNull(excludeVal) {
+		// An array of globs: a hit goes when one of them matches it.
+		var patterns []string
+		if obj, ok := excludeVal.(*goja.Object); !ok || obj.ClassName() != "Array" || rt.ExportTo(excludeVal, &patterns) != nil {
+			panic(newTypeErrorCode(rt, `The "options.exclude" property must be of type function or string[]. Received `+excludeVal.String(), "ERR_INVALID_ARG_TYPE"))
+		}
+		drop := map[string]bool{}
+		for _, p := range patterns {
+			found, err := globMatch(p, cwd, nil)
+			if err != nil {
+				panic(rt.NewGoError(err))
+			}
+			for _, h := range found {
+				drop[h.path] = true
+			}
+		}
+		exclude = func(h globHit) bool { return drop[h.path] }
 	}
 	hits, err := globMatch(pattern, cwd, exclude)
 	if err != nil {
@@ -1128,15 +1165,11 @@ func globResult(rt *goja.Runtime, pattern string, optsVal goja.Value) goja.Value
 	}
 	out := make([]any, 0, len(hits))
 	for _, h := range hits {
-		if !withTypes {
+		if withTypes {
+			out = append(out, toDirent(h))
+		} else {
 			out = append(out, h.path)
-			continue
 		}
-		name := h.path
-		if i := strings.LastIndex(name, "/"); i >= 0 {
-			name = name[i+1:]
-		}
-		out = append(out, dirent(rt, name, h.isDir, h.isLink))
 	}
 	return rt.ToValue(out)
 }
