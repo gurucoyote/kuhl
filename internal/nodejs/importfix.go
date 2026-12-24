@@ -1,6 +1,8 @@
 package nodejs
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -22,10 +24,11 @@ const dynamicImportName = "__kuhlImport"
 //
 // import() resolves through require(): a core module or a package that loads
 // already loads the same way for both, and the result is shaped like a module
-// namespace ({ default: exports, ...named }). What it is not is an ES module
-// graph - import() of a file with its own bindings still goes through the
-// require path, and a top-level await in it is refused.
-func installDynamicImportStub(vm *goja.Runtime) {
+// namespace ({ default: exports, ...named }, keys sorted as node lists them);
+// ms tells an ES module's namespace from CommonJS exports. What it is not is
+// an ES module graph - import() of a file with its own bindings still goes
+// through the require path, and a top-level await in it is refused.
+func installDynamicImportStub(vm *goja.Runtime, ms *moduleSystem) {
 	_ = vm.Set(dynamicImportName, func(call goja.FunctionCall) goja.Value {
 		spec := call.Argument(0).String()
 		p, resolve, reject := vm.NewPromise()
@@ -90,35 +93,35 @@ func installDynamicImportStub(vm *goja.Runtime) {
 			return vm.ToValue(p)
 		}
 		ns := vm.NewObject()
-		_ = ns.Set("default", loaded)
-		if obj, ok := loaded.(*goja.Object); ok {
-			if _, isNamespace := esmNamespaces.Load(obj); isNamespace {
-				// An ES module: its namespace is the answer, default export
-				// included, and the require(esm) marker stays behind. Accessors
-				// keep `export let` live, as in node.
-				_ = ns.Delete("default")
-				for _, key := range obj.Keys() {
-					if key == "__esModule" {
-						continue
-					}
-					name := key
-					getter := vm.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
-					_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
-				}
-				if err := resolve(ns); err != nil {
-					panic(err)
-				}
-				return vm.ToValue(p)
+		obj, _ := loaded.(*goja.Object)
+		if obj != nil && ms.esmNamespaces[obj] {
+			// An ES module: its namespace is the answer, default export
+			// included, and the require(esm) marker stays behind. Accessors
+			// keep `export let` live, as in node.
+			keys := slices.DeleteFunc(obj.Keys(), func(k string) bool { return k == "__esModule" })
+			slices.Sort(keys)
+			for _, key := range keys {
+				name := key
+				getter := vm.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
+				_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
 			}
-			for _, key := range obj.Keys() {
-				// Not "default" (set above) and not "__esModule": that marker
-				// belongs to require(esm) and node's import() namespace does
-				// not carry it (measured with node 22.20.0: Object.keys is
-				// ["a","default"], not ["__esModule","a","default"]).
-				if key == "default" || key == "__esModule" {
-					continue
+		} else {
+			// CommonJS: default is module.exports, beside it the named
+			// exports, including a Babel/tsc __esModule marker even when it
+			// is not enumerable (node 22.20.0: ["__esModule","a","default"]).
+			named := map[string]goja.Value{"default": loaded}
+			if obj != nil {
+				for _, key := range obj.Keys() {
+					if key != "default" {
+						named[key] = obj.Get(key)
+					}
 				}
-				_ = ns.Set(key, obj.Get(key))
+				if slices.Contains(obj.GetOwnPropertyNames(), "__esModule") {
+					named["__esModule"] = obj.Get("__esModule")
+				}
+			}
+			for _, key := range slices.Sorted(maps.Keys(named)) {
+				_ = ns.Set(key, named[key])
 			}
 		}
 		if err := resolve(ns); err != nil {

@@ -40,4 +40,10 @@ import("./esm/basic.mjs").then(function (ns) {
   console.log("import missing", "resolved");
 }, function (e) {
   console.log("import missing", e.code);
+}).then(function () {
+  // CommonJS keeps its __esModule marker under import(), and a namespace
+  // lists its keys sorted; default is module.exports itself.
+  return import("./esm/babel.cjs");
+}).then(function (ns) {
+  console.log("import cjs keys", Object.keys(ns).join(","), ns.__esModule, ns.default.default);
 });

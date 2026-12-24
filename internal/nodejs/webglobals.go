@@ -40,7 +40,6 @@ func installWebGlobals(vm *goja.Runtime) {
 		}
 		return vm.ToValue(string(raw))
 	})
-	installDynamicImportStub(vm)
 	_ = vm.Set("btoa", func(call goja.FunctionCall) goja.Value {
 		s := call.Argument(0).String()
 		// Node encodes Latin-1: one code point, one byte. Reading s as bytes

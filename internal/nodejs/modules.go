@@ -94,6 +94,10 @@ type moduleSystem struct {
 	global   []string
 	main     goja.Value // the entry module, require.main
 	cacheObj *goja.Object
+	// esmNamespaces holds the namespace objects built for ES modules, so
+	// import() can tell one from a CommonJS exports object. Per runtime: a
+	// process-wide set would keep every Session that loaded ESM alive.
+	esmNamespaces map[*goja.Object]bool
 }
 
 func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSystem {
@@ -103,8 +107,11 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 		cache:    make(map[string]*goja.Object),
 		coreSeen: make(map[string]goja.Value),
 		main:     goja.Undefined(),
+
+		esmNamespaces: make(map[*goja.Object]bool),
 	}
 	ms.cacheObj = rt.NewDynamicObject(moduleCache{ms})
+	installDynamicImportStub(rt, ms)
 	// The separator is the OS's: ":" breaks a Windows path list at the drive
 	// letter, and NODE_PATH is how a script finds an installed package.
 	for p := range strings.SplitSeq(os.Getenv("NODE_PATH"), string(os.PathListSeparator)) {
@@ -423,7 +430,7 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 			// exports object: node's import() hands the namespace out as it is
 			// (default is the module's default export, no __esModule marker),
 			// while for CJS it wraps exports in { default: ... }.
-			esmNamespaces.Store(ns, struct{}{})
+			m.esmNamespaces[ns] = true
 			if mod, ok := m.cache[absPath]; ok {
 				_ = mod.Set("exports", ns)
 			}
@@ -433,11 +440,6 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 	}
 	return m.runModule(absPath, absPath, filepath.Dir(absPath), src)
 }
-
-// esmNamespaces holds the namespace objects the loader built for ES modules.
-// One entry per such module per process; the key is the object, so a lookup is
-// a pointer comparison and never touches JavaScript properties.
-var esmNamespaces sync.Map
 
 // embeddedPrograms caches the compiled embedded modules (key "node:internal/...")
 // for the whole process: their source never changes, and a *goja.Program can
