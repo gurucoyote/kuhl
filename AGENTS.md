@@ -68,6 +68,14 @@ suntoad's dependencies (tcell, pdfkit) into its module graph.
   Never silence it by editing the hash: run the script.
 - The same script and test live in suntoad, so either side can run them.
 
+## Copy of goja_nodejs/url
+
+`internal/nodeurl` is goja_nodejs/url copied at the version in go.mod and fixed
+in place (IPv6 brackets, origin); every change is marked `kuhl:` and listed in
+`internal/nodeurl/doc.go`. Do not import `goja_nodejs/url` alongside it: both
+register the core module `url`. When upstream carries the fixes, drop the copy
+and let `url_ipv6.js` in TestSameAsRealNode prove it.
+
 ## Tracker
 
 `bd` in this repository, prefix `kuhl`. After changing a ticket:
