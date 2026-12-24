@@ -5,4 +5,10 @@ async function* numbers() {
   yield 2;
 }
 
-module.exports = { numbers };
+function boom() {
+  throw new Error("line 9");
+}
+
+module.exports = { numbers, boom };
+if (module.exports) return; // a CommonJS file may return at top level
+module.exports = null;

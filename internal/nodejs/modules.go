@@ -454,15 +454,19 @@ func compileModule(key, filename string, src []byte) (*goja.Program, error) {
 	if p, ok := embeddedPrograms.Load(key); ok && embedded {
 		return p.(*goja.Program), nil
 	}
-	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
-		stripShebang(string(src)) + "\n})"
-	body := rewriteDynamicImport(wrapped)
-	prog, err := goja.Compile(filename, body, false)
+	wrap := func(body string) string {
+		return rewriteDynamicImport("(function (exports, require, module, __filename, __dirname) {" + body + "\n})")
+	}
+	body := stripShebang(string(src))
+	prog, err := goja.Compile(filename, wrap(body), false)
 	if err != nil && !embedded {
 		// Lazy fallback: only a file goja cannot parse pays for an esbuild
 		// downlevel (async function*), and the result lives in memory only.
+		// The raw body is transformed and wrapped afterwards, so esbuild's
+		// helpers are locals of the module function, not globals; its inline
+		// source map lets goja report the original line numbers.
 		if down, terr := cjsFallbackTransform(filename, []byte(body)); terr == nil {
-			if p2, err2 := goja.Compile(filename, string(down), false); err2 == nil {
+			if p2, err2 := goja.Compile(filename, wrap(string(down)), false); err2 == nil {
 				return p2, nil
 			}
 		}

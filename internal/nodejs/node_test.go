@@ -113,8 +113,8 @@ func TestRequireCJSAsyncGenerator(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
 	}
-	if strings.TrimSpace(r.stdout) != "numbers=1,2" {
-		t.Fatalf("got %q, want numbers=1,2 (stderr %q)", r.stdout, r.stderr)
+	if want := "throw-line=9\nhelpers-leaked=\nnumbers=1,2\n"; r.stdout != want {
+		t.Fatalf("got %q, want %q (stderr %q)", r.stdout, want, r.stderr)
 	}
 }
 

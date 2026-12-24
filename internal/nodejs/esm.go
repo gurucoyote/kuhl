@@ -86,16 +86,18 @@ func transformESM(absPath string, src []byte) esmTransformResult {
 	return esmTransformResult{code: res.Code}
 }
 
-// transformCJSFallback downlevels one wrapped CommonJS body to ES2017 when
-// goja cannot parse it (async generators). It only rewrites the text in
-// memory; no file on disk changes.
+// transformCJSFallback downlevels one CommonJS body (not yet wrapped in the
+// module function) to ES2017 when goja cannot parse it (async generators). It
+// only rewrites the text in memory; no file on disk changes. The inline source
+// map (without the source text) maps stack traces back to the file's lines.
 func transformCJSFallback(filename string, src []byte) ([]byte, error) {
 	res := api.Transform(string(src), api.TransformOptions{
-		Loader:     api.LoaderJS,
-		Format:     api.FormatDefault,
-		Target:     api.ES2017,
-		Sourcefile: filename,
-		Sourcemap:  api.SourceMapNone,
+		Loader:         api.LoaderJS,
+		Format:         api.FormatDefault,
+		Target:         api.ES2017,
+		Sourcefile:     filename,
+		Sourcemap:      api.SourceMapInline,
+		SourcesContent: api.SourcesContentExclude,
 	})
 	if len(res.Errors) > 0 {
 		return nil, errors.New(res.Errors[0].Text)
