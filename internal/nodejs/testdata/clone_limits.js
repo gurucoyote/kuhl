@@ -1,7 +1,8 @@
 "use strict";
 
-// structuredClone keeps a bounded clone: cycles still work, but nesting and
-// value count are capped with DataCloneError instead of a stack overflow.
+// structuredClone handles what node handles: deep and wide values and cycles.
+// Only past node's own stack does it refuse, with node's RangeError instead of
+// overflowing the goja stack. Run under node too (TestSameAsRealNode).
 function nested(n) {
   var o = {};
   for (var i = 0; i < n; i++) o = { child: o };
@@ -12,13 +13,28 @@ var shallow = structuredClone(nested(10));
 console.log("shallow=" + typeof shallow);
 
 try {
-  structuredClone(nested(200));
-  console.log("deep=ok");
+  var d = structuredClone(nested(1000));
+  var depth = 0;
+  while (d.child) { d = d.child; depth++; }
+  console.log("deep=" + depth);
 } catch (e) {
   console.log("deep=" + e.name);
 }
 
+try {
+  console.log("wide=" + structuredClone(new Array(30000).fill(0)).length);
+} catch (e) {
+  console.log("wide=" + e.name);
+}
+
+try {
+  structuredClone(nested(50000));
+  console.log("past-stack=ok");
+} catch (e) {
+  console.log("past-stack=" + e.name + ": " + e.message);
+}
+
 var c = {};
 c.self = c;
-var d = structuredClone(c);
-console.log("cycle=" + (d.self === d));
+var cc = structuredClone(c);
+console.log("cycle=" + (cc.self === cc));

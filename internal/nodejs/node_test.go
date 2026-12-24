@@ -134,7 +134,7 @@ func TestStructuredCloneLimits(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
 	}
-	want := "shallow=object\ndeep=DataCloneError\ncycle=true\n"
+	want := "shallow=object\ndeep=1000\nwide=30000\npast-stack=RangeError: Maximum call stack size exceeded\ncycle=true\n"
 	if r.stdout != want {
 		t.Fatalf("structuredClone answers\n  got  %q\n  want %q", r.stdout, want)
 	}
@@ -691,6 +691,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "encode_into.js"},
 		{testdata, "lazy_cjs.js"},
 		{testdata, "web_events.js"},
+		{testdata, "clone_limits.js"},
 		{testdata, "asserts.js"},
 		{testdata, "crypto.js"},
 		{testdata, "crypto_cipher.js"},

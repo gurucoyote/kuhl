@@ -1308,15 +1308,13 @@
     });
   }
 
-  var cloneMaxDepth = 64;
-  var cloneMaxValues = 20000;
+  // Node's serializer runs out of stack between 1600 (objects) and 3500
+  // (maps) levels; goja's recursion through Map.forEach is still fine at 1e5.
+  // So the cap sits above node's and answers with node's RangeError.
+  var cloneMaxDepth = 10000;
 
-  function cloneValue(v, transfers, seen, depth, state) {
+  function cloneValue(v, transfers, seen, depth) {
     if (v === null || v === undefined) return v;
-    state.values++;
-    if (state.values > cloneMaxValues) {
-      throw dataCloneError("Maximum number of values in structuredClone exceeded");
-    }
     var t = typeof v;
     if (t === "number" || t === "string" || t === "boolean" || t === "bigint") return v;
     if (t === "symbol" || t === "function") {
@@ -1337,14 +1335,14 @@
     }
     if (typeof v === "object" && seen.has(v)) return seen.get(v);
     if (depth > cloneMaxDepth) {
-      throw dataCloneError("Maximum nesting depth in structuredClone exceeded");
+      throw new RangeError("Maximum call stack size exceeded");
     }
 
     if (v instanceof ArrayBuffer || Object.prototype.toString.call(v) === "[object SharedArrayBuffer]") {
       return v.slice ? v.slice(0) : v;
     }
     if (ArrayBuffer.isView(v)) {
-      var buf = cloneValue(v.buffer, transfers, seen, depth + 1, state);
+      var buf = cloneValue(v.buffer, transfers, seen, depth + 1);
       if (v instanceof DataView) return new DataView(buf, v.byteOffset, v.byteLength);
       return new v.constructor(buf, v.byteOffset, v.length);
     }
@@ -1360,14 +1358,14 @@
       var m = new Map();
       seen.set(v, m);
       v.forEach(function (val, key) {
-        m.set(cloneValue(key, transfers, seen, depth + 1, state), cloneValue(val, transfers, seen, depth + 1, state));
+        m.set(cloneValue(key, transfers, seen, depth + 1), cloneValue(val, transfers, seen, depth + 1));
       });
       return m;
     }
     if (v instanceof Set) {
       var st = new Set();
       seen.set(v, st);
-      v.forEach(function (val) { st.add(cloneValue(val, transfers, seen, depth + 1, state)); });
+      v.forEach(function (val) { st.add(cloneValue(val, transfers, seen, depth + 1)); });
       return st;
     }
 
@@ -1375,14 +1373,14 @@
     seen.set(v, out);
     var keys = Object.keys(v);
     for (var k = 0; k < keys.length; k++) {
-      out[keys[k]] = cloneValue(v[keys[k]], transfers, seen, depth + 1, state);
+      out[keys[k]] = cloneValue(v[keys[k]], transfers, seen, depth + 1);
     }
     return out;
   }
 
   G.structuredClone = function (value, options) {
     var transfers = (options && options.transfer) || [];
-    return cloneValue(value, transfers, new Map(), 0, { values: 0 });
+    return cloneValue(value, transfers, new Map(), 0);
   };
 
   function MessagePort() {
@@ -1416,7 +1414,7 @@
     if (this._closed) return;
     var other = this._other;
     if (!other) return;
-    var data = cloneValue(value, transferList || [], new Map(), 0, { values: 0 });
+    var data = cloneValue(value, transferList || [], new Map(), 0);
     setTimeout(function () {
       if (other._closed) return;
       var event = { data: data, type: "message", target: other };

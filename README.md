@@ -705,7 +705,8 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
 
 Harte Grenzen: `fetch` liest höchstens 64 MiB pro Antwort und lehnt größere
 mit Fehler ab statt zu kürzen (der Transport wird über Requests geteilt);
-`structuredClone` klont bis Tiefe 64 und 20000 Werte, darüber DataCloneError;
+`structuredClone` klont bis Tiefe 10000 (node selbst schafft nur 1600 bis 3500),
+darüber node's RangeError `Maximum call stack size exceeded`;
 ein WASM-Modul ist höchstens 32 MiB groß, und die Speicher aller WASM-Instanzen
 einer Session belegen zusammen höchstens 256 MiB: eine Instanz lebt bis zum
 Ende der Session (goja sagt nicht, wann ihr Objekt unerreichbar wurde), darüber
