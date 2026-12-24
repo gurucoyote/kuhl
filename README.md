@@ -187,14 +187,13 @@ node (65536 Byte, im objectMode 16), `readableHighWaterMark` und
 `writableHighWaterMark` stehen auf Readable, Writable und Duplex, und `read(0)`
 antwortet `null`, nicht einen leeren Buffer. Beleg:
 `testdata/stream_readahead.js` im node-Vergleich.
-Endet ein Lauf, waehrend der Leser in Read wartet, weckt ihn eine Lesefrist
-(SetReadDeadline) statt ihn auf die naechsten Bytes warten zu lassen - sonst
-naehme er die Bytes des NAECHSTEN Laufs und verwuerfe sie, was in einem Host mit
-vielen Skripten an einem stdin auffaellt. Windows nimmt keine Lesefrist an
-("file type does not support deadline"), dort fragt der Leser den Deskriptor
-alle 20 ms ueber PeekNamedPipe bzw. die Zahl der Konsolenereignisse und liest
-erst, wenn etwas da ist; ein Pipe-Handle selbst taugt dafuer nicht, weil
-WaitForSingleObject eine leere anonyme Pipe als bereit meldet.
+Alle Laeufe an derselben stdin-Datei teilen sich einen Leser (`stdin_read.go`):
+er liest nur, wenn ein Lauf einen Chunk verlangt, und haelt einen Chunk, den
+kein Lauf mehr will, fuer den naechsten zurueck. Endet ein Lauf, waehrend Read
+noch blockiert, bleibt dieser eine Read stehen - auf einem blockierenden
+Deskriptor (Shell-Pipe, Datei, Konsole) kann ihn nichts unterbrechen, ohne das
+stdin des Hosts zu veraendern - und seine Bytes gehen an den naechsten Lauf
+statt verloren. Keine Lesefrist, kein Polling, auch nicht unter Windows.
 
 Readable ist async-iterierbar: `for await (const chunk of strom)` laeuft, und
 wer die Schleife frueh verlaesst, zerstoert den Strom wie in node.

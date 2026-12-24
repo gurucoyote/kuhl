@@ -403,58 +403,35 @@ func (p *processState) stdinStream() goja.Value {
 		}
 	}
 	var self goja.Value
-	// Every _read after the first lets the reader take one more chunk, so a
-	// paused or full stream holds the pipe back instead of buffering it all.
-	var more chan struct{}
+	// Every _read asks the file's reader for one chunk, so a paused or full
+	// stream holds the pipe back instead of buffering it all.
+	var sub *stdinSub
 	start := func() {
 		if p.stdin == nil {
 			return
 		}
-		if more != nil {
-			select {
-			case more <- struct{}{}:
-			default:
-			}
-			return
-		}
-		more = make(chan struct{}, 1)
-		// The run's end releases a reader that waits for the next request, and
-		// wakes one that is inside Read: without that it keeps the descriptor
-		// and eats the bytes that belong to the next run. A read deadline is
-		// the one way to interrupt a blocking read without touching the fd
-		// (polling it means setting it non-blocking, which changes the host's
-		// own stdin). Not every file takes a deadline; where it is refused the
-		// reader stays until the next bytes or EOF, as before.
-		done := make(chan struct{})
-		host.OnClose(func() {
-			close(done)
-			endStdinRead(p.stdin)
-		})
-		go func(f *os.File, more chan struct{}) {
-			for {
-				chunk, eof, stop := readStdin(f, done)
-				if stop {
-					return
-				}
-				if !host.Go(func(rt *goja.Runtime) {
-					push, _ := goja.AssertFunction(self.ToObject(rt).Get("push"))
-					if len(chunk) > 0 {
-						_, _ = push(self, buffer.WrapBytes(rt, chunk))
+		reader := stdinReaderFor(p.stdin)
+		if sub == nil {
+			sub = &stdinSub{}
+			sub.wake = func() {
+				host.Go(func(rt *goja.Runtime) {
+					c := reader.take(sub)
+					if c == nil {
+						return
 					}
-					if eof {
+					push, _ := goja.AssertFunction(self.ToObject(rt).Get("push"))
+					if len(c.data) > 0 {
+						_, _ = push(self, buffer.WrapBytes(rt, c.data))
+					}
+					if c.eof {
 						_, _ = push(self, goja.Null())
 						ref(false)
 					}
-				}) || eof {
-					return
-				}
-				select {
-				case <-more:
-				case <-done:
-					return
-				}
+				})
 			}
-		}(p.stdin, more)
+			host.OnClose(func() { reader.unsubscribe(sub) })
+		}
+		reader.request(sub)
 	}
 	fn, _ := goja.AssertFunction(build)
 	self, err = fn(goja.Undefined(), streamMod.ToObject(rt).Get("Readable"),
