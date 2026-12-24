@@ -140,7 +140,7 @@ func TestGlob(t *testing.T) {
 		"normalized: c.js",
 		"dotstar: .dot.txt",
 		"dotdir: .hid/h.js",
-		"dotafterglobstar: ",
+		"dotafterglobstar: .dot.txt",
 		"unicode: \u00fc1.txt",
 		"slash: sub",
 		"dirsonly: sub",

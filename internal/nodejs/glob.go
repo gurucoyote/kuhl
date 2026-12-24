@@ -4,7 +4,7 @@ package nodejs
 // filepath.Glob because a glob is more than a pattern per directory: ** crosses
 // directories, {a,b} alternatives are expanded first, and [..]/[!..] classes are
 // part of the segment language. The answers were taken from node itself
-// (fs.globSync on 22.20 and 24.18): "**/*.js" lists top-level and nested files
+// (fs.globSync on 22.24 and 24.18): "**/*.js" lists top-level and nested files
 // relative to cwd, "*" does not cross a directory, a pattern with a leading
 // slash or cwd answers absolute paths.
 
@@ -171,10 +171,8 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 		}
 		return shown + sep + name
 	}
-	// afterGlobstar: node 22 lets neither ** nor the segment right after it
-	// match a name that starts with a dot ("**/.d*" finds nothing).
-	var walk func(dir, shown string, rest []string, afterGlobstar bool) error
-	walk = func(dir, shown string, rest []string, afterGlobstar bool) error {
+	var walk func(dir, shown string, rest []string) error
+	walk = func(dir, shown string, rest []string) error {
 		if len(rest) == 0 {
 			return nil
 		}
@@ -190,7 +188,7 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 				} else {
 					add(shown, true, false)
 				}
-			} else if err := walk(dir, shown, rest[1:], true); err != nil {
+			} else if err := walk(dir, shown, rest[1:]); err != nil {
 				return err
 			}
 			entries, err := os.ReadDir(dir)
@@ -204,7 +202,7 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 				}
 				childShown := join(shown, e.Name())
 				if e.IsDir() {
-					if err := walk(filepath.Join(dir, e.Name()), childShown, rest, false); err != nil {
+					if err := walk(filepath.Join(dir, e.Name()), childShown, rest); err != nil {
 						return err
 					}
 				} else if last {
@@ -217,8 +215,10 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 		if err != nil {
 			return err
 		}
-		// A dotfile needs the dot spelled out: "*" and "?" do not match it.
-		hideDots := afterGlobstar || strings.HasPrefix(seg, "*") || strings.HasPrefix(seg, "?")
+		// A dotfile needs the dot spelled out: "*" and "?" do not match it,
+		// but an explicit ".d*" after ** does (node 22.24: "**/.d*" finds
+		// .dot.txt at every depth; ** itself still skips dot directories).
+		hideDots := strings.HasPrefix(seg, "*") || strings.HasPrefix(seg, "?")
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return nil
@@ -233,14 +233,14 @@ func globWalk(pattern, cwd string) ([]globHit, error) {
 				continue
 			}
 			if e.IsDir() {
-				if err := walk(filepath.Join(dir, e.Name()), childShown, rest[1:], false); err != nil {
+				if err := walk(filepath.Join(dir, e.Name()), childShown, rest[1:]); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	if err := walk(base, prefix, rest, false); err != nil {
+	if err := walk(base, prefix, rest); err != nil {
 		return nil, err
 	}
 	// An absolute pattern answers absolute paths, as node does.
