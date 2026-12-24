@@ -43,8 +43,11 @@ type Options struct {
 	// Timeout stops a script that runs too long (a loop that never ends, a
 	// request that hangs). Zero means no limit.
 	Timeout time.Duration
-	// MaxJSHeapBytes stops a run whose heap grows by more than this many bytes
-	// over its start. Zero or negative means no limit (the default).
+	// MaxJSHeapBytes stops a run while the process's live Go heap is more than
+	// this many bytes above where it was when the run started. The heap is
+	// process-wide: Go cannot attribute it per goroutine, so allocations by the
+	// host or another Session in the same process count too. Zero or negative
+	// means no limit (the default).
 	MaxJSHeapBytes int64
 	// AllowProcesses names the programs child_process may start. Empty means
 	// none: the module loads, every start is refused.

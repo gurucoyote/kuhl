@@ -1003,7 +1003,10 @@ dort und nicht auf seinem eigenen Standardausgang.
 `Options.Timeout` begrenzt die Laufzeit, `Options.MaxJSHeapBytes` den Heap
 (`SessionOptions` hat beide Felder ebenso): ein positiver Wert bricht einen
 allokierenden Lauf mit `JavaScript heap limit exceeded` ab, 0 oder negativ
-lässt ihn ohne Grenze (der Default).
+lässt ihn ohne Grenze (der Default). Gemessen wird der Go-Heap des ganzen
+Prozesses seit dem Start des Laufs (nach einer Garbage Collection): Go kann
+Heap nicht einer Goroutine zuordnen, also zählt, was der Host oder eine andere
+Session derweil lebendig hält, mit (`TestHeapLimitIsProcessWide`).
 
 `TestRunUsesTheGivenStreams`, `TestRunReturnsExitCode`,
 `TestRunTwiceInOneProcess` und `TestCommandReadsStdin` halten das fest.
