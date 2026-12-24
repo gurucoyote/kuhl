@@ -46,8 +46,9 @@ func installScrypt(rt *goja.Runtime, exports *goja.Object) {
 		if n < 2 || n&(n-1) != 0 || r < 1 || p < 1 || r*p >= 1<<30 {
 			panic(newRangeError(rt, "Invalid scrypt params", "ERR_CRYPTO_INVALID_SCRYPT_PARAMS"))
 		}
-		// OpenSSL's own budget: B plus V, against maxmem.
-		if n > (maxmem/128)/r || 128*r*p+128*r*(n+2) > maxmem {
+		// OpenSSL's own budget: B plus V, against maxmem; and RFC 7914's
+		// N < 2^(128*r/8), which only bites for small r.
+		if (16*r < 63 && n >= int64(1)<<(16*r)) || n > (maxmem/128)/r || 128*r*p+128*r*(n+2) > maxmem {
 			panic(newRangeError(rt, "Invalid scrypt params: error:030000AC:digital envelope routines::memory limit exceeded", "ERR_CRYPTO_INVALID_SCRYPT_PARAMS"))
 		}
 		pw := bytes.Clone(argBytes(rt, unwrapKey(rt, exports, arg(call, 0))))

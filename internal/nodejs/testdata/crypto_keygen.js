@@ -1,8 +1,8 @@
 // crypto.generateKeyPair(Sync) and generateKey(Sync) against node: the shape a
 // script sees (KeyObject or the encoding it asked for), a signature made with a
 // freshly generated key, and the two async forms. Everything here must be equal
-// in node; what kuhl refuses on purpose (encrypted private keys, a public
-// exponent other than 65537) is checked in keygen_test.go, not here.
+// in node; what kuhl refuses on purpose (a public exponent other than 65537,
+// PSS saltLength 0) is checked in TestKeyGenRefusals (node_test.go), not here.
 "use strict";
 var crypto = require("crypto");
 
@@ -138,14 +138,38 @@ show("pss-pem", function () {
 });
 show("pss-jwk", function () { return crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 }).publicKey.export({ format: "jwk" }); });
 
-// saltLength 0 is RSA_PSS_SALTLEN_AUTO in node: the largest salt when signing,
-// any salt when verifying. Before this, kuhl refused it.
-show("salt-zero", function () {
-  var p = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
-  var opts = { key: p.privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 0 };
-  var sig = crypto.sign("sha256", Buffer.from("x"), opts);
-  opts.key = p.publicKey;
-  return sig.length + "/" + crypto.verify("sha256", Buffer.from("x"), opts, sig);
+// An rsa-pss key signs PSS without being told: a verifier that insists on PSS
+// accepts it, and PKCS#1 v1.5 is refused. A round trip alone would not see a
+// v1.5 signature, so the verify names the padding.
+show("pss-default", function () {
+  var p = crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 });
+  var sig = crypto.sign("sha256", Buffer.from("x"), p.privateKey);
+  return crypto.verify("sha256", Buffer.from("x"), { key: p.publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }, sig);
+});
+show("pss-v15-refused", function () {
+  var p = crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 });
+  return crypto.sign("sha256", Buffer.from("x"), { key: p.privateKey, padding: crypto.constants.RSA_PKCS1_PADDING });
+});
+show("pss-pkcs1-export", function () {
+  return crypto.generateKeyPairSync("rsa-pss", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
+});
+show("ed25519-digest-refused", function () {
+  return crypto.sign("sha256", Buffer.from("x"), crypto.generateKeyPairSync("ed25519").privateKey);
+});
+show("dsa-encoding-bogus", function () {
+  var k = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey;
+  return crypto.sign("sha256", Buffer.from("x"), { key: k, dsaEncoding: "bogus" });
+});
+show("pem-with-type", function () {
+  var pem = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+  return crypto.createPrivateKey({ key: pem, format: "pem", type: "pkcs8" }).asymmetricKeyType;
+});
+show("hmac-length-0", function () { return crypto.generateKeySync("hmac", { length: 0 }); });
+// A bad encoding throws before the callback form goes off the loop.
+show("async-bad-encoding", function () {
+  crypto.generateKeyPair("ec", { namedCurve: "P-256", privateKeyEncoding: { type: "pkcs8", format: "pem", cipher: "aes-256-cbc" } }, function () {
+    console.log("callback must not run");
+  });
 });
 
 // JWK both ways: export from a KeyObject, then read it back through

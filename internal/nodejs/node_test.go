@@ -340,7 +340,7 @@ func TestNewCoreModules(t *testing.T) {
 		{"crypto_limits.js", "huge:ERR_OUT_OF_RANGE|small:4"},
 		{"crypto_cipher.js", "gcm 4d9bcf6f3508 352c1534 0 ee42ff8b9c656509495333c1a8a23e71|plain hello knot|envelope hello knot|tampered Unsupported state or unable to authenticate data|no tag Unsupported state or unable to authenticate data|aes-128-gcm 41|key length ERR_CRYPTO_INVALID_KEYLEN|unknown ERR_CRYPTO_UNKNOWN_CIPHER|pkcs1 256 {\"user\":\"knoten\"}|oaep default 256 {\"user\":\"knoten\"}|public part of a private key {\"user\":\"knoten\"}|oaep sha256 {\"user\":\"knoten\"}|constants 1 4"},
 		{"crypto_sign.js", "rs256 C5sa2VEBWvpb1MmQ 344|rs256 verify true|rs256 tampered false|one-shot same true|pss 256 true|pss as pkcs1 false|ec der true true|ec8 der true true|p1363 64 true|ed25519 1b378488b1240702 true|types private/rsa private/ec public/ed25519|details 2048 prime256v1|derived public true|keyobject sign true|callback null true|bad digest ERR_CRYPTO_INVALID_DIGEST|public to sign ERR_OSSL_UNSUPPORTED|private from public ERR_OSSL_UNSUPPORTED"},
-		{"crypto_scrypt.js", "rfc fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640|defaults c0b515908e61334cae6d6003c00be60e|aliases 8f9617fd1528a97c|empty 0|not pow2 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|N 1 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|maxmem RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|both names Error ERR_CRYPTO_SCRYPT_INVALID_PARAMETER|keylen RangeError ERR_OUT_OF_RANGE|no callback TypeError ERR_INVALID_ARG_TYPE|sync first|async null 9f1f8695838e682c1689750f45a69fb9"},
+		{"crypto_scrypt.js", "rfc fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640|defaults c0b515908e61334cae6d6003c00be60e|aliases 8f9617fd1528a97c|empty 0|not pow2 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|N 1 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|maxmem RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|N vs r RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS|both names Error ERR_CRYPTO_SCRYPT_INVALID_PARAMETER|keylen RangeError ERR_OUT_OF_RANGE|no callback TypeError ERR_INVALID_ARG_TYPE|sync first|async null 9f1f8695838e682c1689750f45a69fb9"},
 		{"perf_hooks.js", "true number true number"},
 		{"stream_consumers_bytes.js", "Uint8Array:2:97"},
 		{"fs_semantics.js", "realpath missing: ENOENT|unlink dir: refused|rmdir file: refused|mtime is Date: true function|mtimeMs matches: true|realpath file: true"},
@@ -623,6 +623,13 @@ func TestKeyGenRefusals(t *testing.T) {
 			"exponent-3",
 			`crypto.generateKeyPairSync("rsa", {modulusLength: 1024, publicExponent: 3});`,
 			"ERR_INVALID_ARG_VALUE", "publicExponent other than 65537",
+		},
+		{
+			// node signs with an empty salt; Go's PSSSaltLengthAuto (0) would
+			// silently mean the largest salt instead.
+			"pss-salt-zero",
+			`var k = crypto.generateKeyPairSync("rsa", {modulusLength: 1024}).privateKey; crypto.sign("sha256", Buffer.from("x"), {key: k, padding: 6, saltLength: 0});`,
+			"ERR_CRYPTO_OPERATION_FAILED", "saltLength 0",
 		},
 	}
 	for _, c := range cases {

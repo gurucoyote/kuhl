@@ -139,6 +139,8 @@ func installKeyGen(rt *goja.Runtime, exports *goja.Object) {
 	exports.Set("generateKeyPair", func(call goja.FunctionCall) goja.Value {
 		spec, privEnc, pubEnc, raw := pairArgs(rt, call, true)
 		cb := callbackArg(rt, raw)
+		checkEncoding(rt, privEnc, false)
+		checkEncoding(rt, pubEnc, true)
 		runOffLoop(rt, cb, func() any {
 			pair, err := generatePair(spec)
 			if err != nil {
@@ -343,6 +345,8 @@ func ownerOf(encoding string) string {
 func generatePair(spec keySpec) (generatedPair, error) {
 	switch spec.kind {
 	case "rsa":
+		// Go 1.24+ refuses moduli under 1024 bits ("insecure"); node would make
+		// a 512-bit key. The refusal surfaces as ERR_CRYPTO_OPERATION_FAILED.
 		k, err := rsa.GenerateKey(rand.Reader, spec.bits)
 		if err != nil {
 			return generatedPair{}, err
@@ -395,32 +399,44 @@ func pairValue(rt *goja.Runtime, exports *goja.Object, pair generatedPair, privE
 	return out
 }
 
+// checkEncoding refuses what node refuses before it touches a key: cipher
+// and passphrase protect a PKCS#8 private key; node asks for both and silently
+// ignores them for pkcs1/sec1, which stays plain (measured). generateKeyPair
+// calls it on the loop before the work goes off it, so a bad option throws
+// synchronously as in node instead of panicking inside the callback.
+func checkEncoding(rt *goja.Runtime, enc *keyEncoding, public bool) {
+	if enc == nil || (enc.cipher == "" && enc.passphrase == "") {
+		return
+	}
+	where := enc.where
+	if where == "" {
+		where = "options"
+	}
+	if enc.cipher == "" {
+		panic(newJSError(rt, "The property '"+where+".cipher' is invalid. Received undefined",
+			map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+	}
+	if enc.passphrase == "" {
+		panic(newJSError(rt, "The property '"+where+".passphrase' is invalid. Received undefined",
+			map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+	}
+	if !public && (enc.typ == "pkcs8" || enc.typ == "") {
+		if _, ok := pbeCipherByName(enc.cipher); !ok {
+			panic(newJSError(rt, "Unknown cipher", map[string]any{"code": "ERR_CRYPTO_UNKNOWN_CIPHER"}))
+		}
+	}
+}
+
 // encodeKey answers the bytes or text the encoding asked for.
 func encodeKey(rt *goja.Runtime, key any, enc *keyEncoding, public bool) goja.Value {
 	der, err := encodeDER(key, enc.typ, public)
 	if err != nil {
 		panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS"}))
 	}
-	// cipher and passphrase protect a PKCS#8 private key; node asks for both and
-	// silently ignores them for pkcs1/sec1, which stays plain (measured).
+	checkEncoding(rt, enc, public)
 	encrypted := false
 	if enc.cipher != "" || enc.passphrase != "" {
-		where := enc.where
-		if where == "" {
-			where = "options"
-		}
-		if enc.cipher == "" {
-			panic(newJSError(rt, "The property '"+where+".cipher' is invalid. Received undefined",
-				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
-		}
-		if enc.passphrase == "" {
-			panic(newJSError(rt, "The property '"+where+".passphrase' is invalid. Received undefined",
-				map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
-		}
 		if !public && (enc.typ == "pkcs8" || enc.typ == "") {
-			if _, ok := pbeCipherByName(enc.cipher); !ok {
-				panic(newJSError(rt, "Unknown cipher", map[string]any{"code": "ERR_CRYPTO_UNKNOWN_CIPHER"}))
-			}
 			if der, err = encryptPKCS8(der, enc.cipher, enc.passphrase); err != nil {
 				panic(newJSError(rt, err.Error(), map[string]any{"code": "ERR_CRYPTO_OPERATION_FAILED"}))
 			}
@@ -521,8 +537,14 @@ func encodeDER(key any, typ string, public bool) ([]byte, error) {
 	// PKCS#1 key inside; node writes it that way and so does this.
 	switch k := key.(type) {
 	case pssPrivate:
+		if typ != "pkcs8" && typ != "" {
+			return nil, nodeError("The selected key encoding " + typ + " can only be used for RSA keys.")
+		}
 		return marshalPSSPKCS8(x509.MarshalPKCS1PrivateKey(k.PrivateKey))
 	case pssPublic:
+		if typ != "spki" && typ != "" {
+			return nil, nodeError("The selected key encoding " + typ + " can only be used for RSA keys.")
+		}
 		return marshalPSSSPKI(x509.MarshalPKCS1PublicKey(k.PublicKey))
 	}
 	if public {
@@ -567,6 +589,9 @@ func keyBytes(rt *goja.Runtime, call goja.FunctionCall) []byte {
 	if typ == "aes" && length != 128 && length != 192 && length != 256 {
 		panic(newJSError(rt, fmt.Sprintf("The property 'options.length' must be one of: 128, 192, 256. Received %d", length),
 			map[string]any{"code": "ERR_INVALID_ARG_VALUE"}))
+	}
+	if typ == "hmac" && (length < 8 || length > 1<<31-1) {
+		panic(newRangeError(rt, fmt.Sprintf("The value of \"options.length\" is out of range. It must be >= 8 && <= 2147483647. Received %d", length), "ERR_OUT_OF_RANGE"))
 	}
 	raw := make([]byte, length/8)
 	if _, err := rand.Read(raw); err != nil {

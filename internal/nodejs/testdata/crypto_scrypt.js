@@ -12,6 +12,7 @@ out.push("empty " + crypto.scryptSync("pw", "salt", 0).length);
 out.push("not pow2 " + codeOf(() => crypto.scryptSync("pw", "salt", 16, { N: 1000 })));
 out.push("N 1 " + codeOf(() => crypto.scryptSync("pw", "salt", 16, { N: 1 })));
 out.push("maxmem " + codeOf(() => crypto.scryptSync("pw", "salt", 16, { N: 32768 })));
+out.push("N vs r " + codeOf(() => crypto.scryptSync("pw", "salt", 8, { N: 65536, r: 1 })));
 out.push("both names " + codeOf(() => crypto.scryptSync("pw", "salt", 16, { N: 16, cost: 16 })));
 out.push("keylen " + codeOf(() => crypto.scryptSync("pw", "salt", -1)));
 out.push("no callback " + codeOf(() => crypto.scrypt("pw", "salt", 16)));

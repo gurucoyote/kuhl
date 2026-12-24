@@ -82,11 +82,11 @@ func installSign(rt *goja.Runtime, exports *goja.Object) {
 	exports.Set("createSign", func(call goja.FunctionCall) goja.Value { return newSigner(call, false) })
 	exports.Set("createVerify", func(call goja.FunctionCall) goja.Value { return newSigner(call, true) })
 
-	// sign(algorithm, data, key[, cb]); a null algorithm means the key's
-	// default: none for Ed25519, SHA-256 otherwise.
+	// sign(algorithm, data, key[, cb]); a null algorithm (0 here) means the
+	// key's default: none for Ed25519, SHA-256 otherwise (see keyHash).
 	oneShotHash := func(v goja.Value) crypto.Hash {
 		if goja.IsUndefined(v) || goja.IsNull(v) {
-			return crypto.SHA256
+			return 0
 		}
 		return signHash(rt, v.String())
 	}
@@ -131,6 +131,7 @@ func signHash(rt *goja.Runtime, alg string) crypto.Hash {
 type signOptions struct {
 	key        any
 	pss        bool
+	padding    int64 // 0 when the caller named none
 	saltLength int
 	passphrase []byte
 	p1363      bool
@@ -141,7 +142,8 @@ func signKeyArg(rt *goja.Runtime, exports *goja.Object, v goja.Value) signOption
 	keyVal := unwrapKey(rt, exports, v)
 	if obj := argObject(rt, v); obj != nil && keyVal == v && !isBytesLike(rt, v) {
 		if p := obj.Get("padding"); p != nil && !goja.IsUndefined(p) {
-			o.pss = p.ToInteger() == rsaPKCS1PSSPadding
+			o.padding = p.ToInteger()
+			o.pss = o.padding == rsaPKCS1PSSPadding
 		}
 		if s := obj.Get("saltLength"); s != nil && !goja.IsUndefined(s) {
 			switch n := int(s.ToInteger()); {
@@ -150,14 +152,21 @@ func signKeyArg(rt *goja.Runtime, exports *goja.Object, v goja.Value) signOption
 			case n > 0:
 				o.saltLength = n
 			case n == 0:
-				// Node calls 0 RSA_PSS_SALTLEN_AUTO: the largest salt when
-				// signing, any salt when verifying. That is exactly Go's
-				// PSSSaltLengthAuto, the default here.
-				o.saltLength = rsa.PSSSaltLengthAuto
+				// A salt of zero bytes in node (AUTO is -2). Go's
+				// PSSSaltLengthAuto is also 0 but means the largest salt, so
+				// signData refuses it; verifying stays Auto, which accepts a
+				// zero-length salt too.
+				o.saltLength = pssSaltZero
 			}
 		}
 		if d := obj.Get("dsaEncoding"); d != nil && !goja.IsUndefined(d) {
-			o.p1363 = d.String() == "ieee-p1363"
+			switch d.String() {
+			case "ieee-p1363":
+				o.p1363 = true
+			case "der":
+			default:
+				panic(newTypeErrorCode(rt, "The property 'options.dsaEncoding' is invalid. Received '"+d.String()+"'", "ERR_INVALID_ARG_VALUE"))
+			}
 		}
 		keyVal = unwrapKey(rt, exports, obj.Get("key"))
 		if pass := obj.Get("passphrase"); pass != nil && !goja.IsUndefined(pass) && !goja.IsNull(pass) {
@@ -165,29 +174,49 @@ func signKeyArg(rt *goja.Runtime, exports *goja.Object, v goja.Value) signOption
 		}
 	}
 	o.key = parseKey(rt, argBytes(rt, keyVal), o.passphrase)
+	switch o.key.(type) {
+	case pssPrivate, pssPublic:
+		// An rsa-pss key signs PSS without being told and refuses PKCS#1 v1.5.
+		if o.padding != 0 && o.padding != rsaPKCS1PSSPadding {
+			panic(newJSError(rt, "error:1C8000A5:Provider routines::illegal or unsupported padding mode", map[string]any{"code": "ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE"}))
+		}
+		o.pss = true
+	}
 	return o
+}
+
+// pssSaltZero marks node's saltLength 0; Go has no way to sign with it.
+const pssSaltZero = -100
+
+func (o signOptions) pssOptions(signing bool, rt *goja.Runtime) *rsa.PSSOptions {
+	if o.saltLength != pssSaltZero {
+		return &rsa.PSSOptions{SaltLength: o.saltLength}
+	}
+	if signing {
+		// shortcut: Go's crypto/rsa cannot sign PSS with an empty salt; upgrade if a script needs it.
+		panic(newJSError(rt, "saltLength 0 (an empty PSS salt) is not supported by kuhl", map[string]any{"code": "ERR_CRYPTO_OPERATION_FAILED"}))
+	}
+	return &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto}
 }
 
 func signData(rt *goja.Runtime, exports *goja.Object, keyArg goja.Value, h crypto.Hash, data []byte) []byte {
 	o := signKeyArg(rt, exports, keyArg)
+	h = keyHash(o.key, h)
 	var sig []byte
 	var err error
 	switch k := o.key.(type) {
 	case ed25519.PrivateKey:
+		if h != 0 {
+			panic(ed25519Digest(rt))
+		}
 		return ed25519.Sign(k, data)
 	case pssPrivate:
-		// node signs with a PSS key under either padding, so this is the same
-		// branch as an ordinary RSA key.
-		d := digest(h, data)
-		if o.pss {
-			sig, err = rsa.SignPSS(rand.Reader, k.PrivateKey, h, d, &rsa.PSSOptions{SaltLength: o.saltLength})
-		} else {
-			sig, err = rsa.SignPKCS1v15(nil, k.PrivateKey, h, d)
-		}
+		// signKeyArg has set o.pss: a PSS key signs PSS only.
+		sig, err = rsa.SignPSS(rand.Reader, k.PrivateKey, h, digest(h, data), o.pssOptions(true, rt))
 	case *rsa.PrivateKey:
 		d := digest(h, data)
 		if o.pss {
-			sig, err = rsa.SignPSS(rand.Reader, k, h, d, &rsa.PSSOptions{SaltLength: o.saltLength})
+			sig, err = rsa.SignPSS(rand.Reader, k, h, d, o.pssOptions(true, rt))
 		} else {
 			sig, err = rsa.SignPKCS1v15(nil, k, h, d)
 		}
@@ -216,12 +245,16 @@ func signData(rt *goja.Runtime, exports *goja.Object, keyArg goja.Value, h crypt
 func verifyData(rt *goja.Runtime, exports *goja.Object, keyArg goja.Value, h crypto.Hash, data, sig []byte) bool {
 	o := signKeyArg(rt, exports, keyArg)
 	pub, _ := publicOf(o.key)
+	h = keyHash(pub, h)
 	switch k := pub.(type) {
 	case ed25519.PublicKey:
+		if h != 0 {
+			panic(ed25519Digest(rt))
+		}
 		return ed25519.Verify(k, data, sig)
 	case *rsa.PublicKey:
 		if o.pss {
-			return rsa.VerifyPSS(k, h, digest(h, data), sig, &rsa.PSSOptions{SaltLength: o.saltLength}) == nil
+			return rsa.VerifyPSS(k, h, digest(h, data), sig, o.pssOptions(false, rt)) == nil
 		}
 		return rsa.VerifyPKCS1v15(k, h, digest(h, data), sig) == nil
 	case *ecdsa.PublicKey:
@@ -235,6 +268,25 @@ func verifyData(rt *goja.Runtime, exports *goja.Object, keyArg goja.Value, h cry
 		return ecdsa.VerifyASN1(k, digest(h, data), sig)
 	}
 	panic(newJSError(rt, "error:1E08010C:DECODER routines::unsupported", map[string]any{"code": "ERR_OSSL_UNSUPPORTED"}))
+}
+
+// keyHash resolves the null algorithm: Ed25519 keeps none, every other key
+// gets SHA-256.
+func keyHash(key any, h crypto.Hash) crypto.Hash {
+	switch key.(type) {
+	case ed25519.PrivateKey, ed25519.PublicKey:
+		return h
+	}
+	if h == 0 {
+		return crypto.SHA256
+	}
+	return h
+}
+
+// ed25519Digest is node's answer when a digest is named for an Ed25519 key:
+// Ed25519 hashes internally and takes none.
+func ed25519Digest(rt *goja.Runtime) *goja.Object {
+	return newJSError(rt, "error:1C8000AE:Provider routines::invalid digest", map[string]any{"code": "ERR_OSSL_INVALID_DIGEST"})
 }
 
 func digest(h crypto.Hash, data []byte) []byte {

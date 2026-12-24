@@ -290,7 +290,7 @@ func installKeyObjects(rt *goja.Runtime, exports *goja.Object) {
   // The PEM is read in Go (sign.go), so the type and details are the key's own.
   function pemKey(key, wantPublic) {
     var options = key && typeof key === 'object' && !store.has(key) && !Buffer.isBuffer(key) && !(key instanceof Uint8Array);
-    if (options && (key.format === 'der' || key.format === 'pem') && key.type !== undefined) {
+    if (options && key.format === 'der' && key.type !== undefined) {
       // {key: bytes, format: 'der', type: 'pkcs8', passphrase}: the type says
       // how the bytes are read.
       var derInfo = exports.__keyInfoDer(key.key, key.type, wantPublic, key.passphrase);
