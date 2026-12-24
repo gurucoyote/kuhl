@@ -140,8 +140,22 @@ func isSpecialNetProtocol(protocol string) bool {
 	return false
 }
 
+// hostWithBrackets is u.Hostname() as it stands in a URL: an IPv6 literal
+// keeps its brackets. (kuhl: url.URL.Hostname strips them, and upstream used it
+// to rebuild Host, which turned [::1] into ::1.)
+func hostWithBrackets(u *url.URL) string {
+	return bracketHost(u.Hostname())
+}
+
+func bracketHost(h string) string {
+	if strings.IndexByte(h, ':') >= 0 && !strings.HasPrefix(h, "[") {
+		return "[" + h + "]"
+	}
+	return h
+}
+
 func clearURLPort(u *url.URL) {
-	u.Host = u.Hostname()
+	u.Host = hostWithBrackets(u)
 }
 
 func setURLPort(nu *nodeURL, v goja.Value) {
@@ -160,7 +174,7 @@ func setURLPort(nu *nodeURL, v goja.Value) {
 	if isDefaultURLPort(u.Scheme, portNum) {
 		clearURLPort(u)
 	} else {
-		u.Host = u.Hostname() + ":" + strconv.Itoa(portNum)
+		u.Host = hostWithBrackets(u) + ":" + strconv.Itoa(portNum)
 	}
 }
 
@@ -185,7 +199,7 @@ func (m *urlModule) parseURL(s string, isBase bool) *url.URL {
 	}
 	if portStr := u.Port(); portStr != "" {
 		if port, err := strconv.Atoi(portStr); err != nil || isDefaultURLPort(u.Scheme, port) {
-			u.Host = u.Hostname() // Clear port
+			u.Host = hostWithBrackets(u) // Clear port
 		}
 	}
 	m.fixURL(u)
@@ -304,11 +318,11 @@ func (m *urlModule) fixURL(u *url.URL) {
 		if err != nil {
 			panic(m.newInvalidURLError(InvalidHostname, lh))
 		}
-		if ch != hostname {
+		if ch != hostname { // kuhl: bracketHost keeps an IPv6 literal intact
 			if port := u.Port(); port != "" {
-				u.Host = ch + ":" + port
+				u.Host = bracketHost(ch) + ":" + port
 			} else {
-				u.Host = ch
+				u.Host = bracketHost(ch)
 			}
 		}
 	}
@@ -345,10 +359,11 @@ func (m *urlModule) createURLPrototype() *goja.Object {
 
 	// hostname
 	m.defineURLAccessorProp(p, "hostname", func(u *nodeURL) interface{} {
-		return strings.Split(u.url.Host, ":")[0]
+		return hostWithBrackets(u.url)
 	}, func(u *nodeURL, arg goja.Value) {
 		h := arg.String()
-		if strings.IndexByte(h, ':') >= 0 {
+		// kuhl: a bracketed IPv6 literal is a hostname, not a host with a port.
+		if strings.IndexByte(h, ':') >= 0 && !(strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]")) {
 			return
 		}
 		if _, err := url.ParseRequestURI(u.url.Scheme + "://" + h); err == nil {
@@ -377,7 +392,12 @@ func (m *urlModule) createURLPrototype() *goja.Object {
 
 	// origin
 	m.defineURLAccessorProp(p, "origin", func(u *nodeURL) interface{} {
-		return u.url.Scheme + "://" + u.url.Hostname()
+		// kuhl: node's origin keeps a non-default port and IPv6 brackets;
+		// Host already lacks the default port.
+		if !isSpecialNetProtocol(u.url.Scheme) {
+			return "null" // node: an opaque origin, e.g. file: or data:
+		}
+		return u.url.Scheme + "://" + u.url.Host
 	}, nil)
 
 	// password

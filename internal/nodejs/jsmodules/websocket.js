@@ -120,7 +120,7 @@ function WebSocket(url, protocols) {
 
   var pathName = (parsed.pathname || '/') + (parsed.search || '');
   var req = lib.request({
-    host: parsed.hostname,
+    host: parsed.hostname.charAt(0) === '[' ? parsed.hostname.slice(1, -1) : parsed.hostname,
     port: parsed.port || (secure ? 443 : 80),
     path: pathName,
     headers: headers,

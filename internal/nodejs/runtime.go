@@ -14,7 +14,7 @@ import (
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/dop251/goja_nodejs/url"
+	url "github.com/gurucoyote/kuhl/internal/nodeurl"
 )
 
 // DefaultNodeVersion is what the runtime reports as process.version. Scripts

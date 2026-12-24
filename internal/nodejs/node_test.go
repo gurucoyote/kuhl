@@ -700,6 +700,8 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "crypto_scrypt.js"},
 		{testdata, "node_test_bare.js"},
 		{testdata, "process_uncaught.js"},
+		{testdata, "url_ipv6.js"},
+		{testdata, "http_ipv6.js"},
 		{testdata, "perf_hooks.js"},
 		{testdata, "kdf_async.js"},
 		{testdata, "stream.js"},

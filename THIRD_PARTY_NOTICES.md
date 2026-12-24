@@ -16,6 +16,7 @@ the end of this file.
 | --- | --- | --- | --- |
 | github.com/dop251/goja | v0.0.0-20261203221755-2444fb574d84 | MIT | Copyright (c) 2016 Dmitry Panov; Copyright (c) 2012 Robert Krimen |
 | github.com/dop251/goja_nodejs | v0.0.0-20261204204235-85041cb04762 | MIT | Copyright (c) 2016 Dmitry Panov |
+| internal/nodeurl (copy of goja_nodejs/url, same version, fixed in place; `internal/nodeurl/LICENSE`) | v0.0.0-20261204204235-85041cb04762 | MIT | Copyright (c) 2016 Dmitry Panov |
 | github.com/dop251/base64dec | v0.0.0-20231022112746-c6c9f9a96217 | BSD 3-Clause | Copyright (c) 2023 Dmitry Panov; Copyright (c) 2009 The Go Authors |
 | github.com/dlclark/regexp2/v2 | v2.11.0 | MIT | Copyright (c) Doug Clark |
 | github.com/evanw/esbuild | v0.28.2 | MIT | Copyright (c) 2020 Evan Wallace |

@@ -66,7 +66,7 @@ func TestGetters(t *testing.T) {
 		},
 		{
 			prop:     "origin",
-			expected: "https://sub.example.com",
+			expected: "https://sub.example.com:8080", // kuhl: node keeps the non-default port
 		},
 		{
 			prop:     "password",

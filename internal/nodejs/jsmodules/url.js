@@ -80,7 +80,8 @@ function parse(input, parseQueryString, slashesDenoteHost) {
   out.protocol = u.protocol;
   out.slashes = rest.indexOf("//") >= 0;
   out.host = u.host;
-  out.hostname = u.hostname;
+  // The legacy parser drops the brackets of an IPv6 literal; host keeps them.
+  out.hostname = u.hostname.charAt(0) === "[" ? u.hostname.slice(1, -1) : u.hostname;
   out.port = u.port === "" ? null : u.port;
   out.auth = u.username ? u.username + (u.password ? ":" + u.password : "") : null;
   out.hash = u.hash === "" ? null : u.hash;
@@ -141,13 +142,13 @@ module.exports = {
   urlToHttpOptions: function (u) {
     return {
       protocol: u.protocol,
-      hostname: u.hostname,
+      hostname: u.hostname.charAt(0) === "[" ? u.hostname.slice(1, -1) : u.hostname,
       hash: u.hash,
       search: u.search,
       pathname: u.pathname,
       path: u.pathname + u.search,
       href: u.href,
-      port: u.port,
+      port: u.port === "" ? undefined : Number(u.port),
     };
   },
 };

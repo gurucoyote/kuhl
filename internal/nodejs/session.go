@@ -12,7 +12,7 @@ import (
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/eventloop"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/dop251/goja_nodejs/url"
+	url "github.com/gurucoyote/kuhl/internal/nodeurl"
 )
 
 // Session is a runtime that runs more than one script: the runtime and the event

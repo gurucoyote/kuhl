@@ -168,7 +168,7 @@ func newClientRequest(rt *goja.Runtime, scheme string, call goja.FunctionCall) *
 	var optsValue goja.Value
 	args := call.Arguments
 	if len(args) > 0 {
-		if s, ok := args[0].Export().(string); ok {
+		if s, ok := requestURL(rt, args[0]); ok {
 			cr.applyURL(s)
 			if len(args) > 1 {
 				optsValue = args[1]
@@ -185,6 +185,19 @@ func newClientRequest(rt *goja.Runtime, scheme string, call goja.FunctionCall) *
 		cr.opts.callback = cb
 	}
 	return cr
+}
+
+// requestURL answers the URL a request names first: a string, or a WHATWG URL
+// object (node takes both; an object without being a URL is options).
+func requestURL(rt *goja.Runtime, v goja.Value) (string, bool) {
+	if s, ok := v.Export().(string); ok {
+		return s, true
+	}
+	ctor, ok := rt.Get("URL").(*goja.Object)
+	if ok && v != nil && rt.InstanceOf(v, ctor) {
+		return v.ToObject(rt).Get("href").String(), true
+	}
+	return "", false
 }
 
 func lastCallable(rt *goja.Runtime, args []goja.Value) goja.Callable {
@@ -237,7 +250,8 @@ func (cr *clientRequest) applyOptions(o *goja.Object) {
 		cr.opts.scheme = strings.TrimSuffix(v.String(), ":")
 	}
 	if v := definedValue(o, "hostname"); v != nil {
-		cr.opts.host = v.String()
+		// A WHATWG URL's hostname keeps IPv6 brackets; the dial wants none.
+		cr.opts.host = strings.TrimSuffix(strings.TrimPrefix(v.String(), "["), "]")
 	} else if v := definedValue(o, "host"); v != nil {
 		h := v.String()
 		if strings.Contains(h, ":") && !strings.HasPrefix(h, "[") {
