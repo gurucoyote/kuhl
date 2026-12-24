@@ -77,6 +77,11 @@ func (tr *rejectionTracker) flush(rt *goja.Runtime) {
 			// A listener took it; node keeps running and prints nothing.
 			continue
 		}
+		// node (since 15) throws an unhandled rejection as an uncaught
+		// exception, so process.on("uncaughtException") sees it next.
+		if p != nil && p.uncaught(val, "unhandledRejection") {
+			continue
+		}
 		text := "Uncaught (in promise) " + describeRejection(val)
 		if p != nil {
 			_, _ = p.stderr.WriteString(text + "\n")
@@ -112,10 +117,7 @@ func describeRejection(val goja.Value) string {
 
 // callHandlers runs the process.on("unhandledRejection") listeners on the loop.
 func callHandlers(p *processState, name string, args ...goja.Value) bool {
-	set := p.signals()
-	set.mu.Lock()
-	list := append([]goja.Callable(nil), set.handlers[name]...)
-	set.mu.Unlock()
+	list := p.handlersFor(name)
 	if len(list) == 0 {
 		return false
 	}

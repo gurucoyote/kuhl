@@ -108,12 +108,11 @@
     return !event.defaultPrevented;
   };
 
+  // node reports a throwing listener as an uncaught exception after the
+  // dispatch, so the other listeners still run; process.on("uncaughtException")
+  // sees it through the host.
   function reportListenerError(e) {
-    if (typeof process !== "undefined" && typeof process.emit === "function" && process.listenerCount && process.listenerCount("uncaughtException") > 0) {
-      process.emit("uncaughtException", e);
-      return;
-    }
-    throw e;
+    setTimeout(function () { throw e; }, 0);
   }
 
   globalThis.Event = Event;

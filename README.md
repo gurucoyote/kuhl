@@ -67,7 +67,11 @@ Laufzeit:
   Promises und async/await über den Event-Loop von goja_nodejs
 - `process.on("exit")` auch nach `process.exit` aus einem Timer, nach einem
   Fehler und einer unbehandelten Ablehnung; `beforeExit`, wenn der Loop leer
-  läuft. `Options.Timeout` beendet auch einen Lauf, der nur wartet (Server,
+  läuft. `process.on("uncaughtException")` fängt einen Wurf aus dem Skript,
+  einem Timer oder einem Listener und eine unbehandelte Ablehnung (Herkunft
+  `unhandledRejection`); wirft der Handler selbst, endet der Lauf mit 7 wie in
+  node. `once`, `off` mit Listener-Identität, `emit`, `listenerCount` und
+  `listeners` sind da. `Options.Timeout` beendet auch einen Lauf, der nur wartet (Server,
   Anfrage, langer Timer); dann laufen keine `exit`-Handler. Server und
   Sockets (`http`, `net`, `dgram`), die ein Skript offen lässt, schließen mit
   seinem Lauf.
@@ -750,11 +754,6 @@ das auch.
 
 ### Mittel
 
-- `process.on("uncaughtException")` und `process.emit` fehlen: ein Fehler aus
-  einem Timer oder Listener beendet den Lauf, ein Handler fängt ihn nicht.
-  Auch WebSocket und EventTarget können Fehler deshalb nicht an einen solchen
-  Handler weitergeben. Weg: `process` als EventEmitter, die Loop-Fehler über
-  `emit("uncaughtException")` leiten, erst wenn niemand hört, abbrechen.
 - `generateKeyPairSync` für RSA unter 1024 Bit sagt ab
   (`ERR_CRYPTO_OPERATION_FAILED`), weil Go 1.24+ solche Schlüssel verweigert;
   node erzeugt sie. PSS mit `saltLength: 0` sagt ebenfalls ab: Go kann mit

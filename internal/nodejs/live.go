@@ -39,6 +39,11 @@ type liveHost struct {
 	loopSet, loopClear goja.Callable
 	noop, forever      goja.Value
 
+	// uncaught offers a job's exception to process.on("uncaughtException");
+	// true means a listener took it and the run goes on. Set by the runner
+	// once process exists.
+	uncaught func(r any) bool
+
 	failMu  sync.Mutex
 	failure any // the first panic of a job, or errTimedOut
 
@@ -103,11 +108,30 @@ func (h *liveHost) guard(fn func()) {
 		return
 	}
 	defer func() {
-		if r := recover(); r != nil {
+		if r := recover(); r != nil && !h.routeUncaught(r) {
 			h.fail(r)
 		}
 	}()
 	fn()
+}
+
+// handlerFailure is an uncaughtException listener that threw: node prints
+// that error and exits 7.
+type handlerFailure struct{ err any }
+
+// routeUncaught hands r to the uncaughtException listeners. A listener that
+// throws fails the run with its own error, as in node.
+func (h *liveHost) routeUncaught(r any) (handled bool) {
+	if h.uncaught == nil {
+		return false
+	}
+	defer func() {
+		if r2 := recover(); r2 != nil {
+			h.fail(handlerFailure{r2})
+			handled = true
+		}
+	}()
+	return h.uncaught(r)
 }
 
 // fail records why the run ends and stops the loop. The first reason wins.

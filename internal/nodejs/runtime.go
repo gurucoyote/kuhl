@@ -139,6 +139,9 @@ func Run(opts Options) (code int) {
 			code = proc.exitCode
 		case exitSignal:
 			code = f.code
+		case handlerFailure:
+			report(opts.Stderr, vm, f.err)
+			code = 7
 		default:
 			if f == errTimedOut {
 				fmt.Fprintln(opts.Stderr, "Terminated:", errTimedOut)
@@ -180,6 +183,7 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	// The state comes first: process.on needs the live host to deliver a signal.
 	setState(vm, host, opts.AllowProcesses, opts.SelfName)
 	proc = installProcess(vm, opts.Argv, opts.NodeVersion, opts.ToolVersion, opts.Stdin, opts.Stdout, opts.Stderr)
+	routeUncaughtTo(host, proc)
 	wasm := installGlobals(vm, opts.Timeout)
 	host.OnClose(wasm.close)
 	// Only the CLI turns an unhandled rejection into a fatal error; a Session
@@ -255,6 +259,8 @@ func report(w io.Writer, vm *goja.Runtime, r any) {
 		fmt.Fprintln(w, e.Error())
 	case *goja.CompilerReferenceError:
 		fmt.Fprintln(w, e.Error())
+	case handlerFailure:
+		report(w, vm, e.err)
 	case exitSignal:
 		// handled by the caller; nothing to print
 	case error:

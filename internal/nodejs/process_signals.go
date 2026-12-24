@@ -22,7 +22,7 @@ import (
 // signalSet is installed once per signal name that someone listens to.
 type signalSet struct {
 	mu       sync.Mutex
-	handlers map[string][]goja.Callable
+	handlers map[string][]handlerEntry
 	notified map[string]chan os.Signal
 	// dying is set by process.exit, so a late signal does not restart the work.
 	dying bool
@@ -30,17 +30,17 @@ type signalSet struct {
 
 func (p *processState) signals() *signalSet {
 	if p.sig == nil {
-		p.sig = &signalSet{handlers: map[string][]goja.Callable{}, notified: map[string]chan os.Signal{}}
+		p.sig = &signalSet{handlers: map[string][]handlerEntry{}, notified: map[string]chan os.Signal{}}
 	}
 	return p.sig
 }
 
 // addHandler registers a listener. A signal name gets a real signal channel the
 // first time it is listened to; "exit" is called by the host when the run ends.
-func (p *processState) addHandler(name string, fn goja.Callable, once bool) {
+func (p *processState) addHandler(name string, fn goja.Callable, val goja.Value, once bool) {
 	set := p.signals()
 	set.mu.Lock()
-	set.handlers[name] = append(set.handlers[name], fn)
+	set.handlers[name] = append(set.handlers[name], handlerEntry{fn: fn, val: val, once: once})
 	_, installed := set.notified[name]
 	set.mu.Unlock()
 	if installed || name == "exit" {
@@ -80,13 +80,93 @@ func (p *processState) listens(name string) bool {
 	return len(set.handlers[name]) > 0
 }
 
+// handlerEntry is one process listener: the callable, the function value it
+// came from (for off and listeners) and whether it fires only once.
+type handlerEntry struct {
+	fn   goja.Callable
+	val  goja.Value
+	once bool
+}
+
+// handlersFor snapshots the listeners for name and drops the once-only ones,
+// as an EventEmitter does before it calls them.
+func (p *processState) handlersFor(name string) []goja.Callable {
+	set := p.signals()
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	list := set.handlers[name]
+	out := make([]goja.Callable, 0, len(list))
+	keep := list[:0:0]
+	for _, h := range list {
+		out = append(out, h.fn)
+		if !h.once {
+			keep = append(keep, h)
+		}
+	}
+	if len(keep) == 0 {
+		delete(set.handlers, name)
+	} else {
+		set.handlers[name] = keep
+	}
+	return out
+}
+
+// removeHandler drops the first listener for name whose function is val, or
+// every listener for name when val is undefined.
+func (p *processState) removeHandler(name string, val goja.Value) {
+	set := p.signals()
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if val == nil || goja.IsUndefined(val) {
+		delete(set.handlers, name)
+		return
+	}
+	list := set.handlers[name]
+	for i, h := range list {
+		if h.val != nil && h.val.SameAs(val) {
+			set.handlers[name] = append(list[:i:i], list[i+1:]...)
+			return
+		}
+	}
+}
+
+// uncaught hands an exception that ended a job to process.on("uncaughtException")
+// as node does: with listeners the run goes on, without them it fails. origin
+// is "uncaughtException" or "unhandledRejection". A listener that throws fails
+// the run with its own error (the panic leaves through the caller's guard).
+func (p *processState) uncaught(err goja.Value, origin string) bool {
+	if !p.listens("uncaughtException") {
+		return false
+	}
+	for _, fn := range p.handlersFor("uncaughtException") {
+		if _, e := fn(goja.Undefined(), err, p.rt.ToValue(origin)); e != nil {
+			panic(e)
+		}
+	}
+	return true
+}
+
+// routeUncaughtTo wires host's uncaught hook to p: only a JS exception is
+// offered; process.exit, a timeout or an interrupt still ends the run.
+func routeUncaughtTo(host *liveHost, p *processState) {
+	if host == nil || p == nil {
+		return
+	}
+	host.uncaught = func(r any) bool {
+		ex, ok := r.(*goja.Exception)
+		if !ok {
+			return false
+		}
+		return p.uncaught(ex.Value(), "uncaughtException")
+	}
+}
+
 // emit calls the handlers for name with one argument, on the loop goroutine.
 func (p *processState) emit(name string, arg any) {
 	set := p.signals()
 	set.mu.Lock()
-	list := set.handlers[name]
 	set.mu.Unlock()
-	for _, fn := range list {
+	for _, fn := range p.handlersFor(name) {
 		if _, err := fn(goja.Undefined(), p.rt.ToValue(arg)); err != nil {
 			panic(err)
 		}
@@ -121,9 +201,8 @@ func (p *processState) emitExit(code int) {
 		return
 	}
 	set.dying = true
-	list := set.handlers["exit"]
 	set.mu.Unlock()
-	for _, fn := range list {
+	for _, fn := range p.handlersFor("exit") {
 		if _, err := fn(goja.Undefined(), p.rt.ToValue(code)); err != nil {
 			panic(err)
 		}

@@ -699,6 +699,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "crypto_keygen.js"},
 		{testdata, "crypto_scrypt.js"},
 		{testdata, "node_test_bare.js"},
+		{testdata, "process_uncaught.js"},
 		{testdata, "perf_hooks.js"},
 		{testdata, "kdf_async.js"},
 		{testdata, "stream.js"},
@@ -1481,5 +1482,19 @@ func TestSlowReaderDoesNotBlock(t *testing.T) {
 		if string(out) != want {
 			t.Fatalf("%s: %q (%v)", bin, out, err)
 		}
+	}
+}
+
+// TestUncaughtHandlerThrows: a throwing uncaughtException listener ends the
+// run with its own error and exit code 7, as in node; without listeners a
+// timer's throw still ends the run with 1.
+func TestUncaughtHandlerThrows(t *testing.T) {
+	r := run(t, testdata, "-e", `process.on("uncaughtException", (e) => { console.log("handler", e.message); throw new Error("from handler"); }); setTimeout(() => { throw new Error("first"); }, 1);`)
+	if r.code != 7 || r.stdout != "handler first\n" || !strings.Contains(r.stderr, "Error: from handler") {
+		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+	r = run(t, testdata, "-e", `setTimeout(() => { throw new Error("plain"); }, 1); setTimeout(() => console.log("never"), 20);`)
+	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "Error: plain") {
+		t.Fatalf("without listener: code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 }

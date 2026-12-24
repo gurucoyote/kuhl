@@ -81,23 +81,61 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	listen := func(once bool) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
 			if fn, ok := goja.AssertFunction(call.Argument(1)); ok {
-				p.addHandler(call.Argument(0).String(), fn, once)
+				p.addHandler(call.Argument(0).String(), fn, call.Argument(1), once)
 			}
 			return obj
 		}
 	}
 	_ = obj.Set("on", listen(false))
+	_ = obj.Set("addListener", listen(false))
 	_ = obj.Set("once", listen(true))
 	_ = obj.Set("off", func(call goja.FunctionCall) goja.Value {
 		if name := call.Argument(0).String(); name != "" {
+			p.removeHandler(name, call.Argument(1))
+		}
+		return obj
+	})
+	_ = obj.Set("removeAllListeners", func(call goja.FunctionCall) goja.Value {
+		if v := call.Argument(0); !goja.IsUndefined(v) {
+			p.removeHandler(v.String(), nil)
+		} else {
 			set := p.signals()
 			set.mu.Lock()
-			// Without listener identity the safe answer is to drop every handler
-			// for that name: Playwright registers one per signal.
-			delete(set.handlers, name)
+			clear(set.handlers)
 			set.mu.Unlock()
 		}
 		return obj
+	})
+	// emit and listenerCount make process an EventEmitter as far as packages
+	// check it; uncaughtException is routed by the host (liveHost.guard).
+	_ = obj.Set("emit", func(call goja.FunctionCall) goja.Value {
+		fns := p.handlersFor(call.Argument(0).String())
+		var args []goja.Value
+		if len(call.Arguments) > 1 {
+			args = call.Arguments[1:]
+		}
+		for _, fn := range fns {
+			if _, err := fn(obj, args...); err != nil {
+				panic(err)
+			}
+		}
+		return rt.ToValue(len(fns) > 0)
+	})
+	_ = obj.Set("listenerCount", func(call goja.FunctionCall) goja.Value {
+		set := p.signals()
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		return rt.ToValue(len(set.handlers[call.Argument(0).String()]))
+	})
+	_ = obj.Set("listeners", func(call goja.FunctionCall) goja.Value {
+		set := p.signals()
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		out := []any{}
+		for _, h := range set.handlers[call.Argument(0).String()] {
+			out = append(out, h.val)
+		}
+		return rt.ToValue(out)
 	})
 	_ = obj.Set("removeListener", obj.Get("off"))
 	_ = obj.Set("kill", func(call goja.FunctionCall) goja.Value {

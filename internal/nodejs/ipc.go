@@ -124,10 +124,7 @@ func installChildIPC(rt *goja.Runtime, p *processState) *ipcChannel {
 			return
 		}
 		state.host.Go(func(rt *goja.Runtime) {
-			set := p.signals()
-			set.mu.Lock()
-			fns := append([]goja.Callable(nil), set.handlers["message"]...)
-			set.mu.Unlock()
+			fns := p.handlersFor("message")
 			for _, fn := range fns {
 				_, _ = fn(goja.Undefined(), rt.ToValue(msg))
 			}
