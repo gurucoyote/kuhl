@@ -274,10 +274,8 @@ func (st *serverState) listenOn(call goja.FunctionCall) {
 		}
 	}
 
-	addr := fmt.Sprintf("%s:%d", host, port)
-	if host == "" {
-		addr = fmt.Sprintf(":%d", port)
-	}
+	// JoinHostPort brackets an IPv6 host ("::1" -> "[::1]:0").
+	addr := net.JoinHostPort(host, itoa(port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		// Node reports a busy port as an 'error' event; without a listener it
@@ -322,7 +320,12 @@ func (st *serverState) listenOn(call goja.FunctionCall) {
 	}
 	go func() {
 		err := srv.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		// shutdown closes the listener before the server, so a deliberate
+		// close can surface as net.ErrClosed instead of ErrServerClosed.
+		st.mu.Lock()
+		closed := st.closed
+		st.mu.Unlock()
+		if err != nil && !closed && !errors.Is(err, http.ErrServerClosed) {
 			if st.host != nil {
 				st.host.Go(func(rt *goja.Runtime) {
 					st.emit("error", rt.ToValue(rt.NewGoError(err)))
