@@ -608,8 +608,8 @@ Gemessen (2026-12-06): `ms@2.1.3` und `debug@4.3.7` installieren, `require`
 lädt beide; zwei Projekte teilen dieselbe Inode; `chalk@5.4.1` (ESM-only) läuft
 nach `--esm-compat` unter kuhl und node mit gleicher Ausgabe; eine
 TypeScript-Datei mit `enum` und `interface` läuft nach `build` unter beiden
-gleich. Größen (nachgemessen 2026-12-11, Go 1.27.5, `-s -w`): kpm 11,7 MB
-(11.653.280 Bytes), kuhl 27,2 MB (27.160.736 Bytes).
+gleich. Größen (nachgemessen 2026-12-24, Go 1.27.5, `-s -w`): kpm 11,7 MB
+(11.706.631 Bytes), kuhl 31,9 MB (31.887.520 Bytes).
 
 ## sqlite3: die Shell im Binary (2026-12-10)
 
@@ -633,7 +633,7 @@ constants. Nicht da (und das sagt es): createFunction, loadExtension,
 Session/Changesets, serialize. Ein Skript, das in node laeuft, gibt unter kuhl
 Byte fuer Byte dasselbe aus (TestSameAsRealNode, testdata/sqlite_module.js,
 gemessen gegen node v24.18.1).
-Gewicht: 3,96 MB gestrippt (23,2 auf 27,2 MB, gemessen 2026-12-11 mit Go
+Gewicht: 3,96 MB gestrippt (27,9 auf 31,9 MB, gemessen 2026-12-24 mit Go
 1.27.5). Details in
 docs/sqlite3.md.
 
@@ -942,14 +942,15 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 
 ## Zahlen
 
-- Binary: 38,6 MB (38.601.501 Bytes) ungestrippt, 27,2 MB (27.160.736 Bytes)
-  mit `-s -w`, statisch gelinkt, CGO aus (Go 1.27.5, 2026-12-11). Die Shell und
-  node:sqlite machen davon 3,96 MB (23,2 -> 27,2); ein Bau ohne
-  `internal/sqlite3` und `node:sqlite` misst 23.195.808 Bytes.
-- Start: 17,6 ms je Lauf gegen 53,9 ms bei node 22.20.0 (je 20 Läufe,
+- Binary: 45,3 MB (45.340.226 Bytes) ungestrippt, 31,9 MB (31.887.520 Bytes)
+  mit `-s -w`, statisch gelinkt, CGO aus (Go 1.27.5, 2026-12-24). Die Shell und
+  node:sqlite machen davon 3,96 MB (27,9 -> 31,9); ein Bau ohne
+  `internal/sqlite3` und `node:sqlite` misst 27.922.592 Bytes.
+- Start: 49,3 ms je Lauf gegen 133,5 ms bei node 22.20.0 (je 20 Läufe,
   `-e ''`, Median, Python-Zeitmessung, gleiche Maschine zur gleichen Zeit,
-  Alpine/WSL, 2026-12-11).
-- Tests: 311 Testfunktionen, 61 Skripte davon zusätzlich gegen echtes node,
+  Alpine/WSL, 2026-12-24, bei Last ~16 - die absoluten Zeiten sind höher
+  als am 2026-12-11, das Verhältnis zählt).
+- Tests: 364 Testfunktionen, 85 Skripte davon zusätzlich gegen echtes node,
   dazu ein Lauf gegen ein echtes Chromium und einer gegen jsonwebtoken und
   fast-glob aus dem npm-Cache.
 - HTTP: ein echter Austausch gegen einen lokalen Testserver (GET, POST mit
