@@ -140,6 +140,93 @@ func TestWebSocketGlobal(t *testing.T) {
 	})
 }
 
+// TestWebSocketProtocol: the client against a strict server (mask, control
+// frames, fragments, 64-bit length, closing handshake, argument checks,
+// protocol violations). TestSameAsRealNode holds the same lines against node.
+func TestWebSocketProtocol(t *testing.T) {
+	r := run(t, testdata, "websocket_protocol.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	wantLines(t, r.stdout, []string{
+		`url ftp: SyntaxError`,
+		`url fragment: SyntaxError`,
+		`url invalid: SyntaxError`,
+		`ctrl: binaryType blob bufferedAmount 0`,
+		`ctrl: text fragment`,
+		`ctrl: binary [object ArrayBuffer] 70000 111`,
+		`ctrl: close 4000 "bye" wasClean true readyState 3`,
+		`ctrl: server saw pongs p1,p2 binary 70000 bytes, fin true, last 111`,
+		`close-default: send before open: InvalidStateError`,
+		`close-default: after close: readyState 2`,
+		`close-default: close 1005 "" wasClean true readyState 3`,
+		`close-default: server saw close frames [0]`,
+		`close-validate: close(1001): InvalidAccessError`,
+		`close-validate: close(5000): InvalidAccessError`,
+		`close-validate: long reason: SyntaxError`,
+		`close-validate: ok close: no error`,
+		`close-validate: send while closing: no error bufferedAmount 0`,
+		`close-validate: close 3000 "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" wasClean true readyState 3`,
+		`close-validate: server saw ["3000/123"] texts []`,
+		`connecting: url true`,
+		`connecting: readyState after close 2`,
+		`connecting: opened false readyState not open`,
+		`blob: message one`,
+		`blob: binary is Blob true size 3`,
+		`blob: close 1000 "" wasClean true readyState 3`,
+		`blob: blob text bin`,
+		`proto: protocol b`,
+		`proto: close 1005 "" wasClean true readyState 3`,
+		`proto-bad: error event, readyState 0`,
+		`proto-bad: protocol "" open false`,
+		`bad-ctrl-len: error event, readyState 1`,
+		`bad-ctrl-len: close 1006 "" wasClean false readyState 3`,
+		`bad-ctrl-fin: error event, readyState 1`,
+		`bad-ctrl-fin: close 1006 "" wasClean false readyState 3`,
+		`bad-rsv: error event, readyState 1`,
+		`bad-rsv: close 1006 "" wasClean false readyState 3`,
+		`bad-opcode: error event, readyState 1`,
+		`bad-opcode: close 1006 "" wasClean false readyState 3`,
+		`bad-utf8: error event, readyState 1`,
+		`bad-utf8: close 1006 "" wasClean false readyState 3`,
+		`bad-interleave: error event, readyState 1`,
+		`bad-interleave: close 1006 "" wasClean false readyState 3`,
+		`bad-cont: error event, readyState 1`,
+		`bad-cont: close 1006 "" wasClean false readyState 3`,
+	})
+}
+
+// TestWebSocketSpec: the cases where kuhl follows the WHATWG spec and node 22
+// does not, so they cannot be compared with node.
+func TestWebSocketSpec(t *testing.T) {
+	r := run(t, testdata, "websocket_spec.js")
+	if r.code != 0 {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+	wantLines(t, r.stdout, []string{
+		"connecting: error, readyState 2",
+		"connecting: close 1006 wasClean false readyState 3",
+		"proto: error, readyState 0",
+		"proto: close 1006 wasClean false readyState 3",
+		"huge: open",
+		"huge: error, readyState 1",
+		"huge: close 1006 wasClean false readyState 3",
+	})
+}
+
+// TestWebSocketHandlerThrows: a throwing handler ends the run with 1 as in
+// node, after the other listener and the rest of the chunk were delivered.
+func TestWebSocketHandlerThrows(t *testing.T) {
+	r := run(t, testdata, "websocket_throw.js")
+	if r.code != 1 {
+		t.Fatalf("code %d, want 1 (stderr %q)", r.code, r.stderr)
+	}
+	wantLines(t, r.stdout, []string{"handler one", "listener one", "handler two", "listener two"})
+	if !strings.Contains(r.stderr, "boom in handler") {
+		t.Errorf("stderr %q lacks the handler's error", r.stderr)
+	}
+}
+
 // tapPoint matches a TAP test point; the indentation is the nesting depth.
 var tapPoint = regexp.MustCompile(`^(\s*)(not )?ok \d+ - `)
 

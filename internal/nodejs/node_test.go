@@ -661,6 +661,8 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "process_builtin_module.js"},
 		{testdata, "util_parseargs.js"},
 		{testdata, "websocket_global.js"},
+		{testdata, "websocket_protocol.js"},
+		{testdata, "websocket_throw.js"},
 		{testdata, "fs_error.js"},
 		{testdata, "fs_semantics.js"},
 		{testdata, "fs_encoding.js"},

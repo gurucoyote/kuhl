@@ -21,7 +21,8 @@ function encodeText(text) {
   return Buffer.concat([head, payload]);
 }
 
-// readFrames parses client frames (masked) and calls onMessage per text frame.
+// readFrames parses client frames, which must be masked, and calls onMessage
+// per text frame.
 function readFrames(socket, onMessage) {
   var buf = Buffer.alloc(0);
   socket.on("data", function (chunk) {
@@ -36,17 +37,17 @@ function readFrames(socket, onMessage) {
         len = buf.readUInt16BE(2);
         at = 4;
       }
-      var mask = null;
-      if (buf[1] & 0x80) {
-        mask = buf.slice(at, at + 4);
-        at += 4;
+      if (!(buf[1] & 0x80)) {
+        // RFC 6455 5.1: a client must mask every frame.
+        console.log("server: unmasked client frame");
+        socket.destroy();
+        return;
       }
+      var mask = buf.slice(at, at + 4);
+      at += 4;
       if (buf.length < at + len) return;
-      var payload = buf.slice(at, at + len);
-      if (mask) {
-        payload = Buffer.from(payload);
-        for (var i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
-      }
+      var payload = Buffer.from(buf.slice(at, at + len));
+      for (var i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
       buf = buf.slice(at + len);
       if (opcode === 1) onMessage(payload.toString("utf8"));
       if (opcode === 8) {

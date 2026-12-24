@@ -693,8 +693,11 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   als Anweisung, Top-level await und `import.meta`; native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht: `WebSocket` gibt es als
-  Client (Text, Binärdaten als Buffer statt Blob, Fragmente werden vor der
-  Zustellung zusammengesetzt), aber keinen `WebSocketServer`; `fetch` gibt es
+  Client (Binärdaten als Blob oder ArrayBuffer nach `binaryType`; Events sind
+  schlichte Objekte statt `MessageEvent`/`CloseEvent`, Fehler aus `send`/`close`
+  tragen `name` und `code` wie `DOMException`, sind aber `Error`; `bufferedAmount`
+  bleibt 0; `close()` beim Verbindungsaufbau feuert `error` und `close` 1006 wie
+  die Spezifikation, Node 22 nur `error`), aber keinen `WebSocketServer`; `fetch` gibt es
   über `net/http` - ohne HTTP/2,
   `Response.body` ist ein Strom; `URL`, `Headers`, `Event`, `EventTarget`,
   `structuredClone` und `MessageChannel` ebenfalls, letzteres ohne echte
