@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -76,12 +77,21 @@ func TestFetchHonoursProxyEnvironment(t *testing.T) {
 	defer proxy.Close()
 
 	script := `fetch("http://kuhl-proxy-probe.invalid/x").then(r => r.text()).then(t => console.log("body=" + t), e => console.log("failed"));`
-	r := runEnv(t, testdata, []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=", "NO_PROXY=", "no_proxy="}, "-e", script)
+	// Windows environment names are case-insensitive: an empty http_proxy would
+	// clear HTTP_PROXY there, so only the upper-case names are passed.
+	proxyEnv := func(noProxy string) []string {
+		env := []string{"HTTP_PROXY=" + proxy.URL, "NO_PROXY=" + noProxy}
+		if runtime.GOOS != "windows" {
+			env = append(env, "http_proxy=", "no_proxy=")
+		}
+		return env
+	}
+	r := runEnv(t, testdata, proxyEnv(""), "-e", script)
 	if strings.TrimSpace(r.stdout) != "body=via-proxy" || len(proxied) != 1 || proxied[0] != "http://kuhl-proxy-probe.invalid/x" {
 		t.Fatalf("with HTTP_PROXY: stdout %q, proxy saw %v (stderr %q)", r.stdout, proxied, r.stderr)
 	}
 
-	r = runEnv(t, testdata, []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=", "NO_PROXY=kuhl-proxy-probe.invalid", "no_proxy="}, "-e", script)
+	r = runEnv(t, testdata, proxyEnv("kuhl-proxy-probe.invalid"), "-e", script)
 	if strings.TrimSpace(r.stdout) != "failed" || len(proxied) != 1 {
 		t.Fatalf("with NO_PROXY: stdout %q, proxy saw %v (stderr %q)", r.stdout, proxied, r.stderr)
 	}
