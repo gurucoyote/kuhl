@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,6 +41,22 @@ type wsConn struct {
 	// br keeps the handshake reader: the response and the first frames can
 	// arrive in one TCP segment.
 	br *bufio.Reader
+	// wmu keeps a write and its deadline together.
+	wmu sync.Mutex
+}
+
+// write sends one frame; a zero deadline means none.
+func (c *wsConn) write(frame []byte, deadline time.Time) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if err := c.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	n, err := c.conn.Write(frame)
+	if err != nil && n > 0 {
+		c.conn.Close() // after half a frame the peer can read nothing more
+	}
+	return err
 }
 
 // DialWS opens a WebSocket to wsURL (ws://host:port/path).
@@ -130,8 +147,9 @@ func acceptKey(key string) string {
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
-// WriteText sends one masked text frame.
-func (c *wsConn) WriteText(payload []byte) error {
+// WriteText sends one masked text frame. A peer that stops reading ends the
+// write at the deadline; a zero deadline means none.
+func (c *wsConn) WriteText(payload []byte, deadline time.Time) error {
 	var head []byte
 	head = append(head, 0x81) // FIN + text
 	n := len(payload)
@@ -156,8 +174,7 @@ func (c *wsConn) WriteText(payload []byte) error {
 	for i, b := range payload {
 		frame = append(frame, b^mask[i%4])
 	}
-	_, err := c.conn.Write(frame)
-	return err
+	return c.write(frame, deadline)
 }
 
 // ReadMessage reads one whole message: fragments are joined until FIN. Control
@@ -260,8 +277,7 @@ func (c *wsConn) writeControl(opcode byte, payload []byte) error {
 	for i, b := range payload {
 		frame = append(frame, b^mask[i%4])
 	}
-	_, err := c.conn.Write(frame)
-	return err
+	return c.write(frame, time.Time{})
 }
 
 func (c *wsConn) closeFrame() {

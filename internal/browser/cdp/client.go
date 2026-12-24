@@ -126,7 +126,11 @@ func (c *Conn) Call(ctx context.Context, session, method string, params any) (js
 	if err != nil {
 		return nil, err
 	}
-	if err := c.ws.WriteText(payload); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	deadline, _ := ctx.Deadline()
+	if err := c.ws.WriteText(payload, deadline); err != nil {
 		return nil, err
 	}
 	select {
