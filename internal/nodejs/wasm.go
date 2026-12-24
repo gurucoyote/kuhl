@@ -18,12 +18,19 @@ package nodejs
 //     Response.arrayBuffer() and call the synchronous core here.
 //   - No shared memory (the engine gates that behind cross-origin isolation,
 //     which kuhl does not have); new WebAssembly.Memory({shared:true}) throws.
-//   - A module's size and linear-memory growth are capped (32 MiB, 256 MiB),
-//     and a call is stopped by the session's timeout when one is set.
+//   - A module's size is capped at 32 MiB. The linear memories of all
+//     instances of a session share one 256 MiB budget: an instance lives until
+//     the session ends (goja cannot tell when its object became unreachable),
+//     so instantiating past the budget is a RangeError and memory.grow past it
+//     fails (-1 in wasm, RangeError from JS). A memory made with
+//     new WebAssembly.Memory is plain Go memory, freed by the garbage collector,
+//     and capped at 256 MiB on its own.
+//   - A call is stopped by the session's timeout when one is set.
 
 import (
 	"context"
 	"errors"
+	"math"
 	"math/big"
 	"strconv"
 	"sync"
@@ -32,6 +39,7 @@ import (
 	"github.com/dop251/goja"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 )
 
 const (
@@ -41,8 +49,66 @@ const (
 	maxWasmMemoryPages        = (1 << 32) / wasmPageSize // 65536 pages = 4 GiB
 )
 
-type wasmModuleState struct {
+// wasmModuleHandle is the Go value behind a WebAssembly.Module object; the
+// object carries it, so nothing outside the object keeps the module alive.
+type wasmModuleHandle struct {
 	compiled wazero.CompiledModule
+}
+
+// wasmBudget is the session's memory allocator for instance memories: every
+// byte an instance memory holds is counted, and Free (when the session closes
+// the instance) gives it back.
+type wasmBudget struct {
+	used, limit uint64
+	// refused is set when an instance's initial memory did not fit; wazero
+	// cannot fail that allocation, so instantiateWasm checks it afterwards.
+	refused bool
+	// last is the memory most recently allocated, for instantiateWasm to hand
+	// to the Memory wrapper (a module has at most one memory).
+	last *budgetMemory
+}
+
+func (b *wasmBudget) Allocate(_, _ uint64) experimental.LinearMemory {
+	b.last = &budgetMemory{budget: b}
+	return b.last
+}
+
+type budgetMemory struct {
+	budget    *wasmBudget
+	buf       []byte
+	allocated bool
+	uncounted bool
+	// onGrow detaches the ArrayBuffer JS holds, which still views the old bytes.
+	onGrow func()
+}
+
+func (m *budgetMemory) Reallocate(size uint64) []byte {
+	b := m.budget
+	more := size - uint64(len(m.buf))
+	if b.used+more > b.limit {
+		if m.allocated {
+			return nil // memory.grow answers -1
+		}
+		b.refused = true
+		m.uncounted = true
+		m.allocated = true
+		m.buf = make([]byte, size)
+		return m.buf
+	}
+	b.used += more
+	m.allocated = true
+	m.buf = append(m.buf, make([]byte, more)...)
+	if m.onGrow != nil {
+		m.onGrow()
+	}
+	return m.buf
+}
+
+func (m *budgetMemory) Free() {
+	if !m.uncounted {
+		m.budget.used -= uint64(len(m.buf))
+	}
+	m.buf = nil
 }
 
 type wasmEnv struct {
@@ -56,7 +122,7 @@ type wasmEnv struct {
 	instanceProto *goja.Object
 	memoryProto   *goja.Object
 	errorProtos   map[string]*goja.Object
-	modules       map[*goja.Object]wasmModuleState
+	budget        wasmBudget
 
 	instantiateMu sync.Mutex
 }
@@ -66,7 +132,7 @@ func installWasm(rt *goja.Runtime, timeout time.Duration) *wasmEnv {
 		rt:          rt,
 		timeout:     timeout,
 		errorProtos: map[string]*goja.Object{},
-		modules:     map[*goja.Object]wasmModuleState{},
+		budget:      wasmBudget{limit: defaultMaxWasmMemoryBytes},
 	}
 	e.install()
 	return e
@@ -104,14 +170,32 @@ func (e *wasmEnv) wasmCtx() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
+// wasmError builds a WebAssembly error class or a real TypeError/RangeError,
+// so instanceof holds either way.
 func (e *wasmEnv) wasmError(name, msg string) goja.Value {
-	obj := e.rt.NewGoError(errors.New(msg))
-	if proto := e.errorProtos[name]; proto != nil {
-		_ = obj.SetPrototype(proto)
+	if name == "TypeError" || name == "RangeError" {
+		obj, err := e.rt.New(e.rt.Get(name), e.rt.ToValue(msg))
+		if err != nil {
+			panic(err)
+		}
+		return obj
 	}
-	_ = obj.Set("name", name)
-	_ = obj.Set("message", msg)
-	return obj
+	return e.newWasmErrorObject(name, msg)
+}
+
+// wasmU32 converts v like WebIDL's [EnforceRange] unsigned long, with node's
+// messages: NaN, a negative number or one above 2^32-1 is a TypeError.
+func (e *wasmEnv) wasmU32(v goja.Value, what string) uint32 {
+	f := math.Trunc(v.ToFloat())
+	switch {
+	case math.IsNaN(f) || math.IsInf(f, 0):
+		panic(e.rt.NewTypeError(what + " must be convertible to a valid number"))
+	case f < 0:
+		panic(e.rt.NewTypeError(what + " must be non-negative"))
+	case f > math.MaxUint32:
+		panic(e.rt.NewTypeError(what + " must be in the unsigned long range"))
+	}
+	return uint32(f)
 }
 
 func (e *wasmEnv) wasmResolved(v goja.Value) goja.Value {
@@ -266,9 +350,8 @@ func (e *wasmEnv) classCtor(name string, proto *goja.Object, ctor func(goja.Cons
 }
 
 func (e *wasmEnv) wrapWasmModule(compiled wazero.CompiledModule) *goja.Object {
-	o := e.rt.NewObject()
+	o := e.rt.ToValue(&wasmModuleHandle{compiled: compiled}).(*goja.Object)
 	_ = o.SetPrototype(e.moduleProto)
-	e.modules[o] = wasmModuleState{compiled: compiled}
 	return o
 }
 
@@ -277,8 +360,11 @@ func (e *wasmEnv) wasmModuleOf(v goja.Value) (wazero.CompiledModule, bool) {
 	if !ok {
 		return nil, false
 	}
-	st, found := e.modules[obj]
-	return st.compiled, found
+	h, found := obj.Export().(*wasmModuleHandle)
+	if !found {
+		return nil, false
+	}
+	return h.compiled, true
 }
 
 func (e *wasmEnv) instantiateWasm(compiled wazero.CompiledModule, importsArg goja.Value) (*goja.Object, goja.Value) {
@@ -297,13 +383,19 @@ func (e *wasmEnv) instantiateWasm(compiled wazero.CompiledModule, importsArg goj
 	if errv != nil {
 		return nil, errv
 	}
-	mod, err := e.wasmRT().InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	e.budget.refused, e.budget.last = false, nil
+	allocCtx := experimental.WithMemoryAllocator(ctx, &e.budget)
+	mod, err := e.wasmRT().InstantiateModule(allocCtx, compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 	if err != nil {
 		return nil, e.wasmError("LinkError", err.Error())
 	}
+	if e.budget.refused {
+		_ = mod.Close(ctx)
+		return nil, e.wasmError("RangeError", "WebAssembly.Instance(): Out of memory: the session's WebAssembly memories may hold 256 MiB together")
+	}
 	inst := e.rt.NewObject()
 	_ = inst.SetPrototype(e.instanceProto)
-	_ = inst.Set("exports", e.wasmExports(mod, compiled))
+	_ = inst.Set("exports", e.wasmExports(mod, compiled, e.budget.last))
 	return inst, nil
 }
 
@@ -367,7 +459,7 @@ func (e *wasmEnv) hostImportFunc(fn goja.Callable, def api.FunctionDefinition) a
 	}
 }
 
-func (e *wasmEnv) wasmExports(mod api.Module, compiled wazero.CompiledModule) *goja.Object {
+func (e *wasmEnv) wasmExports(mod api.Module, compiled wazero.CompiledModule, lm *budgetMemory) *goja.Object {
 	exp := e.rt.NewObject()
 	for name := range compiled.ExportedFunctions() {
 		fn := mod.ExportedFunction(name)
@@ -378,7 +470,7 @@ func (e *wasmEnv) wasmExports(mod api.Module, compiled wazero.CompiledModule) *g
 	}
 	for name := range compiled.ExportedMemories() {
 		if mem := mod.Memory(); mem != nil {
-			_ = exp.Set(name, e.wrapWasmMemory(mem))
+			_ = exp.Set(name, e.wrapWasmMemory(mem, lm))
 		}
 	}
 	return exp
@@ -418,24 +510,35 @@ func (e *wasmEnv) wrapWasmFunction(fn api.Function) goja.Value {
 	})
 }
 
-func (e *wasmEnv) wrapWasmMemory(mem api.Memory) *goja.Object {
+// wrapWasmMemory exposes an instance memory. Its buffer views the instance's
+// bytes; every grow (from wasm or JS) detaches it, as the spec says, because
+// the bytes may have moved. lm is nil for a memory the budget did not allocate.
+func (e *wasmEnv) wrapWasmMemory(mem api.Memory, lm *budgetMemory) *goja.Object {
 	o := e.rt.NewObject()
 	_ = o.SetPrototype(e.memoryProto)
 	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, e.rt.ToValue("WebAssembly.Memory"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
-	var cachedSize uint32 = 0xffffffff
-	var cachedBuf goja.Value
-	refresh := func() goja.Value {
-		size := mem.Size()
-		if size != cachedSize {
-			raw, _ := mem.Read(0, size)
-			cachedBuf = e.rt.ToValue(e.rt.NewArrayBuffer(raw))
-			cachedSize = size
+	var cachedSize uint32
+	var cachedBuf *goja.ArrayBuffer
+	detach := func() {
+		if cachedBuf != nil {
+			cachedBuf.Detach()
+			cachedBuf = nil
 		}
-		return cachedBuf
 	}
-	e.accessor(o, "buffer", refresh)
+	if lm != nil {
+		lm.onGrow = detach
+	}
+	e.accessor(o, "buffer", func() goja.Value {
+		if size := mem.Size(); cachedBuf == nil || size != cachedSize {
+			detach()
+			raw, _ := mem.Read(0, size)
+			ab := e.rt.NewArrayBuffer(raw)
+			cachedBuf, cachedSize = &ab, size
+		}
+		return e.rt.ToValue(*cachedBuf)
+	})
 	o.Set("grow", func(call goja.FunctionCall) goja.Value {
-		delta := uint32(call.Argument(0).ToInteger())
+		delta := e.wasmU32(call.Argument(0), "WebAssembly.Memory.grow(): Argument 0")
 		prev, ok := mem.Grow(delta)
 		if !ok {
 			panic(e.wasmError("RangeError", "WebAssembly.Memory.grow: would exceed the memory's maximum"))
@@ -454,29 +557,25 @@ func (e *wasmEnv) newWasmMemory(call goja.ConstructorCall) *goja.Object {
 	if initialV == nil || goja.IsUndefined(initialV) {
 		panic(e.rt.NewTypeError("WebAssembly.Memory: descriptor.initial is required"))
 	}
-	initial := int(initialV.ToInteger())
-	if initial < 0 || uint32(initial) > maxWasmMemoryPages {
-		panic(e.wasmError("RangeError", "WebAssembly.Memory: initial is out of range"))
+	initial := int(e.wasmU32(initialV, "WebAssembly.Memory(): Property 'initial'"))
+	if initial > maxWasmMemoryPages {
+		panic(e.wasmError("RangeError", "WebAssembly.Memory(): Property 'initial' is above the upper bound"))
 	}
 	maxV := desc.Get("maximum")
 	hasMax := maxV != nil && !goja.IsUndefined(maxV)
 	maximum := initial
 	if hasMax {
-		maximum = int(maxV.ToInteger())
-		if maximum < initial || uint32(maximum) > maxWasmMemoryPages {
-			panic(e.wasmError("RangeError", "WebAssembly.Memory: maximum is out of range"))
+		maximum = int(e.wasmU32(maxV, "WebAssembly.Memory(): Property 'maximum'"))
+		if maximum < initial || maximum > maxWasmMemoryPages {
+			panic(e.wasmError("RangeError", "WebAssembly.Memory(): Property 'maximum' is out of range"))
 		}
 	}
 	sharedV := desc.Get("shared")
 	if sharedV != nil && sharedV.ToBoolean() {
 		panic(e.rt.NewTypeError("WebAssembly.Memory: shared memory is not supported"))
 	}
-	capPages := initial
-	if hasMax {
-		capPages = maximum
-	}
-	if uint64(capPages)*wasmPageSize > defaultMaxWasmMemoryBytes {
-		panic(e.wasmError("RangeError", "WebAssembly.Memory: maximum exceeds the configured memory quota"))
+	if uint64(initial)*wasmPageSize > defaultMaxWasmMemoryBytes {
+		panic(e.wasmError("RangeError", "WebAssembly.Memory(): initial exceeds the 256 MiB memory quota"))
 	}
 	return e.wrapNonSharedWasmMemory(initial*wasmPageSize, hasMax, maximum*wasmPageSize)
 }
@@ -486,24 +585,13 @@ func (e *wasmEnv) wrapNonSharedWasmMemory(initialLen int, hasMax bool, maxLen in
 	_ = o.SetPrototype(e.memoryProto)
 	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, e.rt.ToValue("WebAssembly.Memory"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
 	data := make([]byte, initialLen)
-	cachedLen := -1
-	var cachedBuf goja.ArrayBuffer
-	refresh := func() goja.ArrayBuffer {
-		if len(data) != cachedLen {
-			cachedBuf = e.rt.NewArrayBuffer(data)
-			cachedLen = len(data)
-		}
-		return cachedBuf
-	}
-	e.accessor(o, "buffer", func() goja.Value { return e.rt.ToValue(refresh()) })
+	cachedBuf := e.rt.NewArrayBuffer(data)
+	e.accessor(o, "buffer", func() goja.Value { return e.rt.ToValue(cachedBuf) })
 	o.Set("grow", func(call goja.FunctionCall) goja.Value {
-		delta := int(call.Argument(0).ToInteger())
-		if delta < 0 {
-			panic(e.wasmError("RangeError", "WebAssembly.Memory.grow: delta must not be negative"))
-		}
+		delta := e.wasmU32(call.Argument(0), "WebAssembly.Memory.grow(): Argument 0")
 		prevPages := len(data) / wasmPageSize
-		newLen := (prevPages + delta) * wasmPageSize
-		if hasMax && newLen > maxLen {
+		newLen := (uint64(prevPages) + uint64(delta)) * wasmPageSize // cannot overflow: both below 2^32
+		if hasMax && newLen > uint64(maxLen) {
 			panic(e.wasmError("RangeError", "WebAssembly.Memory.grow: would exceed the memory's maximum"))
 		}
 		if newLen > defaultMaxWasmMemoryBytes {
@@ -512,6 +600,8 @@ func (e *wasmEnv) wrapNonSharedWasmMemory(initialLen int, hasMax bool, maxLen in
 		grown := make([]byte, newLen)
 		copy(grown, data)
 		data = grown
+		cachedBuf.Detach()
+		cachedBuf = e.rt.NewArrayBuffer(data)
 		return e.rt.ToValue(prevPages)
 	})
 	return o

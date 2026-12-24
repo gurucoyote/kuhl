@@ -537,3 +537,101 @@ req.on("error", function (e) { console.log("error=" + e.message); });
 		t.Fatalf("https exchange through Chrome TLS failed:\n%s", out)
 	}
 }
+
+// memoryOnlyModuleBytes is a module with one unexported memory of minPages
+// pages and nothing else.
+func memoryOnlyModuleBytes(minPages uint32) []byte {
+	var mem bytes.Buffer
+	mem.WriteByte(0x00)
+	wasmULEB(&mem, minPages)
+	return append([]byte("\x00asm\x01\x00\x00\x00"), wasmSection(5, wasmVec([][]byte{mem.Bytes()}))...)
+}
+
+// Instances are only released when the session ends, so their memories are
+// counted against one budget per session instead of growing without bound.
+func TestWebAssemblySessionMemoryBudget(t *testing.T) {
+	src := jsByteArray("bytes", memoryOnlyModuleBytes(64)) + `
+var mod = new WebAssembly.Module(bytes);
+var made = 0, err = null;
+try { for (; made < 100; made++) new WebAssembly.Instance(mod, {}); } catch (e) { err = e; }
+console.log("made=" + made);
+console.log("err=" + (err && err.name) + " range=" + (err instanceof RangeError));
+WebAssembly.instantiate(mod).then(function () { console.log("async=resolved"); }, function (e) { console.log("async=" + e.name); });
+`
+	out := runKuhlScript(t, src, 30*time.Second)
+	for _, want := range []string{"made=64\n", "err=RangeError range=true\n", "async=RangeError\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
+// The budget covers growth too: two instances together cannot pass it, even
+// though each stays below the per-memory cap.
+func TestWebAssemblySessionBudgetCoversGrowth(t *testing.T) {
+	src := jsByteArray("bytes", growModuleBytes()) + `
+var mod = new WebAssembly.Module(bytes);
+var a = new WebAssembly.Instance(mod, {}).exports, b = new WebAssembly.Instance(mod, {}).exports;
+console.log("a=" + a.grow(3199));
+console.log("b=" + b.grow(1600));
+try { b.memory.grow(1600); console.log("jsgrow=no-throw"); } catch (e) { console.log("jsgrow=" + e.name + " " + (e instanceof RangeError)); }
+console.log("small=" + b.grow(1));
+`
+	out := runKuhlScript(t, src, 30*time.Second)
+	for _, want := range []string{"a=1\n", "b=-1\n", "jsgrow=RangeError true\n", "small=1\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
+// Answers measured with node v22.20.0: an out-of-range delta or descriptor is
+// a TypeError, growing past the maximum a real RangeError, and grow detaches
+// the old buffer.
+func TestWebAssemblyMemoryArgumentsLikeNode(t *testing.T) {
+	src := `
+var m = new WebAssembly.Memory({ initial: 1, maximum: 10 });
+[2 ** 48, 2 ** 32, -1, NaN].forEach(function (d) {
+  try { m.grow(d); console.log("grow(" + d + ")=no-throw " + m.buffer.byteLength); } catch (e) { console.log("grow(" + d + ")=" + e.name); }
+});
+try { m.grow(4294967295); } catch (e) { console.log("max=" + e.name + " " + (e instanceof RangeError)); }
+var old = m.buffer;
+console.log("grow1=" + m.grow(1));
+console.log("detached=" + old.byteLength + " new=" + m.buffer.byteLength + " stable=" + (m.buffer === m.buffer));
+try { new WebAssembly.Memory({ initial: 2 ** 32 }); } catch (e) { console.log("initial=" + e.name); }
+try { new WebAssembly.Memory({ initial: -1 }); } catch (e) { console.log("negative=" + e.name); }
+try { new WebAssembly.Memory({ initial: 1, maximum: 2 ** 32 }); } catch (e) { console.log("maximum=" + e.name); }
+WebAssembly.instantiate(42).catch(function (e) { console.log("nonbuffer=" + e.name + " " + (e instanceof TypeError)); });
+`
+	out := runKuhlScript(t, src, 10*time.Second)
+	for _, want := range []string{
+		"grow(281474976710656)=TypeError\n", "grow(4294967296)=TypeError\n", "grow(-1)=TypeError\n", "grow(NaN)=TypeError\n",
+		"max=RangeError true\n", "grow1=1\n", "detached=0 new=131072 stable=true\n",
+		"initial=TypeError\n", "negative=TypeError\n", "maximum=TypeError\n", "nonbuffer=TypeError true\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
+// An exported memory's buffer views the instance's memory; after grow the old
+// buffer is detached instead of aliasing memory the instance no longer uses.
+func TestWebAssemblyExportedMemoryGrowDetaches(t *testing.T) {
+	src := jsByteArray("bytes", growModuleBytes()) + `
+WebAssembly.instantiate(bytes).then(function (r) {
+  var ex = r.instance.exports, mem = ex.memory;
+  var old = mem.buffer;
+  ex.grow(1);
+  console.log("old=" + old.byteLength + " new=" + mem.buffer.byteLength + " stable=" + (mem.buffer === mem.buffer));
+  new Uint8Array(mem.buffer)[0] = 7;
+  console.log("shared=" + new Uint8Array(mem.buffer)[0]);
+});
+`
+	out := runKuhlScript(t, src, 10*time.Second)
+	for _, want := range []string{"old=0 new=131072 stable=true\n", "shared=7\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
