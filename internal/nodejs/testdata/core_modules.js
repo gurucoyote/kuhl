@@ -6,7 +6,7 @@ var names = [
   "diagnostics_channel",
   "readline", "readline/promises", "stream", "stream/consumers", "stream/web", "string_decoder", "timers", "timers/promises", "tls", "tty", "url", "util",
   "util/types", "zlib", "child_process", "dgram", "dns", "dns/promises", "module", "perf_hooks",
-  "async_hooks", "constants", "http2", "sqlite",
+  "async_hooks", "constants", "http2", "node:sqlite",
   "worker_threads", "vm", "v8", "os/constants"
 ];
 var present = [], missing = [];

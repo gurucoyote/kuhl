@@ -14,7 +14,30 @@ import (
 )
 
 // nodeOnlyModules are answered only with the node: prefix, as in Node.
-var nodeOnlyModules = map[string]bool{"test": true}
+var nodeOnlyModules = map[string]bool{"test": true, "test/reporters": true, "sqlite": true, "sea": true}
+
+// kuhlModules are kuhl's own modules, not node's: they answer only to a bare
+// require, never with the node: prefix, and are no builtins to
+// process.getBuiltinModule or module.isBuiltin.
+var kuhlModules = map[string]bool{
+	"chai": true, "form-data": true, "goutil": true, "eventloop": true, "browser": true, "websocket": true,
+}
+
+// builtinName is the core module name id asks for, if require answers it as a
+// core module: node-only names need the prefix, kuhl's own must not have it.
+func builtinName(id string) (string, bool) {
+	name, prefixed := strings.CutPrefix(id, "node:")
+	if !coreModules[name] || prefixed && kuhlModules[name] || !prefixed && nodeOnlyModules[name] {
+		return "", false
+	}
+	return name, true
+}
+
+// isNodeBuiltin answers module.isBuiltin: a core name node itself has.
+func isNodeBuiltin(id string) bool {
+	name, ok := builtinName(id)
+	return ok && !kuhlModules[name]
+}
 
 // coreModules are the module names answered by Go code instead of by a file.
 // The list must name everything our own packages and goja_nodejs register,
@@ -42,7 +65,8 @@ var coreModules = map[string]bool{
 	"querystring": true,
 	// dgram: embedded dgram.js over the Go UDP bridge.
 	"dgram": true,
-	// sqlite: embedded sqlite.js over internal/sqlite3 (modernc, no CGO).
+	// sqlite: embedded sqlite.js over internal/sqlite3 (modernc, no CGO);
+	// node:sqlite only (nodeOnlyModules).
 	"sqlite": true,
 	// diagnostics_channel: the seam instrumented libraries publish through
 	// (router 2.x, OpenTelemetry). Without a subscriber a publish does nothing.
@@ -64,7 +88,8 @@ var coreModules = map[string]bool{
 	// that name, the boot script installs the getter.
 	"websocket": true,
 	// test: node:test, the runner packages use for their own tests. Bare
-	// require("test") is refused (nodeOnlyModules), as in Node.
+	// require("test") is refused (nodeOnlyModules), as in Node; so is a bare
+	// require("sqlite").
 	"test": true,
 }
 
@@ -136,7 +161,7 @@ func (m *moduleSystem) requireFor(baseDir string) goja.Value {
 	// resolve(request[, {paths}]): the file require would load, not executed.
 	_ = req.Set("resolve", func(call goja.FunctionCall) goja.Value {
 		id := call.Argument(0).String()
-		if coreModules[strings.TrimPrefix(id, "node:")] {
+		if _, ok := builtinName(id); ok {
 			return m.rt.ToValue(id)
 		}
 		bases := []string{baseDir}
@@ -311,14 +336,11 @@ func (e *esmOnlyError) Error() string { return e.pkg + " only offers ES modules"
 // bare specifier must never reach that registry, because it would resolve the
 // name against its own idea of the current directory.
 func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
-	name := strings.TrimPrefix(id, "node:")
-	if !coreModules[name] {
-		return goja.Undefined(), false
-	}
 	// A few names exist only under the node: prefix in Node; a bare require
 	// must not find them, or a package that probes require("test") believes
-	// something Node would refuse.
-	if nodeOnlyModules[name] && !strings.HasPrefix(id, "node:") {
+	// something Node would refuse. kuhl's own modules are the other way round.
+	name, ok := builtinName(id)
+	if !ok {
 		return goja.Undefined(), false
 	}
 	if v, ok := m.coreSeen[name]; ok {
@@ -359,8 +381,7 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 		})
 		_ = obj.Set("builtinModules", builtinModuleNames())
 		_ = obj.Set("isBuiltin", func(call goja.FunctionCall) goja.Value {
-			name := strings.TrimPrefix(call.Argument(0).String(), "node:")
-			return m.rt.ToValue(coreModules[name])
+			return m.rt.ToValue(isNodeBuiltin(call.Argument(0).String()))
 		})
 		m.coreSeen[name] = obj
 		return obj, true
@@ -671,6 +692,9 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 			"requireStack": []string{},
 		})
 	}
+	if strings.HasPrefix(id, "node:") {
+		return newJSError(rt, "No such built-in module: "+id, map[string]any{"code": "ERR_UNKNOWN_BUILTIN_MODULE"})
+	}
 	text := "Cannot find module '" + id + "'"
 	return newJSError(rt, text, map[string]any{
 		"code":         "MODULE_NOT_FOUND",
@@ -678,12 +702,15 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 	})
 }
 
-// builtinModuleNames lists the core modules kuhl answers, sorted, the way
-// require("module").builtinModules does.
+// builtinModuleNames lists the node core modules kuhl answers bare, sorted,
+// the way require("module").builtinModules does (node 22 leaves the
+// prefix-only names out).
 func builtinModuleNames() []string {
 	names := make([]string, 0, len(coreModules))
 	for name := range coreModules {
-		names = append(names, name)
+		if isNodeBuiltin(name) {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	return names

@@ -131,22 +131,24 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 
 	// process.getBuiltinModule answers a core module without going through the
 	// file-relative require: Node added it so a module can be reached before
-	// require exists. Only core names answer; anything else is undefined, as in
-	// Node, and the loader is asked lazily because it is installed after this.
+	// require exists. Only node's core names answer, with the prefix rules of
+	// require (node:test, never bare sqlite); kuhl's own modules and anything
+	// else are undefined, as in Node. The loader is asked lazily because it is
+	// installed after this.
 	_ = obj.Set("getBuiltinModule", func(call goja.FunctionCall) goja.Value {
 		v := call.Argument(0)
-		if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
-			panic(rt.NewTypeError("The \"id\" argument must be of type string"))
+		if !goja.IsString(v) {
+			panic(newTypeErrorCode(rt, "The \"id\" argument must be of type string", "ERR_INVALID_ARG_TYPE"))
 		}
-		name := strings.TrimPrefix(v.String(), "node:")
-		if !coreModules[name] {
+		id := v.String()
+		if !isNodeBuiltin(id) {
 			return goja.Undefined()
 		}
 		req, ok := goja.AssertFunction(rt.GlobalObject().Get("require"))
 		if !ok {
 			return goja.Undefined()
 		}
-		out, err := req(goja.Undefined(), rt.ToValue(name))
+		out, err := req(goja.Undefined(), rt.ToValue(id))
 		if err != nil {
 			return goja.Undefined()
 		}

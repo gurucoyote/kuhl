@@ -168,8 +168,10 @@ events, fs, fs/promises, http, https, net, tls, zlib, dns, constants, http2,
 module, async_hooks, readline, readline/promises, child_process, os, path,
 path/posix, path/win32, process, punycode, stream, string_decoder, sys, timers,
 timers/promises, tty, url, util, util/types, dns/promises, querystring,
-diagnostics_channel, sqlite, stream/consumers, stream/web, test (nur als
-`node:test`, wie in node).
+diagnostics_channel, stream/consumers, stream/web, sqlite und test (beide nur
+als `node:sqlite`/`node:test`, wie in node). kuhls eigene Module (chai,
+form-data, browser, websocket, goutil, eventloop) gibt es nur ohne Präfix, und
+`process.getBuiltinModule`/`module.isBuiltin` kennen sie nicht.
 
 path/win32 ist nicht der Host: es antwortet auf jeder Plattform mit
 Backslashes, Laufwerken und ";" als Listen-Trenner, wie node es tut; path,

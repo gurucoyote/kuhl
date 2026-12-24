@@ -13,3 +13,22 @@ try {
 } catch (e) {
   console.log("no argument:", e.name);
 }
+try {
+  process.getBuiltinModule(1);
+} catch (e) {
+  console.log("number:", e.name, e.code);
+}
+// Some names exist only with the node: prefix; kuhl's own modules are not
+// node builtins at all.
+console.log("test bare:", String(process.getBuiltinModule("test")));
+console.log("node:sqlite:", typeof process.getBuiltinModule("node:sqlite").DatabaseSync);
+console.log("sqlite bare:", String(process.getBuiltinModule("sqlite")));
+console.log("kuhl's own:", ["websocket", "chai", "browser", "form-data", "goutil", "eventloop"].map((n) => String(process.getBuiltinModule(n))).join(","));
+for (const id of ["sqlite", "node:chai"]) {
+  try {
+    require(id);
+    console.log("require " + id + ": loads");
+  } catch (e) {
+    console.log("require " + id + ":", e.code);
+  }
+}

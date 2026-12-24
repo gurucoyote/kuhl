@@ -42,7 +42,23 @@ func TestGetBuiltinModule(t *testing.T) {
 		"unknown: undefined",
 		"relative: undefined",
 		"no argument: TypeError",
+		"number: TypeError ERR_INVALID_ARG_TYPE",
+		"test bare: undefined",
+		"node:sqlite: function",
+		"sqlite bare: undefined",
+		"kuhl's own: undefined,undefined,undefined,undefined,undefined,undefined",
+		"require sqlite: MODULE_NOT_FOUND",
+		"require node:chai: ERR_UNKNOWN_BUILTIN_MODULE",
 	})
+}
+
+// node:test answers with the prefix (loading it here would end the shared
+// script above with an empty test report, so it is asked on its own).
+func TestGetBuiltinModuleNodeTest(t *testing.T) {
+	r := run(t, testdata, "-e", `console.log("same=" + (process.getBuiltinModule("node:test") === require("node:test")))`)
+	if r.code != 0 || !strings.HasPrefix(r.stdout, "same=true\n") {
+		t.Fatalf("code %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
 }
 
 func TestParseArgs(t *testing.T) {
