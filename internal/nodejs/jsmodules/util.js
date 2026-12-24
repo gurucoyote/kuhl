@@ -176,167 +176,209 @@ function deprecate(fn, message) {
 // parseArgs is node:util's command-line parser, not a reduced copy: packages
 // (and this project's own scripts) pick their arguments with it. The rules are
 // node's: --name=value, --name value, -x value, -xvalue, bundled short boolean
-// flags, "--" ends option parsing, strict mode refuses what is not declared.
+// flags, "--" ends option parsing, strict mode refuses what is not declared,
+// allowNegative turns --no-name into name: false. The phases follow node's
+// lib/internal/util/parse_args so tokens and errors come out the same.
 function parseArgs(config) {
-  config = config || {};
-  var args = config.args === undefined ? process.argv.slice(2) : config.args;
-  var options = config.options || {};
-  var allowPositionals = config.allowPositionals === true;
-  var strict = config.strict !== false;
-  var wantTokens = config.tokens === true;
+  config = config === undefined ? {} : config;
+  var own = function (obj, key) {
+    return obj !== null && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  };
+  var orDefault = function (v, d) { return v === undefined || v === null ? d : v; };
+  var args = orDefault(own(config, 'args'), process.argv.slice(2));
+  var strict = orDefault(own(config, 'strict'), true);
+  var allowPositionals = orDefault(own(config, 'allowPositionals'), !strict);
+  var wantTokens = orDefault(own(config, 'tokens'), false);
+  var allowNegative = orDefault(own(config, 'allowNegative'), false);
+  var options = orDefault(own(config, 'options'), {});
 
   function fail(code, message) {
     var err = new TypeError(message);
     err.code = code;
     throw err;
   }
+  function badType(name, what, value) {
+    fail('ERR_INVALID_ARG_TYPE', 'The "' + name + '" property must be ' + what + '. Received ' + inspect(value));
+  }
+  var isBool = function (v) { return typeof v === 'boolean'; };
+  var isString = function (v) { return typeof v === 'string'; };
+  var isObject = function (v) { return v !== null && typeof v === 'object' && !Array.isArray(v); };
 
-  var byShort = {};
+  if (!Array.isArray(args)) badType('args', 'an instance of Array', args);
+  [['strict', strict], ['allowPositionals', allowPositionals], ['tokens', wantTokens],
+    ['allowNegative', allowNegative]].forEach(function (pair) {
+    if (!isBool(pair[1])) badType(pair[0], 'of type boolean', pair[1]);
+  });
+  if (!isObject(options)) badType('options', 'of type object', options);
   var names = Object.keys(options);
   names.forEach(function (name) {
-    var spec = options[name] || {};
-    if (spec.short !== undefined) {
-      var s = spec.short;
-      if (typeof s !== 'string' || s.length !== 1 || s === '-') {
-        fail('ERR_INVALID_ARG_VALUE', "'short' option must be exactly one character and not a hyphen");
+    var spec = options[name];
+    var path = 'options.' + name;
+    if (!isObject(spec)) badType(path, 'of type object', spec);
+    var type = own(spec, 'type');
+    if (type !== 'string' && type !== 'boolean') badType(path + '.type', "one of: 'string', 'boolean'", type);
+    if (Object.prototype.hasOwnProperty.call(spec, 'short')) {
+      if (!isString(spec.short)) badType(path + '.short', 'of type string', spec.short);
+      if (spec.short.length !== 1) {
+        fail('ERR_INVALID_ARG_VALUE', "The property '" + path + ".short' must be a single character. Received " + inspect(spec.short));
       }
-      if (byShort[s]) {
-        fail('ERR_INVALID_ARG_VALUE', "Duplicate short option '" + s + "'");
+    }
+    var multiple = own(spec, 'multiple');
+    if (Object.prototype.hasOwnProperty.call(spec, 'multiple') && !isBool(multiple)) {
+      badType(path + '.multiple', 'of type boolean', multiple);
+    }
+    var def = own(spec, 'default');
+    if (def !== undefined) {
+      var check = type === 'string' ? isString : isBool;
+      if (multiple ? !(Array.isArray(def) && def.every(check)) : !check(def)) {
+        badType(path + '.default', multiple ? 'an instance of Array of ' + type : 'of type ' + type, def);
       }
-      byShort[s] = name;
     }
   });
 
-  var values = {};
-  var positionals = [];
+  var optionType = function (name) { return own(own(options, name), 'type'); };
+  var longFor = function (ch) {
+    for (var k = 0; k < names.length; k++) {
+      if (own(options[names[k]], 'short') === ch) return names[k];
+    }
+    return ch;
+  };
+
+  // Phase 1, as in node: turn args into tokens without judging them. A string
+  // option takes the next argument whatever it looks like; strict mode
+  // complains about a dash value afterwards.
   var tokens = [];
-  var seen = {};
-  names.forEach(function (name) {
-    var spec = options[name] || {};
-    if (spec.default !== undefined) {
-      values[name] = spec.multiple && Array.isArray(values[name]) === false
-        ? [].concat(spec.default)
-        : spec.default;
-      if (!spec.multiple) seen[name] = 1;
-    }
-  });
-
-  function set(name, value, rawName, index, inline) {
-    var spec = options[name] || {};
-    var isMultiple = spec.multiple === true;
-    if (spec.type === 'boolean') {
-      if (inline) {
-        fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE',
-          "Option '" + rawName + "' does not take an argument");
-      }
-      value = true;
-    }
-    if (isMultiple) {
-      if (!seen[name]) { values[name] = []; seen[name] = 1; }
-      values[name].push(value);
-    } else {
-      // A second occurrence is not an error: node keeps the last value.
-      values[name] = value;
-      seen[name] = 1;
-    }
-    if (wantTokens) tokens.push({ kind: "option", name: name, rawName: rawName, index: index, value: value, inlineValue: !!inline });
-  }
-
-  var at = 0;
-  while (at < args.length) {
-    var arg = String(args[at]);
-    var index = at;
+  var rest = args.slice();
+  var index = -1;
+  var groupCount = 0;
+  while (rest.length > 0) {
+    var arg = rest.shift();
+    var next = rest[0];
+    if (groupCount > 0) groupCount--;
+    else index++;
+    var value, inlineValue, name, eq;
     if (arg === '--') {
-      if (wantTokens) tokens.push({ kind: 'option-terminator', index: index });
-      for (at++; at < args.length; at++) {
-        positionals.push(String(args[at]));
-        if (wantTokens && !allowPositionals) {
-          // node still reports the token; values alone decide the refusal
-          tokens.push({ kind: 'positional', index: at, value: String(args[at]) });
-        }
-      }
+      tokens.push({ kind: 'option-terminator', index: index });
+      rest.forEach(function (a) { tokens.push({ kind: 'positional', index: ++index, value: a }); });
       break;
     }
-    if (arg.length > 1 && arg[0] === '-') {
-      if (arg[1] === '-') {
-        var body = arg.slice(2);
-        if (body === '') {
-          positionals.push(arg);
-          at++;
-          continue;
-        }
-        var eq = body.indexOf('=');
-        var longName = eq < 0 ? body : body.slice(0, eq);
-        var inline = eq >= 0 ? body.slice(eq + 1) : undefined;
-        var name = longName;
-        if (!Object.prototype.hasOwnProperty.call(options, name)) {
-          if (strict) {
-            fail('ERR_PARSE_ARGS_UNKNOWN_OPTION', "Unknown option '--" + longName + "'");
-          }
-          values[name] = inline === undefined ? true : inline;
-          if (wantTokens) tokens.push({ kind: 'option', name: name, rawName: "--" + longName, index: index, value: values[name], inlineValue: inline !== undefined });
-          at++;
-          continue;
-        }
-        var spec = options[name] || {};
-        if (spec.type === 'string') {
-          if (inline === undefined) {
-            var next = args[at + 1];
-            if (next === undefined || (String(next).length > 1 && String(next)[0] === '-')) {
-              fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '--" + longName + "' argument is missing");
-            }
-            inline = String(next);
-            at++;
-          }
-          set(name, inline, "--" + longName, index, false);
-        } else {
-          set(name, true, "--" + longName, index, inline !== undefined);
-        }
-        at++;
-        continue;
+    var shortForm = arg.length >= 2 && arg[0] === '-' && arg[1] !== '-';
+    if (shortForm && arg.length === 2) {
+      name = longFor(arg[1]);
+      value = inlineValue = undefined;
+      if (optionType(name) === 'string' && next !== undefined && next !== null) {
+        value = rest.shift();
+        inlineValue = false;
       }
-      // short options, possibly bundled: -abc, -ovalue
-      var bundle = arg.slice(1);
-      var consumed = false;
-      for (var k = 0; k < bundle.length; k++) {
-        var ch = bundle[k];
-        var target = byShort[ch];
-        if (!target) {
-          if (strict) {
-            fail('ERR_PARSE_ARGS_UNKNOWN_OPTION', "Unknown option '-" + ch + "'");
-          }
-          values[ch] = true;
-          if (wantTokens) tokens.push({ kind: 'option', name: ch, rawName: "-" + ch, index: index, value: true, inlineValue: false });
-          continue;
-        }
-        var targetSpec = options[target] || {};
-        if (targetSpec.type === 'string') {
-          var rest = bundle.slice(k + 1);
-          if (rest === '') {
-            var following = args[at + 1];
-            if (following === undefined || (String(following).length > 1 && String(following)[0] === '-')) {
-              fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '-" + ch + "' argument is missing");
-            }
-            rest = String(following);
-            at++;
-          }
-          set(target, rest, "-" + ch, index, false);
-          consumed = true;
-          break;
-        }
-        set(target, true, "-" + ch, index, false);
-      }
-      at++;
+      tokens.push({ kind: 'option', name: name, rawName: arg, index: index, value: value, inlineValue: inlineValue });
+      if (value !== undefined && value !== null) index++;
       continue;
     }
-    positionals.push(arg);
-    if (wantTokens) tokens.push({ kind: 'positional', index: index, value: arg });
-    at++;
+    if (shortForm) {
+      name = longFor(arg[1]);
+      if (optionType(name) === 'string') {
+        tokens.push({ kind: 'option', name: name, rawName: '-' + arg[1], index: index, value: arg.slice(2), inlineValue: true });
+        continue;
+      }
+      // -abfFILE is -a -b -fFILE: the group shares the index of its argument
+      var expanded = [];
+      for (var k = 1; k < arg.length; k++) {
+        if (optionType(longFor(arg[k])) !== 'string' || k === arg.length - 1) {
+          expanded.push('-' + arg[k]);
+        } else {
+          expanded.push('-' + arg.slice(k));
+          break;
+        }
+      }
+      rest.unshift.apply(rest, expanded);
+      groupCount = expanded.length;
+      continue;
+    }
+    if (arg.length > 2 && arg.slice(0, 2) === '--') {
+      eq = arg.indexOf('=', 3);
+      if (eq < 0) {
+        name = arg.slice(2);
+        value = inlineValue = undefined;
+        if (optionType(name) === 'string' && next !== undefined && next !== null) {
+          value = rest.shift();
+          inlineValue = false;
+        }
+        tokens.push({ kind: 'option', name: name, rawName: arg, index: index, value: value, inlineValue: inlineValue });
+        if (value !== undefined && value !== null) index++;
+      } else {
+        name = arg.slice(2, eq);
+        tokens.push({ kind: 'option', name: name, rawName: '--' + name, index: index, value: arg.slice(eq + 1), inlineValue: true });
+      }
+      continue;
+    }
+    tokens.push({ kind: 'positional', index: index, value: arg });
   }
 
-  if (strict && !allowPositionals && positionals.length > 0) {
-    fail('ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL', "Unexpected argument '" + positionals[0] + "'");
-  }
+  // Phase 2: check (strict) and store. values has no prototype, like node's,
+  // so an option named "constructor" or "toString" is just a key.
+  var values = Object.create(null);
+  var positionals = [];
+  tokens.forEach(function (token) {
+    if (token.kind === 'positional') {
+      if (!allowPositionals) {
+        fail('ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL',
+          "Unexpected argument '" + token.value + "'. This command does not take positional arguments");
+      }
+      positionals.push(token.value);
+      return;
+    }
+    if (token.kind !== 'option') return;
+    var negated = allowNegative && token.name.slice(0, 3) === 'no-';
+    if (strict) {
+      var known = token.name;
+      if (!Object.prototype.hasOwnProperty.call(options, known)) {
+        known = negated ? token.name.slice(3) : null;
+        if (known === null || !Object.prototype.hasOwnProperty.call(options, known) || optionType(known) !== 'boolean') {
+          fail('ERR_PARSE_ARGS_UNKNOWN_OPTION', "Unknown option '" + token.rawName + "'" + (allowPositionals
+            ? ". To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- " + JSON.stringify(token.rawName)
+            : '')); // sic: node's text has no closing quote
+        }
+      }
+      var short = own(options[known], 'short');
+      var label = (short ? '-' + short + ', ' : '') + '--' + known;
+      var type = optionType(known);
+      if (type === 'string' && typeof token.value !== 'string') {
+        fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '" + label + " <value>' argument missing");
+      }
+      if (type === 'boolean' && token.value !== undefined && token.value !== null) {
+        fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '" + label + "' does not take an argument");
+      }
+      var v = token.value;
+      if (!token.inlineValue && typeof v === 'string' && v.length > 1 && v[0] === '-') {
+        var example = token.rawName.slice(0, 2) === '--'
+          ? "'" + token.rawName + "=-XYZ'"
+          : "'--" + token.name + "=-XYZ' or '" + token.rawName + "-XYZ'";
+        fail('ERR_PARSE_ARGS_INVALID_OPTION_VALUE', "Option '" + token.rawName + "' argument is ambiguous.\n" +
+          "Did you forget to specify the option argument for '" + token.rawName + "'?\n" +
+          'To specify an option argument starting with a dash use ' + example + '.');
+      }
+    }
+    if (token.name === '__proto__') return;
+    var stored = token.value === undefined || token.value === null ? true : token.value;
+    if (negated && token.value === undefined) {
+      token.name = token.name.slice(3);
+      stored = false;
+    }
+    if (own(own(options, token.name), 'multiple')) {
+      if (values[token.name]) values[token.name].push(stored);
+      else values[token.name] = [stored];
+    } else {
+      values[token.name] = stored;
+    }
+  });
+
+  // Phase 3: defaults only for what the arguments left out, after the parsed
+  // keys, as in node.
+  names.forEach(function (name) {
+    var def = own(options[name], 'default');
+    if (def !== undefined && values[name] === undefined && name !== '__proto__') values[name] = def;
+  });
+
   var out = { values: values, positionals: positionals };
   if (wantTokens) out.tokens = tokens;
   return out;

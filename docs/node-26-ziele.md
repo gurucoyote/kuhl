@@ -39,8 +39,9 @@ Testlog, kein roter Lauf - sonst wäre jeder Lauf rot, bis alles gebaut ist.
 ## Gebaut am 14. Dezember 2026, jeweils gegen echtes node verglichen
 
 - `process.getBuiltinModule` (Kernmodul nachschlagen, ohne den Datei-Require)
-- `util.parseArgs` (19 Fälle: lang, inline, kurz, gebündelt, multiple, default,
-  `--`, strikt und locker, Fehlercodes, tokens)
+- `util.parseArgs` (47 Fälle: lang, inline, kurz, gebündelt, multiple, default,
+  `--`, strikt und locker, `allowNegative`, Prüfung der Konfiguration,
+  Fehlercodes und -texte, tokens)
 - `fs.glob`, `fs.globSync`, `fs.promises.glob` (mit `**`, `?`, Klassen,
   `{a,b}`, `exclude`, `withFileTypes`; die Promise-Form ist ein
   Async-Iterator wie in node)

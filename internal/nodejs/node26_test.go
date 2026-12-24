@@ -50,24 +50,56 @@ func TestParseArgs(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
 	}
-	for _, line := range []string{
-		`long string => {"values":{"foo":"bar"},"positionals":[]}`,
-		`inline value => {"values":{"foo":"bar"},"positionals":[]}`,
-		`short attached => {"values":{"foo":"bar"},"positionals":[]}`,
-		`bundled booleans => {"values":{"a":true,"b":true},"positionals":[]}`,
-		`many => {"values":{"inc":[true,true,true]},"positionals":[]}`,
-		`defaults => {"values":{"foo":"baz"},"positionals":[]}`,
-		`twice => {"values":{"foo":"b"},"positionals":[]}`,
-		`after terminator => {"values":{"foo":true},"positionals":["--bar"]}`,
-		`unknown strict => error ERR_PARSE_ARGS_UNKNOWN_OPTION`,
-		`unexpected positional => error ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL`,
-		`missing value => error ERR_PARSE_ARGS_INVALID_OPTION_VALUE`,
-		`boolean with value => error ERR_PARSE_ARGS_INVALID_OPTION_VALUE`,
-	} {
-		if !strings.Contains(r.stdout, line) {
-			t.Errorf("missing line %q in:\n%s", line, r.stdout)
-		}
-	}
+	// node 22.20's answers; TestSameAsRealNode compares the same script live.
+	wantLines(t, r.stdout, []string{
+		`long boolean => {"values":{"foo":true},"positionals":[]} nullproto true`,
+		`long string => {"values":{"foo":"bar"},"positionals":[]} nullproto true`,
+		`inline value => {"values":{"foo":"bar"},"positionals":[]} nullproto true`,
+		`short value => {"values":{"foo":"bar"},"positionals":[]} nullproto true`,
+		`short attached => {"values":{"foo":"bar"},"positionals":[]} nullproto true`,
+		`bundled booleans => {"values":{"a":true,"b":true},"positionals":[]} nullproto true`,
+		`many => {"values":{"inc":[true,true,true]},"positionals":[]} nullproto true`,
+		`defaults => {"values":{"foo":"baz"},"positionals":[]} nullproto true`,
+		`positionals => {"values":{},"positionals":["a","b"]} nullproto true`,
+		`after terminator => {"values":{"foo":true},"positionals":["--bar"]} nullproto true`,
+		`unknown strict => error TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION "Unknown option '--nope'"`,
+		`unknown loose => {"values":{"nope":true},"positionals":["x"]} nullproto true`,
+		`unexpected positional => error TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL "Unexpected argument 'x'. This command does not take positional arguments"`,
+		`missing value => error TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE "Option '--foo <value>' argument missing"`,
+		`boolean with value => error TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE "Option '--foo' does not take an argument"`,
+		`twice => {"values":{"foo":"b"},"positionals":[]} nullproto true`,
+		`tokens => {"values":{"foo":"v"},"positionals":["pos"],"tokens":[{"kind":"option","name":"foo","rawName":"-f","index":0,"value":"v","inlineValue":false},{"kind":"positional","index":2,"value":"pos"}]} nullproto true`,
+		`negative number => error TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION "Unknown option '-5'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-5\""`,
+		`dash alone => {"values":{},"positionals":["-"]} nullproto true`,
+		`tokens after terminator => {"values":{"foo":true},"positionals":["a","b"],"tokens":[{"kind":"option","name":"foo","rawName":"--foo","index":0},{"kind":"option-terminator","index":1},{"kind":"positional","index":2,"value":"a"},{"kind":"positional","index":3,"value":"b"}]} nullproto true`,
+		`tokens inline => {"values":{"foo":"bar","b":true},"positionals":[],"tokens":[{"kind":"option","name":"foo","rawName":"--foo","index":0,"value":"bar","inlineValue":true},{"kind":"option","name":"b","rawName":"--b","index":1}]} nullproto true`,
+		`tokens short group => {"values":{"a":true,"f":"y"},"positionals":[],"tokens":[{"kind":"option","name":"a","rawName":"-a","index":0},{"kind":"option","name":"f","rawName":"-f","index":0,"value":"x","inlineValue":true},{"kind":"option","name":"f","rawName":"-f","index":1,"value":"y","inlineValue":false}]} nullproto true`,
+		`order parsed then defaults => {"values":{"a":true,"d":"dv","m":["x"]},"positionals":[]} nullproto true`,
+		`multiple default replaced => {"values":{"m":["y","z"]},"positionals":[]} nullproto true`,
+		`loose value with dash => {"values":{"foo":"-5"},"positionals":[]} nullproto true`,
+		`loose string at end => {"values":{"foo":true},"positionals":[]} nullproto true`,
+		`loose short group => {"values":{"x":true,"y":true},"positionals":[]} nullproto true`,
+		`strict ambiguous value => error TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE "Option '--foo' argument is ambiguous.\nDid you forget to specify the option argument for '--foo'?\nTo specify an option argument starting with a dash use '--foo=-XYZ'."`,
+		`strict inline dash value => {"values":{"foo":"-5"},"positionals":[]} nullproto true`,
+		`strict dash as value => {"values":{"foo":"-"},"positionals":[]} nullproto true`,
+		`negative => {"values":{"color":false},"positionals":[]} nullproto true`,
+		`negative then positive => {"values":{"color":true},"positionals":[],"tokens":[{"kind":"option","name":"color","rawName":"--no-color","index":0},{"kind":"option","name":"color","rawName":"--color","index":1}]} nullproto true`,
+		`negative off => error TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION "Unknown option '--no-color'"`,
+		`negative of string => error TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION "Unknown option '--no-name'"`,
+		`loose no positionals => error TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL "Unexpected argument 'x'. This command does not take positional arguments"`,
+		`proto option => {"values":{"constructor":true},"positionals":[]} nullproto true`,
+		`duplicate short => {"values":{"a":true},"positionals":[]} nullproto true`,
+		`bad default type => error TypeError ERR_INVALID_ARG_TYPE`,
+		`bad boolean default => error TypeError ERR_INVALID_ARG_TYPE`,
+		`missing type => error TypeError ERR_INVALID_ARG_TYPE`,
+		`unknown type => error TypeError ERR_INVALID_ARG_TYPE`,
+		`multiple scalar default => error TypeError ERR_INVALID_ARG_TYPE`,
+		`short too long => error TypeError ERR_INVALID_ARG_VALUE`,
+		`multiple not boolean => error TypeError ERR_INVALID_ARG_TYPE`,
+		`args not array => error TypeError ERR_INVALID_ARG_TYPE`,
+		`strict not boolean => error TypeError ERR_INVALID_ARG_TYPE`,
+		`option not object => error TypeError ERR_INVALID_ARG_TYPE`,
+	})
 }
 
 func TestGlob(t *testing.T) {
