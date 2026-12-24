@@ -9,6 +9,7 @@ package nodejs
 // still hands out win32 answers, and testdata/path_win32.js compares both.
 
 import (
+	"os"
 	"strings"
 	"sync"
 
@@ -58,45 +59,43 @@ func winNormalizeString(path string, allowAboveRoot bool) string {
 	return strings.Join(out, "\\")
 }
 
-// winResolveInner is Node's resolve: walk the arguments from right to left
-// until an absolute path or a device is found, then normalise the tail.
+// winDriveCwd answers the working directory Windows keeps per drive, in the
+// hidden variable "=D:"; a variable so tests can supply one on any host.
+var winDriveCwd = func(device string) string { return os.Getenv("=" + device) }
+
+// winResolve is node's win32.resolve (lib/path.js), step for step: walk the
+// arguments right to left until a device and an absolute path are known; a
+// drive-relative path ("C:foo") resolves against that drive's working
+// directory, which is cwd when cwd is on that drive.
 func winResolve(args []string, cwd string) string {
-	// On Windows the working directory carries a drive, and node resolves
-	// against it: "C:" alone means that drive's root (not "C:."), and a rooted
-	// path without a device ("/a", "//x") belongs to the current drive. On a
-	// POSIX host cwd has no drive, so nothing below fires and path.win32 keeps
-	// answering what node answers there.
-	curDevice := ""
-	if len(cwd) >= 2 && cwd[1] == ':' && isDriveLetter(cwd[0]) {
-		curDevice = cwd[:2]
-	}
-	var resolvedDevice, pending string
+	var resolvedDevice, resolvedTail string
 	resolvedAbsolute := false
 
 	for i := len(args) - 1; i >= -1; i-- {
 		var path string
-		if i >= 0 {
+		switch {
+		case i >= 0:
 			path = args[i]
-		} else {
-			// Node's fallback is the working directory, also when a device was
-			// resolved on the way; on a POSIX host that is a POSIX cwd.
-			path = cwd
-		}
-		if len(path) == 0 {
-			continue
-		}
-		device, rootEnd, absolute, _ := winDevice(path)
-		if curDevice != "" {
-			if device == "" && absolute {
-				// Rooted, no drive: the current drive is meant.
-				path = curDevice + path
-			} else if device != "" && !absolute {
-				// Drive-relative ("C:", "C:.."): the drive's root, with the
-				// tail normalised the way node clamps ".." at the root.
-				path = device + `\` + winNormalizeString(path[rootEnd:], false)
+			if path == "" {
+				continue
 			}
-			device, rootEnd, absolute, _ = winDevice(path)
+		case resolvedDevice == "":
+			path = cwd
+			if len(args) == 0 || len(args) == 1 && (args[0] == "" || args[0] == ".") && len(path) > 0 && winIsSep(path[0]) {
+				return strings.ReplaceAll(path, "/", `\`)
+			}
+		default:
+			path = winDriveCwd(resolvedDevice)
+			if path == "" {
+				path = cwd
+			}
+			// The cwd found must be on our drive, else the drive's root is meant.
+			if len(path) > 2 && !strings.EqualFold(path[:2], resolvedDevice) && path[2] == '\\' {
+				path = resolvedDevice + `\`
+			}
 		}
+
+		device, rootEnd, isAbsolute := winResolveRoot(path)
 		if device != "" {
 			if resolvedDevice != "" {
 				if !strings.EqualFold(device, resolvedDevice) {
@@ -106,46 +105,69 @@ func winResolve(args []string, cwd string) string {
 				resolvedDevice = device
 			}
 		}
-		body := winNormalizeString(path[rootEnd:], !absolute)
-		if absolute {
-			resolvedAbsolute = true
-			if pending == "" {
-				pending = body
-			} else if body == "" {
-				// keep the pending tail
-			} else {
-				pending = body + "\\" + pending
+		if resolvedAbsolute {
+			if resolvedDevice != "" {
+				break
 			}
-			break
-		}
-		if pending == "" {
-			pending = body
 		} else {
-			pending = body + "\\" + pending
+			resolvedTail = path[rootEnd:] + `\` + resolvedTail
+			resolvedAbsolute = isAbsolute
+			if isAbsolute && resolvedDevice != "" {
+				break
+			}
 		}
 	}
 
+	resolvedTail = winNormalizeString(resolvedTail, !resolvedAbsolute)
 	if resolvedAbsolute {
-		pending = winNormalizeString(pending, false)
-		if resolvedDevice != "" {
-			return resolvedDevice + "\\" + pending
-		}
-		return "\\" + pending
+		return resolvedDevice + `\` + resolvedTail
 	}
-	if resolvedDevice != "" {
-		if pending == "" {
-			return resolvedDevice + "."
-		}
-		return resolvedDevice + "\\" + pending
+	if r := resolvedDevice + resolvedTail; r != "" {
+		return r
 	}
-	return pending
+	return "."
 }
 
-func winResolveCall(cwd string, args []string) string {
-	p := winResolve(args, cwd)
-	// Node strips a trailing separator that a bare root would leave behind
-	// only in normalize; resolve keeps it as written.
-	return p
+// winResolveRoot is the root matching inside node's win32.resolve; it differs
+// from winDevice for an incomplete UNC root ("\\srv"), which has no device.
+func winResolveRoot(path string) (device string, rootEnd int, isAbsolute bool) {
+	n := len(path)
+	switch {
+	case n == 0:
+	case n == 1:
+		if winIsSep(path[0]) {
+			return "", 1, true
+		}
+	case winIsSep(path[0]):
+		if !winIsSep(path[1]) {
+			return "", 1, true
+		}
+		j := 2
+		for j < n && !winIsSep(path[j]) {
+			j++
+		}
+		if j < n && j != 2 {
+			first := path[2:j]
+			last := j
+			for j < n && winIsSep(path[j]) {
+				j++
+			}
+			if j < n && j != last {
+				last = j
+				for j < n && !winIsSep(path[j]) {
+					j++
+				}
+				return `\\` + first + `\` + path[last:j], j, true
+			}
+		}
+		return "", 0, true
+	case winIsDeviceRoot(path):
+		if n > 2 && winIsSep(path[2]) {
+			return path[:2], 3, true
+		}
+		return path[:2], 2, false
+	}
+	return "", 0, false
 }
 
 // winDevice splits a path into its device (a drive "C:", a UNC
@@ -579,7 +601,7 @@ func fillWin32(rt *goja.Runtime, exports *goja.Object) {
 	}
 
 	exports.Set("resolve", func(call goja.FunctionCall) goja.Value {
-		return rt.ToValue(winResolveCall(cwd(), joinArgs(call)))
+		return rt.ToValue(winResolve(joinArgs(call), cwd()))
 	})
 	exports.Set("normalize", func(call goja.FunctionCall) goja.Value {
 		p := str(call.Argument(0))

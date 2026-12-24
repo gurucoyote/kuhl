@@ -41,6 +41,13 @@ var strings = ["", ".", "..", "a", "a/b", "a\\b", "a/b/../c", "./a", "a/./b/", "
   });
 });
 
+// resolve depends on the working directory, which is the same for both runs:
+// drive-relative paths, an earlier absolute argument, an incomplete UNC root.
+[["C:foo"], ["C:"], ["C:.."], ["D:foo"], ["C:\\a", "C:b"], ["\\\\srv\\share\\a", "C:b"], ["\\\\srv"],
+  ["\\\\srv\\sh"], ["/a"], ["//x"], [], ["."], [""], ["a", "..", ".."], ["C:\\a", "D:", "b"]].forEach(function (args) {
+  show("resolve", w.resolve, args);
+});
+
 [["C:\\a\\b", "C:\\a\\c\\d"], ["C:\\a", "C:\\a"], ["/a", "/b"], ["a", "b"], ["C:\\a", "D:\\b"]].forEach(function (pair) {
   show("relative", w.relative, pair);
 });
