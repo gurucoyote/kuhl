@@ -20,7 +20,8 @@
     this.currentTarget = null;
     this.timeStamp = Date.now();
     this.isTrusted = false;
-    this._stopImmediate = false;
+    // Internal: not enumerable, so Object.keys(event) shows no private state.
+    Object.defineProperty(this, "_stopImmediate", { value: false, writable: true });
   }
   Event.prototype.preventDefault = function () {
     if (this.cancelable) this.defaultPrevented = true;
@@ -47,21 +48,37 @@
   function EventTarget() {
     this.__listeners = {};
   }
+  // options is a boolean (capture) or an object; capture is part of a
+  // listener's identity, as in the DOM.
+  function listenerOptions(options) {
+    if (typeof options === "boolean") return { capture: options };
+    return options !== null && typeof options === "object" ? options : {};
+  }
   EventTarget.prototype.addEventListener = function (type, listener, options) {
     if (typeof listener !== "function" && (listener === null || typeof listener !== "object")) return;
+    var opts = listenerOptions(options);
+    var signal = opts.signal;
+    if (signal && signal.aborted) return;
+    var capture = !!opts.capture;
     if (!this.__listeners) this.__listeners = {};
     var list = (this.__listeners[type] = this.__listeners[type] || []);
     for (var i = 0; i < list.length; i++) {
-      if (list[i].listener === listener) return;
+      if (list[i].listener === listener && list[i].capture === capture) return;
     }
-    var once = !!(options && typeof options === "object" && options.once);
-    list.push({ listener: listener, once: once });
+    list.push({ listener: listener, once: !!opts.once, capture: capture });
+    if (signal && typeof signal.addEventListener === "function") {
+      var self = this;
+      signal.addEventListener("abort", function () {
+        self.removeEventListener(type, listener, { capture: capture });
+      });
+    }
   };
-  EventTarget.prototype.removeEventListener = function (type, listener) {
+  EventTarget.prototype.removeEventListener = function (type, listener, options) {
     var list = this.__listeners && this.__listeners[type];
     if (!list) return;
+    var capture = !!listenerOptions(options).capture;
     for (var i = 0; i < list.length; i++) {
-      if (list[i].listener === listener) {
+      if (list[i].listener === listener && list[i].capture === capture) {
         list.splice(i, 1);
         return;
       }

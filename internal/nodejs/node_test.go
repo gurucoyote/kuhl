@@ -123,7 +123,7 @@ func TestWebEventTargetSemantics(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("kuhl exited %d: %s", r.code, r.stderr)
 	}
-	want := "dedup=1\nonce=1\nremoved=0\nstop=ab\nobj=1\n"
+	want := "dedup=1\nonce=1\nremoved=0\nstop=ab\nobj=1\ncapture=3\nsignal=1\nprivate=[]\n"
 	if r.stdout != want {
 		t.Fatalf("EventTarget answers\n  got  %q\n  want %q", r.stdout, want)
 	}
