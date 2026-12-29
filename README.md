@@ -657,8 +657,8 @@ Absicht, und es ist eine Policy, keine fehlende Schicht:
   cmd.exe, und ein Argument wie `x" & whoami & "` lief dort als Befehl.
   Pfade vergleicht kuhl unter Windows ohne Rücksicht auf Groß-/Kleinschreibung.
 - Unter Windows gehen auch die Deskriptoren ab 3 an das Kind (`lpReserved2`, wie
-  bei node). Damit startet Playwright Edge, Firefox und WebKit. `fork` fehlt
-  dort noch, und mit ihm Playwrights eigener Browser-Download.
+  bei node). Damit startet Playwright Edge, Firefox und WebKit, und `fork` hat
+  seinen Kanal, den Playwrights eigener Browser-Download braucht.
 - Grenze: Ein erlaubtes Programm vertraut den Argumenten, die das Skript ihm
   gibt. Bei Chromium etwa startet `--renderer-cmd-prefix` beliebige Programme.
   Wer `chromium` erlaubt, erlaubt also mehr als Chromium.

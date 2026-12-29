@@ -4,6 +4,7 @@ package nodejs
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -29,7 +30,11 @@ type startupInfoEx struct {
 	attributes *windows.ProcThreadAttributeList
 }
 
-var procCreateProcess = windows.NewLazySystemDLL("kernel32.dll").NewProc("CreateProcessW")
+var (
+	kernel32           = windows.NewLazySystemDLL("kernel32.dll")
+	procCreateProcess  = kernel32.NewProc("CreateProcessW")
+	procGetStartupInfo = kernel32.NewProc("GetStartupInfoW")
+)
 
 // startChild starts cmd with extra as its C descriptors 3 and up. os/exec has no
 // ExtraFiles on Windows, so with extra files this calls CreateProcess itself and
@@ -165,6 +170,39 @@ func crtTable(handles []windows.Handle) []byte {
 	return table
 }
 
+// inheritedFile wraps descriptor fd from the table the parent passed (crtTable),
+// or returns nil when there is none: Go does not read that table itself.
+func inheritedFile(fd int, name string) *os.File {
+	var si startupInfo
+	procGetStartupInfo.Call(uintptr(unsafe.Pointer(&si)))
+	if si.reserved2 == nil {
+		return nil
+	}
+	h, ok := crtHandle(unsafe.Slice(si.reserved2, si.cbReserved2), fd)
+	if !ok {
+		return nil
+	}
+	return os.NewFile(uintptr(h), name)
+}
+
+// crtHandle reads one open descriptor from a crtTable.
+func crtHandle(table []byte, fd int) (windows.Handle, bool) {
+	size := int(unsafe.Sizeof(windows.Handle(0)))
+	if len(table) < 4 || fd < 0 {
+		return 0, false
+	}
+	n := int(binary.LittleEndian.Uint32(table))
+	at := 4 + n + fd*size
+	if fd >= n || at+size > len(table) || table[4+fd]&0x01 == 0 {
+		return 0, false
+	}
+	var h uint64
+	for i := range size {
+		h |= uint64(table[at+i]) << (8 * i)
+	}
+	return windows.Handle(h), true
+}
+
 type socketPair struct {
 	parent *os.File
 	child  *os.File
@@ -174,8 +212,9 @@ type socketPair struct {
 
 // socketPairs makes n two-way pipes for descriptors 3 and up. An anonymous pipe
 // runs one way only, so these are named. The parent's end is overlapped: on a
-// synchronous handle a waiting read would block every write.
-func socketPairs(n int) (pairs []socketPair, err error) {
+// synchronous handle a waiting read would block every write. In a fork the same
+// holds for the child's end of the channel; a browser expects a synchronous one.
+func socketPairs(n int, forked bool) (pairs []socketPair, err error) {
 	defer func() {
 		if err != nil {
 			for _, p := range pairs {
@@ -197,7 +236,11 @@ func socketPairs(n int) (pairs []socketPair, err error) {
 		if err != nil {
 			return pairs, fmt.Errorf("pipe for stdio[%d]: %w", 3+i, err)
 		}
-		child, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
+		var flags uint32
+		if forked && i == 0 {
+			flags = windows.FILE_FLAG_OVERLAPPED
+		}
+		child, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, flags, 0)
 		if err != nil {
 			windows.CloseHandle(parent)
 			return pairs, fmt.Errorf("pipe for stdio[%d]: %w", 3+i, err)

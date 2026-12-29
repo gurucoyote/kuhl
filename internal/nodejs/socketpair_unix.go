@@ -91,7 +91,7 @@ func readPipe() (socketPair, error) {
 }
 
 // socketPairs makes n pairs for descriptors 3 and up.
-func socketPairs(n int) ([]socketPair, error) {
+func socketPairs(n int, forked bool) ([]socketPair, error) {
 	out := make([]socketPair, 0, n)
 	for i := 0; i < n; i++ {
 		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
@@ -109,3 +109,6 @@ func socketPairs(n int) ([]socketPair, error) {
 	}
 	return out, nil
 }
+
+// inheritedFile wraps descriptor fd, which the parent left open for this process.
+func inheritedFile(fd int, name string) *os.File { return os.NewFile(uintptr(fd), name) }

@@ -100,7 +100,7 @@ func installChildIPC(rt *goja.Runtime, p *processState) *ipcChannel {
 		return nil
 	}
 	// The descriptor is inherited, so it is wrapped rather than opened.
-	f := os.NewFile(uintptr(fd), "ipc")
+	f := inheritedFile(fd, "ipc")
 	if f == nil {
 		return nil
 	}

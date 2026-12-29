@@ -729,10 +729,7 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 	var closeAfterStart []*os.File
 	var extraFiles []*os.File
 	if extraCount > 0 {
-		if forked && goruntime.GOOS == "windows" {
-			return nil, fmt.Errorf("child_process.fork: the message channel is not available on Windows in kuhl")
-		}
-		pairs, err := socketPairs(extraCount)
+		pairs, err := socketPairs(extraCount, forked)
 		if err != nil {
 			return nil, err
 		}
