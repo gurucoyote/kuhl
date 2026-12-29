@@ -138,8 +138,7 @@ func installChildIPC(rt *goja.Runtime, p *processState) *ipcChannel {
 // so a forked script sees the same runtime.
 func forkChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error) {
 	modulePath := call.Argument(0).String()
-	args := stringList(call.Argument(1))
-	opts := argObject(rt, call.Argument(2))
+	args, opts := argsAndOptions(rt, call)
 
 	execPath := ""
 	if pv := rt.Get("process"); pv != nil {

@@ -265,6 +265,43 @@ report("status", String(r.status), "stdout", r.stdout.toString().trim());
 	}
 }
 
+// TestChildWithoutArgumentList: spawn(command, options) is node's short form.
+// Playwright ends its browser with spawnSync("taskkill ...", {shell: true}), and
+// the options read as an argument list took the whole run down.
+func TestChildWithoutArgumentList(t *testing.T) {
+	py := python(t)
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{"*"}, Timeout: 30 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	res := newResult()
+	_ = s.SetGlobal("report", func(call goja.FunctionCall) goja.Value {
+		res.set(call.Argument(0).String(), call.Argument(1).String())
+		return goja.Undefined()
+	})
+	if _, err := s.RunBlock("[child]", `
+var cp = require("child_process");
+try { cp.spawnSync("taskkill /pid 1", {shell: true}); } catch (e) { report("shell", e.message); }
+var gone = cp.spawnSync("kuhl-no-such-program", {});
+report("gone", gone.pid + " " + gone.status + " " + (gone.error !== null));
+var p = cp.spawn(`+jsString(py)+`, {stdio: ["pipe", "ignore", "ignore"]});
+report("spawn", typeof p.pid);
+p.kill();
+`); err != nil {
+		t.Fatal(err)
+	}
+	if got := res.get("shell"); !strings.Contains(got, "shell is not available") {
+		t.Errorf("shell: %q", got)
+	}
+	if got := res.get("gone"); got != "0 null true" {
+		t.Errorf("missing program: %q, want 0 null true", got)
+	}
+	if got := res.get("spawn"); got != "number" {
+		t.Errorf("spawn(command, options): pid is %q", got)
+	}
+}
+
 // TestChildOutlivesNothing: after the session closes, a child that was still
 // running is gone. The check looks at the process itself, not at kill(pid, 0):
 // a zombie answers that with yes and would hide the leak.

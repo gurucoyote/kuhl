@@ -557,6 +557,26 @@ func stringList(v goja.Value) []string {
 	return out
 }
 
+// argsAndOptions reads what follows the command. The argument list may be left
+// out: spawn(command, options) is node's short form.
+func argsAndOptions(rt *goja.Runtime, call goja.FunctionCall) ([]string, *goja.Object) {
+	if obj, ok := call.Argument(1).(*goja.Object); ok && obj.ClassName() != "Array" {
+		return nil, argObject(rt, obj)
+	}
+	return stringList(call.Argument(1)), argObject(rt, call.Argument(2))
+}
+
+// refuseShell comes before the permission check: a script that asked for a shell
+// must learn that, not that the program is not allowed.
+func refuseShell(opts *goja.Object, name string) error {
+	if opts != nil {
+		if shell := opts.Get("shell"); shell != nil && shell.ToBoolean() {
+			return fmt.Errorf("child_process.%s: shell is not available in kuhl (pass the program and its arguments)", name)
+		}
+	}
+	return nil
+}
+
 // envList turns an env object into what exec.Command wants.
 func envList(rt *goja.Runtime, v goja.Value) []string {
 	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
@@ -578,20 +598,16 @@ func envList(rt *goja.Runtime, v goja.Value) []string {
 
 // spawnChild starts a program and returns the JS child object.
 func spawnChild(rt *goja.Runtime, call goja.FunctionCall) (*childProcess, error) {
-	return spawnChildFrom(rt, call, call.Argument(0).String(), stringList(call.Argument(1)), argObject(rt, call.Argument(2)), false)
+	args, opts := argsAndOptions(rt, call)
+	return spawnChildFrom(rt, call, call.Argument(0).String(), args, opts, false)
 }
 
 // spawnChildFrom is spawn with the command already read. fork uses it: the
 // program is process.execPath, the arguments begin with the module, and the
 // first extra descriptor carries the channel instead of a byte stream.
 func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, args []string, opts *goja.Object, forked bool) (*childProcess, error) {
-
-	// The shell check comes first: a script that asked for a shell must learn
-	// that, not that the program is not allowed.
-	if opts != nil {
-		if shell := opts.Get("shell"); shell != nil && shell.ToBoolean() {
-			return nil, fmt.Errorf("child_process.spawn: shell is not available in kuhl (pass the program and its arguments)")
-		}
+	if err := refuseShell(opts, "spawn"); err != nil {
+		return nil, err
 	}
 	state := stateOf(rt)
 	path, err := checkAllowed(state, command, optDir(opts), args)
@@ -967,8 +983,10 @@ func syncOutput(rt *goja.Runtime, b []byte, encoding string) goja.Value {
 // spawnChildSync runs a program to the end and returns what Node returns.
 func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (goja.Value, error) {
 	command := call.Argument(0).String()
-	args := stringList(call.Argument(1))
-	opts := argObject(rt, call.Argument(2))
+	args, opts := argsAndOptions(rt, call)
+	if err := refuseShell(opts, "spawnSync"); err != nil {
+		return nil, err
+	}
 	state := stateOf(rt)
 	path, err := checkAllowed(state, command, optDir(opts), args)
 	if err != nil {
@@ -1018,8 +1036,15 @@ func spawnChildSync(rt *goja.Runtime, call goja.FunctionCall, asExecFile bool) (
 	out := rt.NewObject()
 	_ = out.Set("status", status)
 	_ = out.Set("signal", nil)
-	_ = out.Set("pid", cmd.Process.Pid)
 	_ = out.Set("error", nil)
+	if cmd.Process != nil {
+		_ = out.Set("pid", cmd.Process.Pid)
+	} else {
+		// The program never started: node answers pid 0, no status and the reason.
+		_ = out.Set("pid", 0)
+		_ = out.Set("status", nil)
+		_ = out.Set("error", rt.NewGoError(err))
+	}
 	so, se := syncOutput(rt, stdout.Bytes(), encoding), syncOutput(rt, stderr.Bytes(), encoding)
 	_ = out.Set("stdout", so)
 	_ = out.Set("stderr", se)
