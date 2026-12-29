@@ -361,7 +361,7 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 		_ = obj.Set("Buffer", m.rt.Get("Buffer"))
 		_ = obj.Set("SlowBuffer", m.rt.Get("Buffer"))
 		_ = obj.Set("INSPECT_MAX_BYTES", 50)
-		_ = obj.Set("kMaxLength", 4294967296)
+		_ = obj.Set("kMaxLength", int64(4294967296))
 		m.coreSeen[name] = obj
 		return obj, true
 	}
