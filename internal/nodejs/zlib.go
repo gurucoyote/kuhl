@@ -170,17 +170,16 @@ func requireZlib(rt *goja.Runtime, module *goja.Object) {
     z.constants.Z_BEST_COMPRESSION = 9;
   }
 
-  z.inflateRaw = function (buf, opts, cb) {
-    if (typeof opts === "function") { cb = opts; }
-    process.nextTick(function () {
-      try { cb(null, z.inflateRawSync(buf)); } catch (e) { cb(e); }
-    });
-  };
-  z.inflate = z.inflateRaw;
-  z.gunzip = z.inflateRaw;
-  z.deflate = z.gunzip;
-  z.deflateRaw = z.deflate;
-  z.gzip = z.deflate;
+  ["inflateRaw", "inflate", "gunzip", "deflateRaw", "deflate", "gzip"].forEach(function (name) {
+    z[name] = function (buf, opts, cb) {
+      if (typeof opts === "function") { cb = opts; }
+      process.nextTick(function () {
+        var out;
+        try { out = z[name + "Sync"](buf); } catch (e) { cb(e); return; }
+        cb(null, out);
+      });
+    };
+  });
 })();
 `)
 	if err != nil {

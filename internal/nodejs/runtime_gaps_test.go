@@ -35,6 +35,27 @@ s.end();
 	}
 }
 
+// TestZlibCallbacks: every callback form does its own work. All six used to
+// inflate, so a zip writer got an error instead of its entry.
+func TestZlibCallbacks(t *testing.T) {
+	r := run(t, t.TempDir(), "-e", `
+var z = require("zlib");
+var text = "knoten und drache, immer wieder";
+[["deflateRaw", "inflateRaw"], ["deflate", "inflate"], ["gzip", "gunzip"]].forEach(function (p) {
+  z[p[0]](Buffer.from(text), { level: 6 }, function (err, packed) {
+    if (err) { console.log(p[0] + ":" + err.message); return; }
+    z[p[1]](packed, function (err, plain) { console.log(p[0] + ":" + (err ? err.message : plain.toString() === text)); });
+  });
+});
+z.gunzip(Buffer.from("kein gzip"), function (err, out) { console.log("bad:" + (err instanceof Error) + ":" + out); });
+`)
+	for _, want := range []string{"deflateRaw:true\n", "deflate:true\n", "gzip:true\n", "bad:true:undefined\n"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("missing %q in %q (stderr %q)", want, r.stdout, r.stderr)
+		}
+	}
+}
+
 // TestURLParseLegacy: playwright's httpRequest starts with url.parse, and the
 // old field names are what it reads.
 func TestURLParseLegacy(t *testing.T) {
