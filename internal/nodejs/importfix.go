@@ -146,8 +146,9 @@ func quoteJS(s string) string {
 // rewriteDynamicImport turns import( into __kuhlImport( where it is code.
 //
 // It is a scanner, not a parser. It knows the three ways to write text, the two
-// ways to write a comment, and one piece of grammar: inside a template literal a
-// ${ ... } holds code again, so the scan steps in and out of it.
+// ways to write a comment, regular expressions (a quote in /["']/ opens no
+// string), and one piece of grammar: inside a template literal a ${ ... } holds
+// code again, so the scan steps in and out of it.
 func rewriteDynamicImport(src string) string {
 	if !strings.Contains(src, "import") {
 		return src
@@ -167,6 +168,13 @@ func rewriteDynamicImport(src string) string {
 	// tplExprs holds one entry per open ${ ... }: the brace depth inside it. A
 	// stack, not a counter: a template inside an expression opens its own.
 	var tplExprs []int
+	// prev is the last byte of code that is neither space nor comment; it decides
+	// whether a slash divides or opens a regular expression. parens remembers for
+	// every open ( whether it belongs to if, while, for or with, and headClosed
+	// says it for the ) that closed last.
+	prev := -1
+	var parens []bool
+	headClosed := false
 
 	for i < n {
 		c := src[i]
@@ -186,6 +194,7 @@ func rewriteDynamicImport(src string) string {
 			i++
 			if c == quote {
 				state = code
+				prev = i - 1
 			}
 			continue
 
@@ -197,6 +206,7 @@ func rewriteDynamicImport(src string) string {
 			}
 			if c == '`' {
 				b.WriteByte(c)
+				prev = i
 				i++
 				state = code
 				continue
@@ -206,6 +216,7 @@ func rewriteDynamicImport(src string) string {
 				i += 2
 				state = code
 				tplExprs = append(tplExprs, 0)
+				prev = i - 1
 				continue
 			}
 			b.WriteByte(c)
@@ -234,6 +245,14 @@ func rewriteDynamicImport(src string) string {
 			i += 2 + j + 2
 			continue
 		}
+		if c == '/' && regexAllowed(src, prev, headClosed) {
+			if end := regexEnd(src, i); end > 0 {
+				b.WriteString(src[i:end])
+				prev = end - 1
+				i = end
+				continue
+			}
+		}
 		switch c {
 		case '\'':
 			b.WriteByte(c)
@@ -261,12 +280,30 @@ func rewriteDynamicImport(src string) string {
 				}
 				if k < n && src[k] == '(' {
 					b.WriteString(dynamicImportName)
+					prev = after - 1
 					i = after
 					continue
 				}
 			}
 		}
 
+		switch c {
+		case '(':
+			switch wordBefore(src, prev) {
+			case "if", "while", "for", "with":
+				parens = append(parens, true)
+			default:
+				parens = append(parens, false)
+			}
+		case ')':
+			if top := len(parens) - 1; top >= 0 {
+				headClosed = parens[top]
+				parens = parens[:top]
+			}
+		}
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			prev = i
+		}
 		if c == '{' && len(tplExprs) > 0 {
 			tplExprs[len(tplExprs)-1]++
 		}
@@ -286,6 +323,66 @@ func rewriteDynamicImport(src string) string {
 		i++
 	}
 	return b.String()
+}
+
+// regexAllowed reports whether a slash after the code byte at prev opens a
+// regular expression. After a value it divides. A } is read as the end of a
+// block: dividing an object literal is legal, but nobody writes it.
+func regexAllowed(src string, prev int, headClosed bool) bool {
+	if prev < 0 {
+		return true
+	}
+	switch c := src[prev]; {
+	case c == ')':
+		return headClosed
+	case c == ']' || c == '.' || c == '"' || c == '\'' || c == '`':
+		return false
+	case c == '+' || c == '-':
+		return prev == 0 || src[prev-1] != c // a++ / 2
+	case isIdentByte(c):
+		switch wordBefore(src, prev) {
+		case "return", "typeof", "case", "in", "instanceof", "delete", "void", "throw", "new", "else", "do", "yield", "await":
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+// wordBefore returns the word that ends at prev, or "" when there is none or it
+// is a property name (a.return).
+func wordBefore(src string, prev int) string {
+	start := prev + 1
+	for start > 0 && isIdentByte(src[start-1]) {
+		start--
+	}
+	if start > 0 && src[start-1] == '.' {
+		return ""
+	}
+	return src[start : prev+1]
+}
+
+// regexEnd returns the index after the closing slash of the regular expression
+// at i, or 0 when the line ends first: then the slash was a division after all.
+func regexEnd(src string, i int) int {
+	inClass := false
+	for j := i + 1; j < len(src); j++ {
+		switch src[j] {
+		case '\\':
+			j++
+		case '\n':
+			return 0
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '/':
+			if !inClass {
+				return j + 1
+			}
+		}
+	}
+	return 0
 }
 
 func isIdentByte(c byte) bool {
