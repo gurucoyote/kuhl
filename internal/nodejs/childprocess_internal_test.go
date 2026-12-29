@@ -18,16 +18,6 @@ import (
 // with a SyntaxError before the child is ever started.
 func jsString(s string) string { return strconv.Quote(s) }
 
-// requireUnixChannel skips the tests that need descriptors 3 and up: on Windows
-// the start is refused with a text that says so, which is the documented
-// behaviour, not a defect. The refusal itself has its own test.
-func requireUnixChannel(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("extra descriptors (stdio[3] and up) are refused on Windows by design")
-	}
-}
-
 // The children in these tests are python3 -c: a real program with real
 // arguments, no shell involved. What the tests are after is the channel, not the
 // program; python is the shortest way to write a line, wait, and write again
@@ -191,7 +181,6 @@ p.on("close", function (code, signal) { report("signal", String(signal), "killed
 // TestChildStdio3: the extra descriptor Playwright uses for CDP is readable from
 // the parent side. This is the one property that matters for chromium.launch.
 func TestChildStdio3(t *testing.T) {
-	requireUnixChannel(t)
 	py := python(t)
 	res := runChildScript(t, py, `
 var cp = require("child_process");
@@ -371,12 +360,11 @@ cp.execFile(`+jsString(py)+`, ["-c", "import sys;sys.stderr.write('boom');sys.ex
 // The timing is part of the property: a close that only arrives when the helper
 // has exited too would pass a weaker test and still deadlock a real browser.
 func TestStdioCloseWhenHelperOutlivesTheChild(t *testing.T) {
-	requireUnixChannel(t)
 	py := python(t)
 	started := time.Now()
 	res := runChildScript(t, py, `
 var cp = require("child_process");
-var p = cp.spawn(`+jsString(py)+`, ["-c", "import subprocess,sys,os;subprocess.Popen(['sleep','4'], close_fds=False);os.write(4,b'x');sys.exit(0)"], {stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]});
+var p = cp.spawn(`+jsString(py)+`, ["-c", "import subprocess,sys,os;subprocess.Popen([sys.executable,'-c','import time;time.sleep(4)'], close_fds=False);os.write(4,b'x');sys.exit(0)"], {stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"]});
 var got = "";
 p.stdio[4].on("data", function (d) { got = got + d.toString(); });
 p.stdio[4].on("close", function () { report("data", got, "closed", "yes"); });

@@ -701,8 +701,7 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		go child.stderr.readLoop(r)
 	}
 
-	// Descriptors 3 and up are Playwright's CDP channel. They exist only on Unix;
-	// the helper says so instead of pretending.
+	// Descriptors 3 and up are Playwright's CDP channel.
 	extraCount := 0
 	for i := 3; i < len(stdio) || (forked && i == 3); i++ {
 		if m := mode(i); m == "pipe" || m == "ipc" {
@@ -712,7 +711,11 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 	var ipcFile *os.File
 	// Pipes whose parent copy has to go after Start, or no EOF ever arrives.
 	var closeAfterStart []*os.File
+	var extraFiles []*os.File
 	if extraCount > 0 {
+		if forked && goruntime.GOOS == "windows" {
+			return nil, fmt.Errorf("child_process.fork: the message channel is not available on Windows in kuhl")
+		}
 		pairs, err := socketPairs(extraCount)
 		if err != nil {
 			return nil, err
@@ -731,7 +734,7 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 				pair.child.Close()
 				pair = pipe
 			}
-			cmd.ExtraFiles = append(cmd.ExtraFiles, pair.child)
+			extraFiles = append(extraFiles, pair.child)
 			if pair.closable {
 				closeAfterStart = append(closeAfterStart, pair.child)
 			}
@@ -758,7 +761,7 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		cmd.Env = append(cmd.Env, "NODE_CHANNEL_FD=3", "NODE_CHANNEL_SERIALIZATION_MODE=json")
 	}
 
-	if err := cmd.Start(); err != nil {
+	if err := startChild(cmd, extraFiles); err != nil {
 		for _, f := range closeAfterStart {
 			f.Close()
 		}

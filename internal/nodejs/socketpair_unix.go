@@ -11,6 +11,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// startChild starts cmd with extra as its descriptors 3 and up.
+func startChild(cmd *exec.Cmd, extra []*os.File) error {
+	cmd.ExtraFiles = extra
+	return cmd.Start()
+}
+
 // setProcessGroup puts the child in its own group, so a later kill reaches
 // everything it started. Playwright starts Chromium detached for exactly this.
 func setProcessGroup(cmd *exec.Cmd) {

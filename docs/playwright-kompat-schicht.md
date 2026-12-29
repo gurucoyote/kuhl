@@ -270,3 +270,15 @@ Größenordnungen kommen aus der gemessenen Modulliste und den Aufrufstellen.
   läuft, zeigt erst L7.
 - Firefox und WebKit haben eigene Startwege (`bidiFirefox`, `webkit`);
   Ziel ist Chromium.
+
+## Nachtrag 2026-12-29: Windows
+
+Die Zusatz-Deskriptoren gibt es jetzt auch unter Windows
+(`socketpair_windows.go`). Gemessen mit `playwright-core` und `@playwright/test`
+1.65.0 nach `kpm transpile`, kuhl als windows/386 und windows/amd64:
+
+- Installierter Edge: Start, Klick, `expect`, Gerätesimulation (Pixel 7), Trace
+  und `storageState` laufen.
+- Playwrights Firefox 159.0 und WebKit 27.2 (nur windows/386 gemessen): Start,
+  Klick und `expect` laufen.
+- `fork` wird unter Windows abgelehnt, mit einer Meldung, die das sagt.

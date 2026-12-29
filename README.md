@@ -656,6 +656,9 @@ Absicht, und es ist eine Policy, keine fehlende Schicht:
   abgelehnt (`EINVAL`, wie node seit CVE-2024-27980): Go startet sie über
   cmd.exe, und ein Argument wie `x" & whoami & "` lief dort als Befehl.
   Pfade vergleicht kuhl unter Windows ohne Rücksicht auf Groß-/Kleinschreibung.
+- Unter Windows gehen auch die Deskriptoren ab 3 an das Kind (`lpReserved2`, wie
+  bei node). Damit startet Playwright Edge, Firefox und WebKit. `fork` fehlt
+  dort noch, und mit ihm Playwrights eigener Browser-Download.
 - Grenze: Ein erlaubtes Programm vertraut den Argumenten, die das Skript ihm
   gibt. Bei Chromium etwa startet `--renderer-cmd-prefix` beliebige Programme.
   Wer `chromium` erlaubt, erlaubt also mehr als Chromium.
