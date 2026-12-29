@@ -390,6 +390,8 @@ var types = require("util/types");
 module.exports = {
   inherits: inherits,
   format: format,
+  // The options colour inspected values; format() here never colours.
+  formatWithOptions: function (options) { return format.apply(null, Array.prototype.slice.call(arguments, 1)); },
   inspect: inspect,
   isDeepStrictEqual: isDeepStrictEqual,
   promisify: promisify,

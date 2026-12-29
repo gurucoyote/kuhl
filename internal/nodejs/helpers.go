@@ -10,6 +10,7 @@ package nodejs
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -294,7 +295,7 @@ func jsDate(rt *goja.Runtime, t time.Time) goja.Value {
 	if !ok {
 		return rt.ToValue(t)
 	}
-	v, err := construct(nil, rt.ToValue(float64(t.UnixNano())/1e6))
+	v, err := construct(nil, rt.ToValue(math.Round(float64(t.UnixNano())/1e6)))
 	if err != nil {
 		return rt.ToValue(t)
 	}

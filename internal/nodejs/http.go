@@ -125,8 +125,12 @@ type clientRequest struct {
 	ended   bool
 	bytes   int64
 	aborted bool
-	listen  map[string][]goja.Callable
-	obj     *goja.Object
+	// abortErr is what destroy(err) was given; cancel ends a running exchange,
+	// the body of its response included.
+	abortErr goja.Value
+	cancel   context.CancelFunc
+	listen   map[string][]goja.Callable
+	obj      *goja.Object
 	// up is set once the body streams instead of being buffered.
 	up        *uploadStream
 	drainOnce []goja.Callable
@@ -325,12 +329,13 @@ func (cr *clientRequest) object(rt *goja.Runtime) goja.Value {
 		cr.opts.headers.Del(arg(call, 0).String())
 		return goja.Undefined()
 	})
-	_ = obj.Set("abort", func(call goja.FunctionCall) goja.Value {
-		cr.aborted = true
-		if cr.up != nil {
-			cr.up.pw.CloseWithError(errors.New("socket hang up"))
-		}
+	_ = obj.Set("abort", func(goja.FunctionCall) goja.Value {
+		cr.destroy(nil)
 		return goja.Undefined()
+	})
+	_ = obj.Set("destroy", func(call goja.FunctionCall) goja.Value {
+		cr.destroy(call.Argument(0))
+		return obj
 	})
 	on := func(call goja.FunctionCall) goja.Value {
 		name := arg(call, 0).String()
@@ -401,10 +406,6 @@ func (cr *clientRequest) end(_ goja.Value) {
 		cr.up.wake()
 		return
 	}
-	if cr.aborted {
-		cr.emitError(fmt.Errorf("socket hang up"))
-		return
-	}
 	var body io.Reader
 	if cr.body.Len() > 0 {
 		body = bytes.NewReader(cr.body.Bytes())
@@ -425,7 +426,7 @@ func (cr *clientRequest) write(b []byte) bool {
 		if cr.body.Len() <= requestStreamThreshold && !cr.opts.headersSet["content-length"] {
 			return true
 		}
-		if cr.aborted || hostOf(cr.rt) == nil {
+		if hostOf(cr.rt) == nil {
 			return true
 		}
 		cr.startUpload()
@@ -493,6 +494,35 @@ func (cr *clientRequest) startUpload() {
 	cr.exchange(pr, length)
 }
 
+// destroy ends the request as node does: before the response it is an 'error'
+// on the request, after it only the body stops.
+func (cr *clientRequest) destroy(err goja.Value) {
+	if cr.aborted {
+		return
+	}
+	cr.aborted = true
+	cr.abortErr = err
+	if cr.up != nil {
+		cr.up.pw.CloseWithError(errors.New("socket hang up"))
+	}
+	cr.end(nil)
+	if cr.cancel != nil {
+		cr.cancel()
+	}
+}
+
+// emitAborted reports a request that destroy ended before its response.
+func (cr *clientRequest) emitAborted() {
+	err := cr.abortErr
+	if err == nil || goja.IsUndefined(err) || goja.IsNull(err) {
+		err = newJSError(cr.rt, "socket hang up", map[string]any{"code": "ECONNRESET"})
+	}
+	if len(cr.listen["error"]) == 0 {
+		panic(err)
+	}
+	cr.emit("error", err)
+}
+
 func (u *uploadStream) wake() {
 	select {
 	case u.signal <- struct{}{}:
@@ -510,8 +540,13 @@ func (cr *clientRequest) exchange(body io.Reader, length int64) {
 	if host != nil {
 		keep = host.loop.SetInterval(func(*goja.Runtime) {}, 100*time.Millisecond)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cr.cancel = cancel
+	if cr.aborted {
+		cancel() // destroyed before end(): nothing may reach the server
+	}
 	go func() {
-		data, err := cr.do(transport, body, length)
+		data, err := cr.do(ctx, cancel, transport, body, length)
 		if host == nil {
 			if data != nil && data.body != nil {
 				_ = data.body.Close()
@@ -526,7 +561,7 @@ func (cr *clientRequest) exchange(body io.Reader, length int64) {
 				if data != nil && data.body != nil {
 					_ = data.body.Close()
 				}
-				cr.emitError(fmt.Errorf("socket hang up"))
+				cr.emitAborted()
 				return
 			}
 			if err != nil {
@@ -542,6 +577,7 @@ func (cr *clientRequest) exchange(body io.Reader, length int64) {
 // everything else a response object whose body streams afterwards.
 func (cr *clientRequest) deliver(data *responseData) {
 	resp := newResponse(cr.rt, data.status, data.statusText, data.headers, data.raw, data.body, data.cancel, data.timeout)
+	resp.done = data.done
 	// A 101 answer is an upgrade: Go hands the body as the raw connection, and
 	// the script (ws does this) wants (res, socket, head) instead of a response
 	// stream.
@@ -589,10 +625,11 @@ type responseData struct {
 	raw        []string
 	body       io.ReadCloser
 	cancel     context.CancelFunc
+	done       <-chan struct{}
 	timeout    time.Duration
 }
 
-func (cr *clientRequest) do(transport *http.Transport, body io.Reader, length int64) (*responseData, error) {
+func (cr *clientRequest) do(ctx context.Context, cancel context.CancelFunc, transport *http.Transport, body io.Reader, length int64) (*responseData, error) {
 	port := cr.opts.port
 	if port == "" {
 		switch cr.opts.scheme {
@@ -618,25 +655,20 @@ func (cr *clientRequest) do(transport *http.Transport, body io.Reader, length in
 		target.User = url.UserPassword(splitAuth(cr.opts.auth))
 	}
 	method := cr.opts.method
-	ctx := context.Background()
-	var cancel context.CancelFunc
 	var headerTimer *time.Timer
 	if cr.opts.timeout > 0 {
 		// A timeout in node means "the connection went quiet", not "the whole
 		// exchange may not take longer". Here it guards the wait for the response
 		// header; the body gets the same rule in stream(), restarted on every
 		// chunk. A total limit would cut every large download at the timeout.
-		ctx, cancel = context.WithCancel(ctx)
 		headerTimer = time.AfterFunc(cr.opts.timeout, cancel)
 	}
 	handedOff := false
-	if cancel != nil {
-		defer func() {
-			if !handedOff {
-				cancel()
-			}
-		}()
-	}
+	defer func() {
+		if !handedOff {
+			cancel()
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), body)
 	if err != nil {
 		return nil, err
@@ -680,7 +712,7 @@ func (cr *clientRequest) do(transport *http.Transport, body io.Reader, length in
 	}
 	handedOff = true
 	return &responseData{status: status, statusText: statusText, headers: headerValues, raw: raw,
-		body: resp.Body, cancel: cancel, timeout: cr.opts.timeout}, nil
+		body: resp.Body, cancel: cancel, done: ctx.Done(), timeout: cr.opts.timeout}, nil
 }
 
 // transportFor returns the request transport of one runtime. A fresh
@@ -732,6 +764,8 @@ type clientResponse struct {
 	// cancel ends the request context; it is called once the body is over, so a
 	// timeout covers what it says it covers.
 	cancel context.CancelFunc
+	// done closes with that context, so a paused reader notices the end too.
+	done <-chan struct{}
 	// idleTimeout is how long the body may stay silent before the request is
 	// abandoned - node's timeout rule, not a limit on the whole download.
 	idleTimeout time.Duration
@@ -812,11 +846,14 @@ func (r *clientResponse) stream() {
 				if idle != nil {
 					idle.Stop()
 				}
-				<-r.wake
-				if idle != nil {
-					idle.Reset(r.idleTimeout)
+				select {
+				case <-r.wake:
+					if idle != nil {
+						idle.Reset(r.idleTimeout)
+					}
+					continue
+				case <-r.done:
 				}
-				continue
 			}
 			n, err := r.body.Read(buf)
 			if idle != nil {
