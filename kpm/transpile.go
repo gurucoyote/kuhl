@@ -63,6 +63,13 @@ func runTranspile(o *Options, t transpileFlags, stdout, stderr *os.File) int {
 		return fail(stderr, terr)
 	}
 
+	// goja runs object spread itself. Lowered, it calls a helper outside the
+	// function, which a function handed to a browser (page.evaluate) cannot reach.
+	var supported map[string]bool
+	if target == api.ES2017 {
+		supported = map[string]bool{"object-rest-spread": true}
+	}
+
 	files, rewritten := 0, 0
 	walkErr := filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
@@ -100,6 +107,7 @@ func runTranspile(o *Options, t transpileFlags, stdout, stderr *os.File) int {
 		case ".js", ".cjs", ".mjs":
 			r := api.Transform(string(data), api.TransformOptions{
 				Target:     target,
+				Supported:  supported,
 				Loader:     api.LoaderJS,
 				Sourcefile: rel,
 				// Keep the language: this is a copy, not a bundle. A module stays

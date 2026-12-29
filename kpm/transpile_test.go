@@ -54,6 +54,28 @@ func TestTranspileRewritesAsyncGenerator(t *testing.T) {
 	}
 }
 
+// TestTranspileKeepsObjectSpread: a function that playwright sends to the browser
+// must not call a helper that stayed behind in the file.
+func TestTranspileKeepsObjectSpread(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeIn(t, filepath.Join(src, "a.js"), "module.exports = (o) => { const { a, ...r } = o; return { ...r }; };\n")
+	out := filepath.Join(dir, "out")
+	if code, _, stderr := runTrans(t, "transpile", "--src", src, "--out", out); code != 0 {
+		t.Fatalf("kpm transpile exited %d: %s", code, stderr)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "a.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "__") {
+		t.Fatalf("object spread was lowered to a helper: %s", got)
+	}
+}
+
 // TestTranspileRefusesNonEmptyOut: a half old, half new tree cannot be explained.
 func TestTranspileRefusesNonEmptyOut(t *testing.T) {
 	dir := t.TempDir()

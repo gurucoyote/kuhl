@@ -1,6 +1,20 @@
 package nodejs
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// TestCJSFallbackKeepsObjectSpread: see nativeSyntax.
+func TestCJSFallbackKeepsObjectSpread(t *testing.T) {
+	out, err := transformCJSFallback("a.cjs", []byte("async function* g() {}\nmodule.exports = (o) => ({ ...o });\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "__spread") {
+		t.Fatalf("object spread was lowered to a helper: %s", out)
+	}
+}
 
 // TestCJSFallbackOnlyOnCompileError: the esbuild downlevel is a fallback for
 // files goja cannot parse. A normal ES2017 CommonJS file must compile without

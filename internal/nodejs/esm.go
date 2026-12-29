@@ -54,12 +54,18 @@ func isESMFile(absPath string) bool {
 	}
 }
 
+// nativeSyntax is what goja runs although it is newer than ES2017. Lowered, it
+// calls a helper outside the function, and a function handed to a browser
+// (page.evaluate) then fails there: "__spreadValues is not defined".
+var nativeSyntax = map[string]bool{"object-rest-spread": true}
+
 // transformESM rewrites one ES module to CommonJS.
 func transformESM(absPath string, src []byte) esmTransformResult {
 	res := api.Transform(string(src), api.TransformOptions{
 		Loader:     api.LoaderJS,
 		Format:     api.FormatCommonJS,
 		Target:     api.ES2017,
+		Supported:  nativeSyntax,
 		Sourcefile: absPath,
 		Sourcemap:  api.SourceMapNone,
 	})
@@ -95,6 +101,7 @@ func transformCJSFallback(filename string, src []byte) ([]byte, error) {
 		Loader:         api.LoaderJS,
 		Format:         api.FormatDefault,
 		Target:         api.ES2017,
+		Supported:      nativeSyntax,
 		Sourcefile:     filename,
 		Sourcemap:      api.SourceMapInline,
 		SourcesContent: api.SourcesContentExclude,
