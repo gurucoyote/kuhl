@@ -755,16 +755,20 @@ function Transform(options) {
   if (!(this instanceof Transform)) return new Transform(options);
   Duplex.call(this, options);
   options = options || {};
-  this._transformFn = typeof options.transform === 'function'
-    ? options.transform
-    : function (chunk, enc, cb) { cb(null, chunk); };
-  if (typeof options.flush === 'function') this._flushFn = options.flush;
+  if (typeof options.transform === 'function') this._transform = options.transform;
+  if (typeof options.flush === 'function') this._flush = options.flush;
 }
 inherit(Transform, Duplex);
 
+Transform.prototype._transform = function () {
+  var err = new Error('The _transform() method is not implemented');
+  err.code = 'ERR_METHOD_NOT_IMPLEMENTED';
+  throw err;
+};
+
 Transform.prototype._write = function (chunk, encoding, cb) {
   var self = this;
-  this._transformFn(chunk, encoding, function (err, data) {
+  this._transform(chunk, encoding, function (err, data) {
     if (err) {
       cb(err);
       return;
@@ -787,7 +791,7 @@ Transform.prototype._final = function (cb) {
     self.push(null);
     cb();
   }
-  if (typeof this._flushFn === "function") this._flushFn.call(this, done);
+  if (typeof this._flush === "function") this._flush(done);
   else done();
 };
 
@@ -798,6 +802,8 @@ function PassThrough(options) {
   Transform.call(this, options);
 }
 inherit(PassThrough, Transform);
+
+PassThrough.prototype._transform = function (chunk, encoding, cb) { cb(null, chunk); };
 
 // ---------------------------------------------------------------- fs streams
 

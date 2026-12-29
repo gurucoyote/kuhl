@@ -671,6 +671,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "streams_extra.js"},
 		{testdata, "stream_readahead.js"},
 		{testdata, "stream_modes.js"},
+		{testdata, "stream_transform_subclass.js"},
 		{testdata, "crypto_pem_encrypted.js"},
 		{testdata, "assert_extra.js"},
 		{filepath.Join(testdata, "scope"), "main.js"},
