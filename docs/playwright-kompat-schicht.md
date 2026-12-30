@@ -281,4 +281,5 @@ Die Zusatz-Deskriptoren gibt es jetzt auch unter Windows
   und `storageState` laufen.
 - Playwrights Firefox 159.0 und WebKit 27.2 (nur windows/386 gemessen): Start,
   Klick und `expect` laufen.
-- `fork` wird unter Windows abgelehnt, mit einer Meldung, die das sagt.
+- `fork` hat unter Windows seit Patch 8 seinen Nachrichtenkanal auf Deskriptor 3
+  (vorher abgelehnt); damit lädt Playwright seine Browser auch dort.
