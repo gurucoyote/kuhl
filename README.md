@@ -76,8 +76,10 @@ Laufzeit:
   Sockets (`http`, `net`, `dgram`), die ein Skript offen lässt, schließen mit
   seinem Lauf.
 - `require`: CommonJS, relativ zur anfordernden Datei, node_modules-Suche nach
-  oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungsmap,
-  Subpfade wie `pkg/sync`, Sternchen-Muster wie `./features/*`), `index.js`,
+  oben, NODE_PATH, `package.json` main **und `exports`** (Bedingungen
+  in der Reihenfolge des Manifests, Subpfade wie `pkg/sync`, Sternchen-Muster,
+  `null` als Sperre), `imports` (`#name`), das Paket unter seinem eigenen Namen;
+  die Bedingung `node-addons` gilt nie, weil kuhl keine Addons lädt; `index.js`,
   `.json`; Zyklen sehen die halbfertigen exports wie in Node. Eine CJS-Datei,
   die goja nicht parst (etwa `async function*`), wird beim Laden einmalig im
   Speicher mit esbuild auf ES2017 heruntertransformiert; Dateien auf Platte
@@ -107,7 +109,7 @@ Laufzeit:
 - Kindprozesse nur auf Ansage: `require("child_process")` gibt es seit der
   Playwright-Arbeit, aber gestartet wird nur, was in der Kommandozeile steht
   (`--allow-process <name>`, wiederholbar). Keine Shell (`shell: true` wird
-  abgelehnt), kein `exec`, kein `fork`; ohne Erlaubnis laedt das Modul und jeder
+  abgelehnt), kein `exec`; ohne Erlaubnis laedt das Modul und jeder
   Start scheitert mit `ERR_CHILD_PROCESS_BLOCKED`. Am Ende eines Laufs wird jedes
   Kind beendet. Die Ausgabe kommt waehrend des Laufs an (Live-Bruecke ueber
   `RunOnLoop`), nicht gesammelt am Ende.
@@ -164,7 +166,6 @@ Funktionen aufgerufen und die Ausgabe mit echtem node verglichen:
   node 22 geprüft) und fast-glob 3.3.3 (sync, Promise und
   stream-API), Ausgabe byte-gleich zu node; `TestStreamPackages` hält es fest
 - tree-kill braucht `child_process`, das ist die gewollte Grenze
-- ESM: cross-spawn 8.0.0 laedt nicht, `import`/`export` kennt der Lader nicht
 
 Kernmodule, die dieser Stand beantwortet (aus dem Binary abgefragt, Testskript
 `testdata/core_modules.js`): assert, assert/strict, buffer, console, crypto,
@@ -254,8 +255,8 @@ Engine), nicht Gos Standard-TLS; der User-Agent bleibt node-förmig.
 
 WebAssembly ist als Global vorhanden (wazero, pure Go): compile, instantiate,
 validate, compileStreaming/instantiateStreaming, Module/Instance/Memory,
-exportierte globale Variablen und die Fehlerklassen; WASI-Importe, eigene
-WebAssembly.Global und Shared Memory fehlen. Das lineare
+Global und die Fehlerklassen; WASI-Importe, importierte globale Variablen,
+Tabellen und Shared Memory fehlen. Das lineare
 Gedächtnis eines Moduls ist auf 256 MiB begrenzt (4096 Seiten); `memory.grow`
 liefert darüber -1, wie bei `WebAssembly.Memory`.
 
@@ -673,6 +674,11 @@ Absicht, und es ist eine Policy, keine fehlende Schicht:
 - `spawn`, `spawnSync`, `execFile` und `fork` sind gebaut; `fork` hat einen
   echten Kanal (Deskriptor 3, JSON-Zeilen, `process.send` in beiden Riechern),
   weil Playwright seinen Browser-Download out-of-process fährt.
+- Ein Kind ist ein `EventEmitter`, seine Pipes sind echte Streams (`pipe`,
+  `for await`, `setEncoding`), `promisify(execFile)` liefert `{ stdout, stderr }`,
+  und ein Programm, das nicht startet, meldet sich als `error`-Ereignis. Eine
+  Abweichung: Hält ein Enkel die Ausgabe offen, wartet `close` nicht auf ihn,
+  sondern 200 ms Stille ab. `TestChildStreams` vergleicht mit node.
 - `stdio: "inherit"` hängt am elterlichen Strom: ohne das bleibt die Ausgabe
   des Kindes unsichtbar und sein Fehler unerklärlich.
 
@@ -764,9 +770,9 @@ das auch.
 - `perf_hooks` hat nur `performance` (dasselbe Objekt wie das globale);
   `PerformanceObserver`, `monitorEventLoopDelay` und `createHistogram` fehlen,
   ebenso echte Einträge aus `mark`/`measure`. `vm` hat `Script` und
-  `runInThisContext`, aber keinen eigenen Kontext. `v8` ist eine Attrappe mit
-  `startupSnapshot.isBuildingSnapshot()` (immer false, für Vite 5 und
-  import-meta-resolve); echte V8-Heap- und Snapshot-Funktionen gibt es nicht.
+  `runInThisContext`, aber keinen eigenen Kontext. `v8` hat
+  `startupSnapshot.isBuildingSnapshot()` (immer 0) und `getHeapStatistics()` mit
+  den Zahlen des Go-Heaps; `serialize`, `deserialize` und Snapshots fehlen.
 - `dns.resolve` kennt kein SOA, UDP kein Multicast-Tuning, `dgram.connect`
   filtert keine fremden Absender. Weg: je ein kleiner Feldzug in der
   jeweiligen Go-Schicht, `net.DialUDP` und `net.ListenMulticastUDP` gibt es.
@@ -812,7 +818,8 @@ Vorher gab es immer nur die rohen Bytes zurück.
   es ohne Threads. Weg: ein Worker als zweite goja-Runtime in einer Goroutine
   mit kopierten Nachrichten ist machbar, aber `SharedArrayBuffer` und `Atomics`
   fehlen dann weiter. Erst bauen, wenn ein Paket es verlangt.
-- Native Addons: alles mit N-API. Das braucht CGO und bricht die
+- Native Addons: alles mit N-API; `require` einer `.node`-Datei scheitert mit
+  `ERR_DLOPEN_FAILED` und nennt den Ausweg. Das braucht CGO und bricht die
   Grundentscheidung `CGO_ENABLED=0`; einen ehrlichen Weg sehe ich nicht, außer
   Addons als WASM neu zu übersetzen, was kein Paket mitbringt.
 - npm-CLI und Lifecycle-Skripte: dafür gibt es `kpm`, das die Installation
