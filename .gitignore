@@ -14,3 +14,6 @@ upstream-2026-12-11/
 upstream-2026-12-24/
 upstream-2026-12-30/
 .am/
+
+# reports of the UI test example
+examples/ui-tests/results/

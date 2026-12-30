@@ -515,8 +515,8 @@ nennt den Pfad, den man freigeben müsste. Das ist die Policy, nicht ein Fehler.
 
 ## Beispiele: Server, Netz, Playwright-Zustand
 
-Neben den Playwright- und Bruno-Beispielen oben liegen vier, die zu den neuen
-Modulen gehören:
+Neben den Playwright- und Bruno-Beispielen oben liegen weitere, die zu den
+neuen Modulen gehören:
 
 - `examples/netz-selbsttest.js` prüft http, h2c, net, dgram und dns über
   Loopback in einem Prozess: `kuhl examples/netz-selbsttest.js`, Ende
@@ -530,6 +530,10 @@ Modulen gehören:
 - `examples/profiles/` trägt Zustand über Läufe: storageState, persistentes
   Profil und eine echte Anmeldung, mit einem Anmeldeserver als Go-File. Die
   Messung und die Tabelle dazu stehen in `docs/playwright-profilzustand.md`.
+- `examples/ui-tests/` ist ein UI-Testrunner in einer Datei, mit kleiner
+  Beispiel-App, zwei Tests und einem Skill, der aus einer erzählten
+  Beschreibung einen Test macht. `--accept` nimmt einen Test erst an, wenn er
+  dreimal grün ist und bei gestörter App rot wird.
 
 ## kpm: Pakete aus der Registry in node_modules (2026-12-06)
 

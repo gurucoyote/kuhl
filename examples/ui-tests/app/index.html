@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Notes</title>
+<main>
+  <h1>Notes</h1>
+  <button id="add">Add note</button>
+  <label>Search <input type="search" id="search"></label>
+  <ul aria-label="Notes" id="list"></ul>
+  <p id="empty" hidden>No notes found.</p>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <form>
+    <h2 id="dialog-title">Add note</h2>
+    <label>Title <input id="title" aria-describedby="hint"></label>
+    <p id="hint" role="alert"></p>
+    <button>Save</button>
+    <button type="button" id="cancel">Cancel</button>
+  </form>
+</dialog>
+<div role="status" id="status"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let notes = [];
+
+function show() {
+  const wanted = $("search").value.toLowerCase();
+  const hits = notes.filter((n) => n.title.toLowerCase().includes(wanted));
+  $("list").replaceChildren(...hits.map((n) => {
+    const item = document.createElement("li"), remove = document.createElement("button");
+    remove.textContent = "Delete";
+    remove.setAttribute("aria-label", "Delete " + n.title);
+    remove.onclick = () => change("DELETE", "/api/notes/" + n.id, undefined, "Note deleted.");
+    item.append(n.title + " ", remove);
+    return item;
+  }));
+  $("empty").hidden = hits.length > 0;
+}
+
+async function load() {
+  notes = await (await fetch("/api/notes")).json();
+  show();
+}
+
+async function change(method, url, body, message) {
+  const res = await fetch(url, { method, body: body && JSON.stringify(body) });
+  $("status").textContent = res.ok ? message : "That did not work.";
+  if (res.ok) await load();
+  return res.ok;
+}
+
+$("search").oninput = show;
+$("add").onclick = () => { $("title").value = $("hint").textContent = ""; $("dialog").showModal(); };
+$("cancel").onclick = () => $("dialog").close();
+document.querySelector("form").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!$("title").value.trim()) { $("hint").textContent = "Please enter a title."; return; }
+  if (await change("POST", "/api/notes", { title: $("title").value }, "Note added.")) $("dialog").close();
+};
+load();
+</script>
+</html>
