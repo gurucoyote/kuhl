@@ -28,7 +28,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	exports := module.Get("exports").(*goja.Object)
 
 	exports.Set("readFileSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		enc := argOptionString(rt, arg(call, 1), "encoding")
 		// readFileSync(0) reads stdin, as in Node. Number it through os.Stdin and
 		// not os.NewFile: that wrapper's finalizer would close fd 0.
@@ -61,14 +61,14 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("existsSync", func(call goja.FunctionCall) goja.Value {
-		_, err := os.Stat(arg(call, 0).String())
+		_, err := os.Stat(fsPath(arg(call, 0)))
 		return rt.ToValue(err == nil)
 	})
 
 	// mkdtempSync: a temporary directory with the given prefix. Playwright makes
 	// its artifacts directory with it before it starts the browser.
 	exports.Set("mkdtempSync", func(call goja.FunctionCall) goja.Value {
-		prefix := arg(call, 0).String()
+		prefix := fsPath(arg(call, 0))
 		if prefix == "" {
 			panic(rt.NewTypeError("mkdtempSync: the prefix must be a non-empty string"))
 		}
@@ -81,7 +81,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 		return rt.ToValue(created)
 	})
 	exports.Set("mkdirSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		opts := arg(call, 1)
 		mode := os.FileMode(argOptionInt(rt, opts, "mode", 0o777)).Perm()
 		var err error
@@ -97,7 +97,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("rmSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		opts := arg(call, 1)
 		recursive := argOptionBool(rt, opts, "recursive")
 		force := argOptionBool(rt, opts, "force")
@@ -115,7 +115,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("unlinkSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		// os.Remove deletes an empty directory too; Node's unlink refuses it.
 		// The refusal is the system call's, not ours: Linux answers EISDIR,
 		// macOS answers EPERM, and node reports whatever it gets.
@@ -131,7 +131,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("rmdirSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		var err error
 		if argOptionBool(rt, arg(call, 1), "recursive") {
 			err = os.RemoveAll(p)
@@ -150,7 +150,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("renameSync", func(call goja.FunctionCall) goja.Value {
-		from, to := arg(call, 0).String(), arg(call, 1).String()
+		from, to := fsPath(arg(call, 0)), fsPath(arg(call, 1))
 		if err := os.Rename(from, to); err != nil {
 			throw(rt, err, "rename", from)
 		}
@@ -158,7 +158,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("copyFileSync", func(call goja.FunctionCall) goja.Value {
-		from, to := arg(call, 0).String(), arg(call, 1).String()
+		from, to := fsPath(arg(call, 0)), fsPath(arg(call, 1))
 		b, err := os.ReadFile(from)
 		if err != nil {
 			throw(rt, err, "copyfile", from)
@@ -170,7 +170,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("readdirSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		withTypes := argOptionBool(rt, arg(call, 1), "withFileTypes")
 		entries, err := os.ReadDir(p)
 		if err != nil {
@@ -190,12 +190,12 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// fs.glob: the pattern walker lives in glob.go; here it is joined to the
 	// callback and Dirent shapes Node answers with.
 	exports.Set("globSync", func(call goja.FunctionCall) goja.Value {
-		pattern := arg(call, 0).String()
+		pattern := fsPath(arg(call, 0))
 		return globResult(rt, pattern, arg(call, 1))
 	})
 
 	exports.Set("glob", func(call goja.FunctionCall) goja.Value {
-		pattern := arg(call, 0).String()
+		pattern := fsPath(arg(call, 0))
 		opts := arg(call, 1)
 		cb := lastFuncArg(call)
 		callbackLater(rt, cb, goja.Undefined(), globResult(rt, pattern, opts))
@@ -203,7 +203,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("statSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		fi, err := os.Stat(p)
 		if err != nil {
 			throw(rt, err, "stat", p)
@@ -212,7 +212,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("lstatSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		fi, err := os.Lstat(p)
 		if err != nil {
 			throw(rt, err, "lstat", p)
@@ -221,7 +221,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("realpathSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		real, err := realPath(p)
 		if err != nil {
 			throw(rt, err, "realpath", p)
@@ -233,7 +233,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// a directory lock that touches the lock's mtime; without this name the lock
 	// awaited a callback that could never come, and the whole install went quiet.
 	exports.Set("utimesSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		atime, okA := jsTime(arg(call, 1))
 		mtime, okM := jsTime(arg(call, 2))
 		if !okA || !okM {
@@ -246,7 +246,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("readlinkSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		target, err := os.Readlink(p)
 		if err != nil {
 			throw(rt, err, "readlink", p)
@@ -255,7 +255,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("symlinkSync", func(call goja.FunctionCall) goja.Value {
-		target, link := arg(call, 0).String(), arg(call, 1).String()
+		target, link := fsPath(arg(call, 0)), fsPath(arg(call, 1))
 		if err := os.Symlink(target, link); err != nil {
 			throw(rt, err, "symlink", link)
 		}
@@ -263,7 +263,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	})
 
 	exports.Set("chmodSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		mode := os.FileMode(arg(call, 1).ToInteger()).Perm()
 		if err := os.Chmod(p, mode); err != nil {
 			throw(rt, err, "chmod", p)
@@ -273,7 +273,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 
 	// accessSync throws, like Node; fs.exists is the non-throwing variant.
 	exports.Set("accessSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		if _, err := os.Stat(p); err != nil {
 			throw(rt, err, "access", p)
 		}
@@ -286,7 +286,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// script sees matches Node: nothing is called before the current stack
 	// unwinds.
 	exports.Set("readdir", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		opts := arg(call, 1)
 		cb := lastFuncArg(call)
 		withTypes := argOptionBool(rt, opts, "withFileTypes")
@@ -311,7 +311,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// file does not stop the timers; the answer comes back on the loop.
 	statCallback := func(name string, statFn func(string) (os.FileInfo, error)) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
-			p := arg(call, 0).String()
+			p := fsPath(arg(call, 0))
 			cb := lastFuncArg(call)
 			bigint := argOptionBool(rt, arg(call, 1), "bigint")
 			var fi os.FileInfo
@@ -330,7 +330,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	exports.Set("lstat", statCallback("lstat", os.Lstat))
 
 	exports.Set("readFile", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		enc := argOptionString(rt, arg(call, 1), "encoding")
 		cb := lastFuncArg(call)
 		var b []byte
@@ -361,7 +361,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// File descriptors: a writer that keeps one open is the shape a download
 	// needs, and writeFileSync per chunk reopens the file every time.
 	exports.Set("openSync", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		flags := "r"
 		if v := arg(call, 1); presentArg(v) {
 			flags = v.String()
@@ -414,7 +414,7 @@ func RequireFS(rt *goja.Runtime, module *goja.Object) {
 	// playwright bundles) opens the archive, reads it in pieces and closes it that
 	// way, and an extract without them is an extract that never starts.
 	exports.Set("open", func(call goja.FunctionCall) goja.Value {
-		p := arg(call, 0).String()
+		p := fsPath(arg(call, 0))
 		flags := "r"
 		if v := arg(call, 1); presentArg(v) {
 			flags = v.String()
@@ -673,6 +673,20 @@ func numberArg(v goja.Value) (int64, bool) {
 	return 0, false
 }
 
+// fsPath reads a path argument. Node accepts a file: URL object wherever a
+// path string is allowed (fs.readFileSync(new URL("../package.json",
+// import.meta.url))); its path is what the file system calls get.
+func fsPath(v goja.Value) string {
+	if obj, ok := v.(*goja.Object); ok {
+		if p := obj.Get("protocol"); p != nil && !goja.IsUndefined(p) && p.String() == "file:" {
+			if h := obj.Get("href"); h != nil && !goja.IsUndefined(h) && !goja.IsNull(h) {
+				return importTarget(h.String())
+			}
+		}
+	}
+	return v.String()
+}
+
 // presentArg says whether an argument was given at all.
 func presentArg(v goja.Value) bool {
 	return v != nil && !goja.IsUndefined(v) && !goja.IsNull(v)
@@ -681,7 +695,7 @@ func presentArg(v goja.Value) bool {
 // writeFile is writeFileSync and appendFileSync: the options (or the encoding
 // string) choose how a string becomes bytes and how the file is opened.
 func writeFile(rt *goja.Runtime, call goja.FunctionCall, flag string) goja.Value {
-	p := arg(call, 0).String()
+	p := fsPath(arg(call, 0))
 	opts := arg(call, 2)
 	data := argData(rt, arg(call, 1), argOptionString(rt, opts, "encoding"))
 	if f := argOptionString(rt, opts, "flag"); f != "" {
