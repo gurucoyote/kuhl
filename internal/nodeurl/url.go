@@ -490,13 +490,31 @@ func (m *urlModule) createURLPrototype() *goja.Object {
 	return p
 }
 
+// parseURLRef parses a relative or absolute reference without path cleaning;
+// the base resolves it, then fixURL cleans the result.
+func (m *urlModule) parseURLRef(s string) *url.URL {
+	s = strings.TrimSpace(s)
+	if len(s) >= 8 && strings.EqualFold(s[:7], "file://") && s[7] != '/' {
+		s = s[:7] + "/" + s[7:]
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		panic(m.newInvalidURLError(InvalidURL, s))
+	}
+	return u
+}
+
 func (m *urlModule) createURLConstructor() goja.Value {
 	f := m.r.ToValue(func(call goja.ConstructorCall) *goja.Object {
 		var u *url.URL
 		if baseArg := call.Argument(1); !goja.IsUndefined(baseArg) {
 			base := m.parseURL(baseArg.String(), true)
-			ref := m.parseURL(call.Argument(0).String(), false)
+			// kuhl: the reference must reach ResolveReference unchanged; cleaning
+			// "../x" into "/x" first threw away the base's directory (node:
+			// new URL("../package.json", import.meta.url) keeps the module's path)
+			ref := m.parseURLRef(call.Argument(0).String())
 			u = base.ResolveReference(ref)
+			m.fixURL(u)
 		} else {
 			u = m.parseURL(call.Argument(0).String(), true)
 		}

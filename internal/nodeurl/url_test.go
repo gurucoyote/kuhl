@@ -120,3 +120,18 @@ func TestJs(t *testing.T) {
 		t.Fatal("Failed to process url script.", err)
 	}
 }
+
+// Relative references resolve against the base before path cleaning; cleaning
+// "../x" first turned it into "/x" and dropped the base directory.
+func TestConstructorResolvesRelativeBase(t *testing.T) {
+	vm := goja.New()
+	new(require.Registry).Enable(vm)
+	Enable(vm)
+	v, err := vm.RunString(`new URL("../package.json", "file:///root/a/b/c.js").href`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String(), "file:///root/a/package.json"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

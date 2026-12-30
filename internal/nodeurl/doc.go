@@ -6,6 +6,8 @@
 //     cleared, port set, punycode) and in the hostname getter; the setter
 //     accepts a bracketed literal
 //   - origin keeps a non-default port, and is "null" for non-special schemes
+//   - new URL(relative, base) resolves the reference before cleaning its path,
+//     so "../package.json" against a file URL keeps the base directory
 //   - testdata requires the copied assert.js beside it; TestGetters expects
 //     node's origin (with port), not upstream's
 //
