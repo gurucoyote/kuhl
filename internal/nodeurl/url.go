@@ -198,7 +198,11 @@ func (m *urlModule) parseURL(s string, isBase bool) *url.URL {
 		panic(m.newInvalidURLError(InvalidURL, s))
 	}
 	if portStr := u.Port(); portStr != "" {
-		if port, err := strconv.Atoi(portStr); err != nil || isDefaultURLPort(u.Scheme, port) {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port > 65535 { // kuhl: upstream took any number
+			panic(m.newInvalidURLError(InvalidURL, s))
+		}
+		if isDefaultURLPort(u.Scheme, port) {
 			u.Host = hostWithBrackets(u) // Clear port
 		}
 	}
@@ -514,7 +518,16 @@ func (m *urlModule) createURLConstructor() goja.Value {
 			// new URL("../package.json", import.meta.url) keeps the module's path)
 			ref := m.parseURLRef(call.Argument(0).String())
 			u = base.ResolveReference(ref)
-			m.fixURL(u)
+			// kuhl: Go keeps the base's fragment for an empty reference, node does not
+			u.Fragment, u.RawFragment = ref.Fragment, ref.RawFragment
+			// kuhl: a reference with a host of its own gets the checks of a full URL
+			if ref.IsAbs() {
+				u = m.parseURL(call.Argument(0).String(), true)
+			} else if ref.Host != "" {
+				u = m.parseURL(u.String(), true)
+			} else {
+				m.fixURL(u)
+			}
 		} else {
 			u = m.parseURL(call.Argument(0).String(), true)
 		}

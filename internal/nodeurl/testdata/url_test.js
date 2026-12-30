@@ -297,3 +297,26 @@ assert.sameValue(new URL('file:///c:').pathname, '/c:');
 assert.sameValue(new URL('file://c:').pathname, '/c:');
 assert.sameValue(new URL('file:///c|').pathname, '/c:');
 assert.sameValue(new URL('file://c|').pathname, '/c:');
+
+// A relative reference keeps the directory of the base (values from Node 22).
+for (const [ref, base, want] of [
+  ["auth/login", "https://a.b/web/qc/", "https://a.b/web/qc/auth/login"],
+  ["auth/login", "https://a.b/web/qc", "https://a.b/web/auth/login"],
+  ["./x", "https://a.b/web/qc/", "https://a.b/web/qc/x"],
+  ["../x", "https://a.b/web/qc/", "https://a.b/web/x"],
+  ["../../../x", "https://a.b/web/qc/", "https://a.b/x"],
+  [".", "https://a.b/web/qc/", "https://a.b/web/qc/"],
+  ["/x", "https://a.b/web/qc/", "https://a.b/x"],
+  ["x", "https://a.b", "https://a.b/x"],
+  ["?a=1", "https://a.b/web/qc/", "https://a.b/web/qc/?a=1"],
+  ["ä b?ö", "https://a.b/web/qc/", "https://a.b/web/qc/%C3%A4%20b?%C3%B6"],
+  ["//c.d/e", "https://a.b/web/qc/", "https://c.d/e"],
+  ["", "https://a.b/x/?q=1#h", "https://a.b/x/?q=1"],
+  ["x.js", "file:///d/e.txt", "file:///d/x.js"],
+]) assert.sameValue(new URL(ref, base).href, want, ref + " on " + base);
+
+// A reference with a host of its own is checked like a URL without a base.
+assert.sameValue(new URL("https://c.d:443/e", "https://a.b/").href, "https://c.d/e");
+assert.sameValue(new URL("//c.d:443/e", "https://a.b/").href, "https://c.d/e");
+assert.throwsNodeError(() => new URL("http://", "https://a.b/"), TypeError, "ERR_INVALID_URL");
+assert.throwsNodeError(() => new URL("https://c.d:99999/"), TypeError, "ERR_INVALID_URL");
