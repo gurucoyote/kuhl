@@ -51,7 +51,17 @@ func (m *urlModule) createURLSearchParamsConstructor() goja.Value {
 			sp = parseSearchQuery(v.String())
 		}
 
-		return m.newURLSearchParams(&urlSearchParams{searchParams: sp})
+		obj := m.newURLSearchParams(&urlSearchParams{searchParams: sp})
+		// class X extends URLSearchParams: a subclass constructor gets the
+		// newTarget prototype, as node's built-ins do. Without this the object
+		// keeps URLSearchParams.prototype and the subclass methods vanish
+		// (SvelteKit's fetch polyfill extends URLSearchParams).
+		if call.NewTarget != nil {
+			if proto, ok := call.NewTarget.Get("prototype").(*goja.Object); ok && proto != m.URLSearchParamsPrototype {
+				_ = obj.SetPrototype(proto)
+			}
+		}
+		return obj
 	}).(*goja.Object)
 
 	m.URLSearchParamsPrototype = m.createURLSearchParamsPrototype()

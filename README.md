@@ -245,7 +245,7 @@ Welche Fassung welche Browser in welcher Revision lädt und wo die Pakete liegen
 steht in `docs/playwright-install.md`.
 
 
-Es fehlen unter anderem: v8, os/constants; worker_threads ohne echte Threads,
+Es fehlen unter anderem: os/constants; worker_threads ohne echte Threads,
 vm ohne eigenen Kontext, perf_hooks nur mit `performance`.
 `http` und `https` sind inzwischen da: Status, Header, Text und Buffer,
 Umleitungen werden wie in Node NICHT verfolgt, TLS wird geprüft. Der
@@ -253,8 +253,9 @@ TLS-ClientHello ist der von Chrome (go-browserhttp/utls, wie in suntoads
 Engine), nicht Gos Standard-TLS; der User-Agent bleibt node-förmig.
 
 WebAssembly ist als Global vorhanden (wazero, pure Go): compile, instantiate,
-validate, compileStreaming/instantiateStreaming, Module/Instance/Memory und
-die Fehlerklassen; WASI-Importe und Shared Memory fehlen. Das lineare
+validate, compileStreaming/instantiateStreaming, Module/Instance/Memory,
+exportierte globale Variablen und die Fehlerklassen; WASI-Importe, eigene
+WebAssembly.Global und Shared Memory fehlen. Das lineare
 Gedächtnis eines Moduls ist auf 256 MiB begrenzt (4096 Seiten); `memory.grow`
 liefert darüber -1, wie bei `WebAssembly.Memory`.
 
@@ -520,6 +521,9 @@ Modulen gehören:
 - `examples/netz-selbsttest.js` prüft http, h2c, net, dgram und dns über
   Loopback in einem Prozess: `kuhl examples/netz-selbsttest.js`, Ende
   `SELFTEST OK`.
+- `examples/sveltekit-blockers/` sind die kleinen Fälle, die alte
+  SvelteKit-Projekte unter kuhl stoppen (Wasm-Global, v8, Readable.from(Buffer),
+  URLSearchParams-Subklasse, child.unref): `sh check.sh ../../bin/kuhl`;
 - `examples/express-demo.js` und `examples/ws-server.js` mit
   `examples/ws-client.js` zeigen express und die npm-Bibliothek ws unter kuhl;
   was dabei klemmt, steht in `docs/express-auf-kuhl.md`.
@@ -756,8 +760,9 @@ das auch.
 - `perf_hooks` hat nur `performance` (dasselbe Objekt wie das globale);
   `PerformanceObserver`, `monitorEventLoopDelay` und `createHistogram` fehlen,
   ebenso echte Einträge aus `mark`/`measure`. `vm` hat `Script` und
-  `runInThisContext`, aber keinen eigenen Kontext. `v8` fehlt; als Attrappe
-  mit `getHeapStatistics` aus `runtime.MemStats` wäre es möglich.
+  `runInThisContext`, aber keinen eigenen Kontext. `v8` ist eine Attrappe mit
+  `startupSnapshot.isBuildingSnapshot()` (immer false, für Vite 5 und
+  import-meta-resolve); echte V8-Heap- und Snapshot-Funktionen gibt es nicht.
 - `dns.resolve` kennt kein SOA, UDP kein Multicast-Tuning, `dgram.connect`
   filtert keine fremden Absender. Weg: je ein kleiner Feldzug in der
   jeweiligen Go-Schicht, `net.DialUDP` und `net.ListenMulticastUDP` gibt es.

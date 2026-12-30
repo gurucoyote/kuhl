@@ -90,6 +90,44 @@ report(cp.execFileSync(`+jsString(envBin)+`, [], {env: {LD_PRELOAD: "/x.so", DYL
 	}
 }
 
+// TestChildUnrefReleasesLoop: esbuild starts its service child and calls
+// child.unref(); without it the 250 ms keep interval held kuhl open forever
+// after a finished SvelteKit build. unref() must end the run while the child
+// still sleeps, and ref/unref return undefined as in node.
+func TestChildUnrefReleasesLoop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh -c sleep")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh on PATH")
+	}
+	s, err := NewSession(SessionOptions{Filename: "[child]", AllowProcesses: []string{"sh"}, Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := time.Now()
+	var out string
+	_ = s.SetGlobal("report", func(call goja.FunctionCall) goja.Value {
+		out = call.Argument(0).String()
+		return goja.Undefined()
+	})
+	if _, err := s.RunBlock("[child]", `
+var cp = require("child_process");
+var c = cp.spawn("sh", ["-c", "sleep 5"], {stdio: "ignore"});
+report(typeof c.unref + " " + (c.unref() === undefined) + " " + (c.ref() === undefined));
+c.unref();
+`); err != nil {
+		t.Fatal(err)
+	}
+	if out != "function true true" {
+		t.Fatalf("out = %q", out)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("unref'd child held the run for %v", d)
+	}
+}
+
 // TestBatchFilesAreRefusedOnWindows: Go starts a .bat/.cmd through cmd.exe,
 // and an argument like `x" & whoami & "` ran whoami (seen on Windows 11,
 // 2026-12-11). Node refuses these without shell; so does kuhl.

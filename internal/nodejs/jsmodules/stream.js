@@ -984,6 +984,11 @@ Readable.from = function from(iterable) {
   var items = [];
   if (Array.isArray(iterable)) {
     items = iterable.slice();
+  } else if (typeof iterable === 'string' || (typeof Buffer !== 'undefined' && Buffer.isBuffer(iterable))) {
+    // Node pushes a string or Buffer as one chunk instead of iterating it:
+    // iterating a Buffer yields numbers, which broke node-fetch's Body
+    // (Readable.from(Buffer.from(...))).
+    items = [iterable];
   } else if (iterable && typeof iterable[Symbol.iterator] === 'function') {
     var it = iterable[Symbol.iterator]();
     for (var step = it.next(); !step.done; step = it.next()) items.push(step.value);

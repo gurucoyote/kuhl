@@ -303,6 +303,10 @@ func (st *childStream) attach(rt *goja.Runtime) *goja.Object {
 	}
 	_ = obj.Set("on", listen(false))
 	_ = obj.Set("once", listen(true))
+	// Pipe ref/unref exist in node; kuhl's pipes never hold the loop on their
+	// own, so the names answer without changing anything.
+	_ = obj.Set("ref", func(goja.FunctionCall) goja.Value { return obj })
+	_ = obj.Set("unref", func(goja.FunctionCall) goja.Value { return obj })
 	_ = obj.Set("pause", func(goja.FunctionCall) goja.Value {
 		st.mu.Lock()
 		st.paused = true
@@ -501,6 +505,10 @@ type childProcess struct {
 	done     chan struct{}
 	exitCode int
 	signal   string
+	exited   atomic.Bool
+	// keep is the interval that holds the loop open while the child runs.
+	// child.unref() clears it, child.ref() puts it back, as in node.
+	keep *eventloop.Interval
 
 	// collectedStdout/Stderr are filled when someone wants the output as a
 	// string (execFile with a callback), not when it is merely streamed.
@@ -799,11 +807,9 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 
 	// Node keeps its event loop open while a child runs; goja ends it as soon as
 	// no timer is left, which would drop the child's output. One idle interval
-	// is the handle that holds the loop open until the child is gone.
-	var keep *eventloop.Interval
-	if state.host != nil {
-		keep = state.host.loop.SetInterval(func(*goja.Runtime) {}, 250*time.Millisecond)
-	}
+	// is the handle that holds the loop open until the child is gone; unref()
+	// clears it so a background service (esbuild) lets the script exit.
+	child.setKeep(true)
 
 	// No child outlives the run: killing it here is what keeps a lost browser
 	// from filling the machine after a script fails.
@@ -834,6 +840,7 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 		// before anyone hears them (seen as "the child's events did not
 		// arrive" for a child that writes nothing, on base 29fa58b too).
 		close(child.done)
+		child.exited.Store(true)
 		// The helper processes of a browser can outlive the direct child while
 		// still holding descriptor 4, so the stream would never end on its own.
 		for _, st := range child.extra {
@@ -845,9 +852,7 @@ func spawnChildFrom(rt *goja.Runtime, call goja.FunctionCall, command string, ar
 			for _, fn := range child.doneFns {
 				fn(rt, code)
 			}
-			if keep != nil {
-				state.host.loop.ClearInterval(keep)
-			}
+			child.setKeep(false)
 		})
 	}()
 
@@ -859,6 +864,20 @@ func nilIfEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+// setKeep turns the child's hold on the event loop on or off; on the loop
+// goroutine only.
+func (c *childProcess) setKeep(on bool) {
+	if c.host == nil {
+		return
+	}
+	if on && c.keep == nil && !c.exited.Load() {
+		c.keep = c.host.loop.SetInterval(func(*goja.Runtime) {}, 250*time.Millisecond)
+	} else if !on && c.keep != nil {
+		c.host.loop.ClearInterval(c.keep)
+		c.keep = nil
+	}
 }
 
 // killNow kills the child and, when it was started detached, its whole group.
@@ -887,6 +906,11 @@ func (c *childProcess) object(rt *goja.Runtime, host *liveHost) *goja.Object {
 	}
 	_ = obj.Set("on", listen(false))
 	_ = obj.Set("once", listen(true))
+	// ref/unref keep the event loop alive in Node; here that is the keep
+	// interval created at spawn. A background service like esbuild calls
+	// unref() so the script can exit while the child stays alive.
+	_ = obj.Set("ref", func(goja.FunctionCall) goja.Value { c.setKeep(true); return goja.Undefined() })
+	_ = obj.Set("unref", func(goja.FunctionCall) goja.Value { c.setKeep(false); return goja.Undefined() })
 	_ = obj.Set("pid", c.pid)
 	_ = obj.Set("spawnfile", c.cmd.Path)
 	if c.ipc != nil {

@@ -60,6 +60,8 @@ var coreModules = map[string]bool{
 	"perf_hooks": true,
 	"url":        true,
 	"zlib":       true,
+	// v8: load-time names only (startupSnapshot), goja is not V8.
+	"v8": true,
 	// querystring: Node core since ever; express 4 asks for it bare, express 5
 	// as node:querystring, and a node: name only resolves for core names.
 	"querystring": true,

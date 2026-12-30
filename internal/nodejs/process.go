@@ -169,6 +169,17 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("versions", versions)
 	_ = obj.Set("version", "v"+nodeVersion)
 
+	// process.report: libraries such as rollup call getReport() to tell musl
+	// from glibc. The header carries glibcVersionRuntime only on a glibc host,
+	// which is the field they read.
+	report := rt.NewObject()
+	_ = report.Set("getReport", func(goja.FunctionCall) goja.Value {
+		r := rt.NewObject()
+		_ = r.Set("header", rustReportHeader(rt))
+		return r
+	})
+	_ = obj.Set("report", report)
+
 	// process.getBuiltinModule answers a core module without going through the
 	// file-relative require: Node added it so a module can be reached before
 	// require exists. Only node's core names answer, with the prefix rules of

@@ -1,8 +1,9 @@
-// child_process and worker_threads are no good examples of a missing module
-// any more: kuhl has both. v8 is one kuhl does not have.
+// child_process, worker_threads and v8 are loadable now, so this probe asks
+// for a core module kuhl still does not have. The error must carry
+// MODULE_NOT_FOUND and name the module.
 try {
-  require("v8");
+  require("repl");
   console.log("loaded");
 } catch (e) {
-  console.log(e.code, /v8/.test(e.message));
+  console.log(e.code, /repl/.test(e.message));
 }
