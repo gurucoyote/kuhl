@@ -52,21 +52,58 @@ func installDynamicImportStub(vm *goja.Runtime, ms *moduleSystem) {
 	// The constructor's source is code too, so it takes the same rewrite;
 	// without it goja fails to parse the import keyword. Its __kuhlImport is
 	// the global one, which resolves a file URL or an absolute path as given.
-	_ = vm.Set("__kuhlRewriteFunctionBody", func(s string) string {
-		return rewriteDynamicImport(s)
-	})
-	if _, err := vm.RunString(`(function () {
-		var Orig = Function;
-		var Wrapped = function Function() {
-			var args = [];
-			for (var i = 0; i < arguments.length; i++) args.push(arguments[i]);
-			if (args.length) args[args.length - 1] = __kuhlRewriteFunctionBody(String(args[args.length - 1]));
-			return Orig.apply(null, args);
-		};
-		Wrapped.prototype = Orig.prototype;
-		Object.defineProperty(globalThis, "Function", { value: Wrapped, writable: true, configurable: true });
-	})()`); err != nil {
-		panic(err)
+	// async function has a constructor of its own, reached through a prototype.
+	for _, src := range []string{"Function", "(async function () {}).constructor", "(function* () {}).constructor"} {
+		orig, err := vm.RunString(src)
+		if err != nil {
+			panic(err)
+		}
+		wrapFunctionConstructor(vm, orig.(*goja.Object))
+	}
+}
+
+// wrapFunctionConstructor puts a constructor that rewrites import() in the place
+// of orig. It is a native one, so new, a plain call and a subclass work, and
+// (function () {}).constructor === Function stays true.
+func wrapFunctionConstructor(vm *goja.Runtime, orig *goja.Object) {
+	name := orig.Get("name")
+	proto := orig.Get("prototype").(*goja.Object)
+	var wrapped *goja.Object
+	wrapped = vm.ToValue(func(call goja.ConstructorCall) *goja.Object {
+		args := slices.Clone(call.Arguments)
+		if last := len(args) - 1; last >= 0 {
+			args[last] = vm.ToValue(rewriteDynamicImport(args[last].String()))
+		}
+		fn, err := vm.New(orig, args...)
+		if err != nil {
+			panic(err)
+		}
+		if call.NewTarget != nil && call.NewTarget != wrapped {
+			if p, ok := call.NewTarget.Get("prototype").(*goja.Object); ok {
+				_ = fn.SetPrototype(p)
+			}
+		}
+		return fn
+	}).(*goja.Object)
+	_ = wrapped.DefineDataProperty("name", name, goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	_ = wrapped.DefineDataProperty("length", vm.ToValue(1), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	_ = wrapped.DefineDataProperty("prototype", proto, goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+	_ = proto.DefineDataProperty("constructor", wrapped, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	if name.String() == "Function" {
+		_ = vm.GlobalObject().DefineDataProperty("Function", wrapped, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	} else {
+		_ = wrapped.SetPrototype(vm.Get("Function").(*goja.Object))
+	}
+}
+
+// hideInternals takes kuhl's own globals out of Object.keys(globalThis) and
+// for in, where leak checks of test runners and environment copies find them.
+func hideInternals(vm *goja.Runtime) {
+	global := vm.GlobalObject()
+	for _, name := range global.Keys() {
+		if strings.HasPrefix(name, "__kuhl") {
+			_ = global.DefineDataProperty(name, global.Get(name), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+		}
 	}
 }
 

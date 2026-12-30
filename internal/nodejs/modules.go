@@ -148,6 +148,7 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 	}
 	ms.cacheObj = rt.NewDynamicObject(moduleCache{ms})
 	installDynamicImportStub(rt, ms)
+	hideInternals(rt)
 	// The separator is the OS's: ":" breaks a Windows path list at the drive
 	// letter, and NODE_PATH is how a script finds an installed package.
 	for p := range strings.SplitSeq(os.Getenv("NODE_PATH"), string(os.PathListSeparator)) {
