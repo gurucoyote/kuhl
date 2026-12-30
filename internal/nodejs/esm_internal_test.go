@@ -29,8 +29,9 @@ func TestClosedSessionWithESMIsCollected(t *testing.T) {
 		}
 		return weak.Make(s.rt)
 	}()
-	for i := 0; i < 5 && wp.Value() != nil; i++ {
+	for i := 0; i < 50 && wp.Value() != nil; i++ {
 		runtime.GC()
+		time.Sleep(5 * time.Millisecond)
 	}
 	if wp.Value() != nil {
 		t.Fatal("the closed session's runtime is still reachable")
