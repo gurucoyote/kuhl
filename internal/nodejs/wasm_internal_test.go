@@ -617,6 +617,31 @@ WebAssembly.instantiate(42).catch(function (e) { console.log("nonbuffer=" + e.na
 
 // An exported memory's buffer views the instance's memory; after grow the old
 // buffer is detached instead of aliasing memory the instance no longer uses.
+func TestWebAssemblyExportedGlobals(t *testing.T) {
+	globals := []byte{
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+		0x06, 0x0b, 0x02, 0x7f, 0x00, 0x41, 0x2a, 0x0b, 0x7f, 0x01, 0x41, 0x07, 0x0b,
+		0x07, 0x19, 0x02, 0x0b, 0x5f, 0x5f, 0x68, 0x65, 0x61, 0x70, 0x5f, 0x62, 0x61, 0x73, 0x65, 0x03, 0x00, 0x07, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x65, 0x72, 0x03, 0x01,
+	}
+	src := jsByteArray("bytes", globals) + `
+WebAssembly.instantiate(bytes).then(function (r) {
+  var ex = r.instance.exports;
+  console.log(Object.keys(ex).sort().join(","));
+  console.log(ex.__heap_base.value, ex.counter.value);
+  ex.counter.value = 9;
+  console.log(ex.counter.value);
+});
+`
+	out := runKuhlScript(t, src, 10*time.Second)
+	for _, want := range []string{"__heap_base,counter\n", "42 7\n", "9\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
+// An exported memory's buffer views the instance's memory; after grow the old
+// buffer is detached instead of aliasing memory the instance no longer uses.
 func TestWebAssemblyExportedMemoryGrowDetaches(t *testing.T) {
 	src := jsByteArray("bytes", growModuleBytes()) + `
 WebAssembly.instantiate(bytes).then(function (r) {

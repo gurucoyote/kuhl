@@ -10,8 +10,9 @@ package nodejs
 //     Module(bytes) / Instance(module, imports) constructors.
 //   - Module/Instance/Memory prototypes so instanceof holds, and the
 //     CompileError/LinkError/RuntimeError classes.
-//   - Exported functions and an exported linear memory. Table and Global
-//     imports/exports are not modelled.
+//   - Exported functions, an exported linear memory and exported globals.
+//     Tables and global imports, and the WebAssembly.Global constructor, are
+//     not modelled.
 //   - WASI is not wired; a module importing wasi_snapshot_preview1 fails with a
 //     LinkError naming the missing import.
 //   - compileStreaming/instantiateStreaming live in js/web-api.js: they await
@@ -52,7 +53,8 @@ const (
 // wasmModuleHandle is the Go value behind a WebAssembly.Module object; the
 // object carries it, so nothing outside the object keeps the module alive.
 type wasmModuleHandle struct {
-	compiled wazero.CompiledModule
+	compiled    wazero.CompiledModule
+	globalNames []string
 }
 
 // wasmBudget is the session's memory allocator for instance memories: every
@@ -121,6 +123,7 @@ type wasmEnv struct {
 	moduleProto   *goja.Object
 	instanceProto *goja.Object
 	memoryProto   *goja.Object
+	globalProto   *goja.Object
 	errorProtos   map[string]*goja.Object
 	budget        wasmBudget
 
@@ -210,9 +213,31 @@ func (e *wasmEnv) wasmRejected(v goja.Value) goja.Value {
 	return e.rt.ToValue(p)
 }
 
+func (e *wasmEnv) wrapWasmGlobal(g api.Global) *goja.Object {
+	o := e.rt.NewObject()
+	_ = o.SetPrototype(e.globalProto)
+	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, e.rt.ToValue("WebAssembly.Global"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	mutable, _ := g.(api.MutableGlobal)
+	e.accessorWithSetter(o, "value",
+		func() goja.Value { return e.fromWasmValue(g.Get(), g.Type()) },
+		func(v goja.Value) {
+			if mutable == nil {
+				panic(e.rt.NewTypeError("WebAssembly.Global.value: the global is immutable"))
+			}
+			mutable.Set(e.toWasmValue(v, g.Type()))
+		})
+	return o
+}
+
 func (e *wasmEnv) accessor(o *goja.Object, name string, get func() goja.Value) {
 	getter := e.rt.ToValue(func(goja.FunctionCall) goja.Value { return get() })
 	_ = o.DefineAccessorProperty(name, getter, nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
+}
+
+func (e *wasmEnv) accessorWithSetter(o *goja.Object, name string, get func() goja.Value, set func(goja.Value)) {
+	getter := e.rt.ToValue(func(goja.FunctionCall) goja.Value { return get() })
+	setter := e.rt.ToValue(func(call goja.FunctionCall) goja.Value { set(call.Argument(0)); return goja.Undefined() })
+	_ = o.DefineAccessorProperty(name, getter, setter, goja.FLAG_TRUE, goja.FLAG_TRUE)
 }
 
 func (e *wasmEnv) install() {
@@ -243,12 +268,12 @@ func (e *wasmEnv) install() {
 		if err != nil {
 			return e.wasmRejected(e.wasmError("CompileError", err.Error()))
 		}
-		return e.wasmResolved(e.wrapWasmModule(compiled))
+		return e.wasmResolved(e.wrapWasmModule(compiled, data))
 	})
 	o.Set("instantiate", func(call goja.FunctionCall) goja.Value {
 		importsArg := call.Argument(1)
-		if compiled, ok := e.wasmModuleOf(call.Argument(0)); ok {
-			inst, errv := e.instantiateWasm(compiled, importsArg)
+		if h, ok := e.wasmModuleOf(call.Argument(0)); ok {
+			inst, errv := e.instantiateWasm(h, importsArg)
 			if errv != nil {
 				return e.wasmRejected(errv)
 			}
@@ -264,12 +289,13 @@ func (e *wasmEnv) install() {
 		if err != nil {
 			return e.wasmRejected(e.wasmError("CompileError", err.Error()))
 		}
-		inst, errv := e.instantiateWasm(compiled, importsArg)
+		h := &wasmModuleHandle{compiled: compiled, globalNames: wasmExportedGlobals(data)}
+		inst, errv := e.instantiateWasm(h, importsArg)
 		if errv != nil {
 			return e.wasmRejected(errv)
 		}
 		result := e.rt.NewObject()
-		_ = result.Set("module", e.wrapWasmModule(compiled))
+		_ = result.Set("module", e.wrapWasmModule(compiled, data))
 		_ = result.Set("instance", inst)
 		return e.wasmResolved(result)
 	})
@@ -280,6 +306,7 @@ func (e *wasmEnv) installClassIdentity(o *goja.Object) {
 	e.moduleProto = e.rt.NewObject()
 	e.instanceProto = e.rt.NewObject()
 	e.memoryProto = e.rt.NewObject()
+	e.globalProto = e.rt.NewObject()
 
 	errorProto := e.rt.Get("Error").(*goja.Object).Get("prototype").(*goja.Object)
 
@@ -294,14 +321,14 @@ func (e *wasmEnv) installClassIdentity(o *goja.Object) {
 		if err != nil {
 			panic(e.wasmError("CompileError", err.Error()))
 		}
-		return e.wrapWasmModule(compiled)
+		return e.wrapWasmModule(compiled, data)
 	}
 	instanceCtor := func(call goja.ConstructorCall) *goja.Object {
-		compiled, ok := e.wasmModuleOf(call.Argument(0))
+		h, ok := e.wasmModuleOf(call.Argument(0))
 		if !ok {
 			panic(e.rt.NewTypeError("WebAssembly.Instance: first argument is not a WebAssembly.Module"))
 		}
-		inst, errv := e.instantiateWasm(compiled, call.Argument(1))
+		inst, errv := e.instantiateWasm(h, call.Argument(1))
 		if errv != nil {
 			panic(errv)
 		}
@@ -349,13 +376,13 @@ func (e *wasmEnv) classCtor(name string, proto *goja.Object, ctor func(goja.Cons
 	return ctorVal
 }
 
-func (e *wasmEnv) wrapWasmModule(compiled wazero.CompiledModule) *goja.Object {
-	o := e.rt.ToValue(&wasmModuleHandle{compiled: compiled}).(*goja.Object)
+func (e *wasmEnv) wrapWasmModule(compiled wazero.CompiledModule, data []byte) *goja.Object {
+	o := e.rt.ToValue(&wasmModuleHandle{compiled: compiled, globalNames: wasmExportedGlobals(data)}).(*goja.Object)
 	_ = o.SetPrototype(e.moduleProto)
 	return o
 }
 
-func (e *wasmEnv) wasmModuleOf(v goja.Value) (wazero.CompiledModule, bool) {
+func (e *wasmEnv) wasmModuleOf(v goja.Value) (*wasmModuleHandle, bool) {
 	obj, ok := v.(*goja.Object)
 	if !ok {
 		return nil, false
@@ -364,10 +391,74 @@ func (e *wasmEnv) wasmModuleOf(v goja.Value) (wazero.CompiledModule, bool) {
 	if !found {
 		return nil, false
 	}
-	return h.compiled, true
+	return h, true
 }
 
-func (e *wasmEnv) instantiateWasm(compiled wazero.CompiledModule, importsArg goja.Value) (*goja.Object, goja.Value) {
+// wasmExportedGlobals lists the global export names of a wasm binary. wazero's
+// CompiledModule has no listing for them, only api.Module.ExportedGlobal(name),
+// so the export section is read once at compile time.
+func wasmExportedGlobals(data []byte) []string {
+	if len(data) < 8 {
+		return nil
+	}
+	u32 := func(b []byte, i int) (uint32, int, bool) {
+		var v uint32
+		var shift uint
+		for {
+			if i >= len(b) || shift >= 35 {
+				return 0, i, false
+			}
+			c := b[i]
+			i++
+			v |= uint32(c&0x7f) << shift
+			if c&0x80 == 0 {
+				return v, i, true
+			}
+			shift += 7
+		}
+	}
+	var names []string
+	pos := 8
+	for pos < len(data) {
+		id := data[pos]
+		pos++
+		size, next, ok := u32(data, pos)
+		if !ok || int(size) < 0 || next+int(size) > len(data) {
+			return names
+		}
+		end := next + int(size)
+		if id != 7 { // export section
+			pos = end
+			continue
+		}
+		count, i, ok := u32(data, next)
+		if !ok {
+			return names
+		}
+		for n := uint32(0); n < count; n++ {
+			nameLen, j, ok := u32(data, i)
+			if !ok || j+int(nameLen) >= end {
+				return names
+			}
+			name := string(data[j : j+int(nameLen)])
+			j += int(nameLen)
+			kind := data[j]
+			if _, k, ok := u32(data, j+1); !ok || k > end {
+				return names
+			} else {
+				i = k
+			}
+			if kind == 3 { // global
+				names = append(names, name)
+			}
+		}
+		pos = end
+	}
+	return names
+}
+
+func (e *wasmEnv) instantiateWasm(h *wasmModuleHandle, importsArg goja.Value) (*goja.Object, goja.Value) {
+	compiled := h.compiled
 	ctx, cancel := e.wasmCtx()
 	defer cancel()
 
@@ -395,7 +486,7 @@ func (e *wasmEnv) instantiateWasm(compiled wazero.CompiledModule, importsArg goj
 	}
 	inst := e.rt.NewObject()
 	_ = inst.SetPrototype(e.instanceProto)
-	_ = inst.Set("exports", e.wasmExports(mod, compiled, e.budget.last))
+	_ = inst.Set("exports", e.wasmExports(mod, compiled, e.budget.last, h.globalNames))
 	return inst, nil
 }
 
@@ -459,8 +550,13 @@ func (e *wasmEnv) hostImportFunc(fn goja.Callable, def api.FunctionDefinition) a
 	}
 }
 
-func (e *wasmEnv) wasmExports(mod api.Module, compiled wazero.CompiledModule, lm *budgetMemory) *goja.Object {
+func (e *wasmEnv) wasmExports(mod api.Module, compiled wazero.CompiledModule, lm *budgetMemory, globalNames []string) *goja.Object {
 	exp := e.rt.NewObject()
+	for _, name := range globalNames {
+		if g := mod.ExportedGlobal(name); g != nil {
+			_ = exp.Set(name, e.wrapWasmGlobal(g))
+		}
+	}
 	for name := range compiled.ExportedFunctions() {
 		fn := mod.ExportedFunction(name)
 		if fn == nil {
