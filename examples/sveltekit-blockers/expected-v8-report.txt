@@ -1,2 +1,2 @@
 function 0
-object object undefined
+object object true

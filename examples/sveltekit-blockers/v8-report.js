@@ -5,4 +5,4 @@
 var v8 = require("v8");
 console.log(typeof v8.startupSnapshot.isBuildingSnapshot, v8.startupSnapshot.isBuildingSnapshot());
 var report = process.report.getReport();
-console.log(typeof report, typeof report.header, typeof report.header.glibcVersionRuntime);
+console.log(typeof report, typeof report.header, "glibcVersionRuntime" in report.header || process.platform !== "linux" || report.sharedObjects.length > 0);

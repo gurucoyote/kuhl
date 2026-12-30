@@ -169,15 +169,8 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 	_ = obj.Set("versions", versions)
 	_ = obj.Set("version", "v"+nodeVersion)
 
-	// process.report: libraries such as rollup call getReport() to tell musl
-	// from glibc. The header carries glibcVersionRuntime only on a glibc host,
-	// which is the field they read.
 	report := rt.NewObject()
-	_ = report.Set("getReport", func(goja.FunctionCall) goja.Value {
-		r := rt.NewObject()
-		_ = r.Set("header", rustReportHeader(rt))
-		return r
-	})
+	_ = report.Set("getReport", func(goja.FunctionCall) goja.Value { return processReport(rt, argv, nodeVersion) })
 	_ = obj.Set("report", report)
 
 	// process.getBuiltinModule answers a core module without going through the
@@ -233,10 +226,13 @@ func installProcess(rt *goja.Runtime, argv []string, nodeVersion, toolVersion st
 		return out
 	})
 	_ = obj.Set("memoryUsage", func() goja.Value {
+		// Scripts live in the Go heap; its numbers are the ones that move.
+		var mem runtime.MemStats
+		runtime.ReadMemStats(&mem)
 		m := rt.NewObject()
 		_ = m.Set("rss", readRSS())
-		_ = m.Set("heapTotal", 0)
-		_ = m.Set("heapUsed", 0)
+		_ = m.Set("heapTotal", mem.HeapSys)
+		_ = m.Set("heapUsed", mem.HeapAlloc)
 		_ = m.Set("external", 0)
 		return m
 	})

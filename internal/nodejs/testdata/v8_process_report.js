@@ -1,8 +1,7 @@
-// The load-time surface Vite 5 and import-meta-resolve touch: v8's
-// startupSnapshot and process.report.getReport().header.
-"use strict";
-var v8 = require("v8");
-console.log(typeof v8.startupSnapshot.isBuildingSnapshot, v8.startupSnapshot.isBuildingSnapshot());
-var report = process.report.getReport();
-console.log(typeof report, typeof report.header, typeof report.header.glibcVersionRuntime);
-console.log(require("node:v8") === v8, process.getBuiltinModule("v8") === v8);
+// The questions packages ask before they pick a native binding or a limit.
+const v8 = require('v8'), { header, sharedObjects } = process.report.getReport();
+console.log(v8.startupSnapshot.isBuildingSnapshot());
+const heap = v8.getHeapStatistics();
+console.log(Object.keys(heap).join(), heap.used_heap_size > 0, heap.heap_size_limit > heap.used_heap_size);
+console.log(header.glibcVersionRuntime, header.arch === process.arch, header.platform === process.platform, header.nodejsVersion === process.version);
+console.log(header.cwd === process.cwd(), header.processId === process.pid, Array.isArray(sharedObjects));
