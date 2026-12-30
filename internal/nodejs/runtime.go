@@ -172,6 +172,12 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	dir := cwd()
 	if !strings.HasPrefix(filename, "[") {
 		filename = absPath(filename)
+		// Node resolves the entry script through a symlink (node_modules/.bin),
+		// so a relative require inside it finds its own files and __filename is
+		// the real path.
+		if real, err := filepath.EvalSymlinks(filename); err == nil {
+			filename = real
+		}
 		dir = filepath.Dir(filename)
 	}
 
@@ -210,9 +216,17 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 
 	// The main script runs in a module scope, like every required file: a
 	// top-level var must not become a global the next module can read.
-	compile := func(src []byte) (*goja.Program, error) {
-		wrapped := "(function (exports, require, module, __filename, __dirname) {" +
-			stripShebang(string(src)) + "\n})"
+	compile := func(src []byte, esm bool) (*goja.Program, error) {
+		var wrapped string
+		if esm {
+			wrapped = "(function (exports, require, module, __kuhlDir) {" +
+				" var __kuhlImport = __kuhlImportFor(__kuhlDir);" +
+				stripShebang(string(src)) + "\n})"
+		} else {
+			wrapped = "(function (exports, require, module, __filename, __dirname) {" +
+				" var __kuhlImport = __kuhlImportFor(__dirname);" +
+				stripShebang(string(src)) + "\n})"
+		}
 		return goja.Compile(filename, rewriteDynamicImport(wrapped), false)
 	}
 	src, esm := []byte(opts.Source), false
@@ -223,12 +237,13 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	}
 	var prog *goja.Program
 	if err == nil {
-		prog, err = compile(src)
+		prog, err = compile(src, esm)
 	}
 	if err != nil && isFile && !esm && undeclaredESM(filename, src, err) {
 		res := transformESM(filename, src)
 		if err = res.err; err == nil {
-			prog, err = compile(res.code)
+			esm = true
+			prog, err = compile(res.code, true)
 		}
 	}
 	if err != nil {
@@ -241,8 +256,13 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 		v, runErr := vm.RunProgram(prog)
 		if runErr == nil {
 			if fn, ok := goja.AssertFunction(v); ok {
-				_, runErr = fn(goja.Undefined(), exportsObj, requireVal, moduleObj,
-					vm.ToValue(filename), vm.ToValue(dir))
+				if esm {
+					_, runErr = fn(goja.Undefined(), exportsObj, modules.requireForMode(dir, true), moduleObj,
+						vm.ToValue(dir))
+				} else {
+					_, runErr = fn(goja.Undefined(), exportsObj, requireVal, moduleObj,
+						vm.ToValue(filename), vm.ToValue(dir))
+				}
 			}
 		}
 		if runErr != nil {

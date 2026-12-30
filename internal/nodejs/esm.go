@@ -11,8 +11,11 @@ package nodejs
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -140,11 +143,21 @@ var nativeSyntax = map[string]bool{"object-rest-spread": true}
 
 // transformESM rewrites one ES module to CommonJS.
 func transformESM(absPath string, src []byte) esmTransformResult {
+	// import.meta is a module-level value node always fills in; esbuild would
+	// otherwise replace it with an empty object. url is what packages read
+	// (new URL('../package.json', import.meta.url)); filename and dirname are
+	// node's own additions.
+	meta, _ := json.Marshal(map[string]string{
+		"url":      fileURL(absPath),
+		"filename": absPath,
+		"dirname":  filepath.Dir(absPath),
+	})
 	res := api.Transform(string(src), api.TransformOptions{
 		Loader:     loaderFor(absPath),
 		Format:     api.FormatCommonJS,
 		Target:     api.ES2017,
 		Supported:  nativeSyntax,
+		Define:     map[string]string{"import.meta": string(meta)},
 		Sourcefile: absPath,
 		// As below: a trace names the lines of the file, not of the rewrite.
 		Sourcemap:      api.SourceMapInline,
@@ -170,7 +183,7 @@ func transformESM(absPath string, src []byte) esmTransformResult {
 			_, _ = os.Stderr.WriteString("kuhl: esm: " + w.Text + "\n")
 		}
 	}
-	return esmTransformResult{code: res.Code}
+	return esmTransformResult{code: []byte(fixESMHelpers(fixAsyncGeneratorProbe(string(res.Code))))}
 }
 
 // transformCJSFallback downlevels one CommonJS body (not yet wrapped in the
@@ -190,7 +203,47 @@ func transformCJSFallback(filename string, src []byte) ([]byte, error) {
 	if len(res.Errors) > 0 {
 		return nil, errors.New(res.Errors[0].Text)
 	}
-	return res.Code, nil
+	return []byte(fixESMHelpers(fixAsyncGeneratorProbe(string(res.Code)))), nil
+}
+
+// probePattern matches the prototype probe esbuild leaves around a rewritten
+// async generator, the same narrow pattern kpm/transpile.go uses: a
+// __asyncGenerator call must be inside, so a plain getPrototypeOf chain is
+// never touched. In the original it computes Object.prototype (the prototype
+// of AsyncGenerator.prototype); goja has no async generators, so Object.prototype
+// is the true answer and a real object callers can create from.
+var probePattern = regexp.MustCompile(`(?s)Object\.getPrototypeOf\(\s*Object\.getPrototypeOf\(\s*(?:/\*[^*]*\*/\s*)?function\s*\(\s*\)\s*\{\s*return\s+__asyncGenerator\([^;]*?\);\s*\}\s*\)\.prototype\s*\)`)
+
+// fixAsyncGeneratorProbe replaces that expression and keeps its newline count,
+// so the inline source map still names the right lines below it.
+func fixAsyncGeneratorProbe(src string) string {
+	return probePattern.ReplaceAllStringFunc(src, func(m string) string {
+		return "Object.prototype" + strings.Repeat("\n", strings.Count(m, "\n"))
+	})
+}
+
+// esbuild's __toESM helper wraps default around require()'s result when it
+// thinks the importer is CommonJS with node compatibility (the ", 1" it emits
+// for static imports). A require(esm) namespace is already an ES module
+// namespace, so the marker tells the helper to copy its default export instead.
+// CommonJS exports, Babel __esModule included, are unchanged.
+const esmInteropNeedle = "isNodeMode || !mod || !mod.__esModule"
+
+func fixESMHelpers(src string) string {
+	if !strings.Contains(src, esmInteropNeedle) {
+		return src
+	}
+	return strings.Replace(src, esmInteropNeedle,
+		"(isNodeMode && !__kuhlIsESMNamespace(mod)) || !mod || !mod.__esModule", 1)
+}
+
+// fileURL is the file:// URL node uses for import.meta.url and pathToFileURL.
+func fileURL(absPath string) string {
+	p := filepath.ToSlash(absPath)
+	if runtime.GOOS == "windows" && strings.HasPrefix(p, "/") == false {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
 }
 
 func itoaLocal(n int) string {

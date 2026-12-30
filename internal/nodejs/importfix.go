@@ -2,6 +2,9 @@ package nodejs
 
 import (
 	"maps"
+	"net/url"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -20,115 +23,186 @@ import (
 // only touches the word outside strings, comments and template text.
 const dynamicImportName = "__kuhlImport"
 
-// installDynamicImportStub defines the function the rewrite calls.
+// installDynamicImportStub defines the functions the rewrite calls.
 //
-// import() resolves through require(): a core module or a package that loads
+// import() resolves through the loader: a core module or a package that loads
 // already loads the same way for both, and the result is shaped like a module
 // namespace ({ default: exports, ...named }, keys sorted as node lists them);
 // ms tells an ES module's namespace from CommonJS exports. What it is not is
 // an ES module graph - import() of a file with its own bindings still goes
 // through the require path, and a top-level await in it is refused.
+//
+// Every module gets its own __kuhlImport bound to its directory (see the
+// wrapper in compileModule), so a relative specifier resolves against the
+// calling file, not against the entry script, as in node. The global name
+// stays for code evaluated outside a module.
 func installDynamicImportStub(vm *goja.Runtime, ms *moduleSystem) {
-	_ = vm.Set(dynamicImportName, func(call goja.FunctionCall) goja.Value {
-		spec := call.Argument(0).String()
-		p, resolve, reject := vm.NewPromise()
-		settled := false
-		fail := func(reason goja.Value) {
-			if settled {
-				return
+	_ = vm.Set(dynamicImportName, ms.importFunc(""))
+	_ = vm.Set("__kuhlImportFor", func(call goja.FunctionCall) goja.Value {
+		return ms.importFunc(call.Argument(0).String())
+	})
+	// esbuild's __toESM helper gets isNodeMode=1 for static imports in its
+	// CommonJS output, which wraps default around whatever require returned.
+	// That is right for CommonJS exports but wrong for an ES module namespace
+	// (require(esm) shows default as the module's default export); the helper
+	// asks this whether the object came from our ESM loader.
+	_ = vm.Set("__kuhlIsESMNamespace", func(v goja.Value) bool {
+		obj, ok := v.(*goja.Object)
+		return ok && ms.esmNamespaces[obj]
+	})
+	// new Function("file", "return import(file)") is how bundlers keep a
+	// dynamic import out of their own transform (Vite 2 does exactly this).
+	// The constructor's source is code too, so it takes the same rewrite;
+	// without it goja fails to parse the import keyword. Its __kuhlImport is
+	// the global one, which resolves a file URL or an absolute path as given.
+	_ = vm.Set("__kuhlRewriteFunctionBody", func(s string) string {
+		return rewriteDynamicImport(s)
+	})
+	if _, err := vm.RunString(`(function () {
+		var Orig = Function;
+		var Wrapped = function Function() {
+			var args = [];
+			for (var i = 0; i < arguments.length; i++) args.push(arguments[i]);
+			if (args.length) args[args.length - 1] = __kuhlRewriteFunctionBody(String(args[args.length - 1]));
+			return Orig.apply(null, args);
+		};
+		Wrapped.prototype = Orig.prototype;
+		Object.defineProperty(globalThis, "Function", { value: Wrapped, writable: true, configurable: true });
+	})()`); err != nil {
+		panic(err)
+	}
+}
+
+// importFunc is __kuhlImport bound to one module directory; an empty dir means
+// the global require, which is how evaluated code without a module reaches it.
+func (ms *moduleSystem) importFunc(baseDir string) goja.Value {
+	vm := ms.rt
+	return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		return ms.importSpec(call.Argument(0).String(), baseDir)
+	})
+}
+
+// importTarget turns the specifier into what the loader can resolve: a file
+// URL becomes its path, and the query string node allows on a path
+// (import('./x.js?ts=1')) is not part of the file name.
+func importTarget(spec string) string {
+	if strings.HasPrefix(spec, "file://") {
+		if u, err := url.Parse(spec); err == nil {
+			p := u.Path
+			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:]
 			}
-			settled = true
-			// node answers a failed import() with ERR_MODULE_NOT_FOUND where
-			// require() says MODULE_NOT_FOUND; the message stays the one the
-			// loader wrote.
-			if reason != nil && !goja.IsUndefined(reason) && !goja.IsNull(reason) {
-				if obj, ok := reason.(*goja.Object); ok {
-					if c := obj.Get("code"); c != nil && !goja.IsUndefined(c) && c.String() == "MODULE_NOT_FOUND" {
-						_ = obj.Set("code", "ERR_MODULE_NOT_FOUND")
-					}
+			if un, err := url.PathUnescape(p); err == nil {
+				p = un
+			}
+			return filepath.FromSlash(p)
+		}
+	}
+	if isPathSpecifier(spec) {
+		if i := strings.IndexAny(spec, "?#"); i >= 0 {
+			return spec[:i]
+		}
+	}
+	return spec
+}
+
+func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
+	vm := ms.rt
+	p, resolve, reject := vm.NewPromise()
+	settled := false
+	fail := func(reason goja.Value) {
+		if settled {
+			return
+		}
+		settled = true
+		// node answers a failed import() with ERR_MODULE_NOT_FOUND where
+		// require() says MODULE_NOT_FOUND; the message stays the one the
+		// loader wrote.
+		if reason != nil && !goja.IsUndefined(reason) && !goja.IsNull(reason) {
+			if obj, ok := reason.(*goja.Object); ok {
+				if c := obj.Get("code"); c != nil && !goja.IsUndefined(c) && c.String() == "MODULE_NOT_FOUND" {
+					_ = obj.Set("code", "ERR_MODULE_NOT_FOUND")
 				}
 			}
-			if err := reject(reason); err != nil {
-				panic(err)
-			}
 		}
-		reqVal := vm.GlobalObject().Get("require")
-		req, ok := goja.AssertFunction(reqVal)
-		if !ok {
-			fail(vm.NewGoError(&dynamicImportError{spec: spec}))
-			return vm.ToValue(p)
-		}
-		var loaded goja.Value
-		var loadErr error
-		func() {
-			defer func() {
-				r := recover()
-				if r == nil {
-					return
-				}
-				// require() panics with a JavaScript error object; a Go error is
-				// turned into one so the promise rejects with something usable.
-				switch v := r.(type) {
-				case *goja.Exception:
-					fail(v.Value())
-				case error:
-					fail(vm.NewGoError(v))
-				default:
-					fail(vm.ToValue(v))
-				}
-			}()
-			loaded, loadErr = req(goja.Undefined(), vm.ToValue(spec))
-		}()
-		if loadErr != nil {
-			// A failed require answers with an error, not a panic: a promise that
-			// is neither resolved nor rejected would hang forever.
-			if ex, ok := loadErr.(*goja.Exception); ok {
-				fail(ex.Value())
-			} else {
-				fail(vm.NewGoError(loadErr))
-			}
-			return vm.ToValue(p)
-		}
-		if loaded == nil {
-			return vm.ToValue(p)
-		}
-		ns := vm.NewObject()
-		obj, _ := loaded.(*goja.Object)
-		if obj != nil && ms.esmNamespaces[obj] {
-			// An ES module: its namespace is the answer, default export
-			// included, and the require(esm) marker stays behind. Accessors
-			// keep `export let` live, as in node.
-			keys := slices.DeleteFunc(obj.Keys(), func(k string) bool { return k == "__esModule" })
-			slices.Sort(keys)
-			for _, key := range keys {
-				name := key
-				getter := vm.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
-				_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
-			}
-		} else {
-			// CommonJS: default is module.exports, beside it the named
-			// exports, including a Babel/tsc __esModule marker even when it
-			// is not enumerable (node 22.20.0: ["__esModule","a","default"]).
-			named := map[string]goja.Value{"default": loaded}
-			if obj != nil {
-				for _, key := range obj.Keys() {
-					if key != "default" {
-						named[key] = obj.Get(key)
-					}
-				}
-				if slices.Contains(obj.GetOwnPropertyNames(), "__esModule") {
-					named["__esModule"] = obj.Get("__esModule")
-				}
-			}
-			for _, key := range slices.Sorted(maps.Keys(named)) {
-				_ = ns.Set(key, named[key])
-			}
-		}
-		if err := resolve(ns); err != nil {
+		if err := reject(reason); err != nil {
 			panic(err)
 		}
+	}
+	var loaded goja.Value
+	var loadErr error
+	func() {
+		defer func() {
+			r := recover()
+			if r == nil {
+				return
+			}
+			// require() panics with a JavaScript error object; a Go error is
+			// turned into one so the promise rejects with something usable.
+			switch v := r.(type) {
+			case *goja.Exception:
+				fail(v.Value())
+			case error:
+				fail(moduleNotFound(vm, spec, v))
+			default:
+				fail(vm.ToValue(v))
+			}
+		}()
+		dir := baseDir
+		if dir == "" {
+			dir = cwd()
+		}
+		loaded, loadErr = ms.loadMode(importTarget(spec), dir, true)
+	}()
+	if loadErr != nil {
+		// A failed require answers with an error, not a panic: a promise that
+		// is neither resolved nor rejected would hang forever.
+		if ex, ok := loadErr.(*goja.Exception); ok {
+			fail(ex.Value())
+		} else {
+			fail(moduleNotFound(vm, spec, loadErr))
+		}
 		return vm.ToValue(p)
-	})
+	}
+	if loaded == nil {
+		return vm.ToValue(p)
+	}
+	ns := vm.NewObject()
+	obj, _ := loaded.(*goja.Object)
+	if obj != nil && ms.esmNamespaces[obj] {
+		// An ES module: its namespace is the answer, default export
+		// included, and the require(esm) marker stays behind. Accessors
+		// keep `export let` live, as in node.
+		keys := slices.DeleteFunc(obj.Keys(), func(k string) bool { return k == "__esModule" })
+		slices.Sort(keys)
+		for _, key := range keys {
+			name := key
+			getter := vm.ToValue(func(goja.FunctionCall) goja.Value { return obj.Get(name) })
+			_ = ns.DefineAccessorProperty(name, getter, nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+		}
+	} else {
+		// CommonJS: default is module.exports, beside it the named
+		// exports, including a Babel/tsc __esModule marker even when it
+		// is not enumerable (node 22.20.0: ["__esModule","a","default"]).
+		named := map[string]goja.Value{"default": loaded}
+		if obj != nil {
+			for _, key := range obj.Keys() {
+				if key != "default" {
+					named[key] = obj.Get(key)
+				}
+			}
+			if slices.Contains(obj.GetOwnPropertyNames(), "__esModule") {
+				named["__esModule"] = obj.Get("__esModule")
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(named)) {
+			_ = ns.Set(key, named[key])
+		}
+	}
+	if err := resolve(ns); err != nil {
+		panic(err)
+	}
+	return vm.ToValue(p)
 }
 
 type dynamicImportError struct {

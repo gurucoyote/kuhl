@@ -150,9 +150,16 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 // requireFor returns the require() function a module in baseDir sees, with
 // resolve, cache and main as in Node.
 func (m *moduleSystem) requireFor(baseDir string) goja.Value {
+	return m.requireForMode(baseDir, false)
+}
+
+// requireForMode is requireFor, with importConditions for the require calls
+// esbuild puts in an ES module for its static imports: node resolves those
+// with the "import" condition, not "require".
+func (m *moduleSystem) requireForMode(baseDir string, importConditions bool) goja.Value {
 	req := m.rt.ToValue(func(call goja.FunctionCall) goja.Value {
 		id := call.Argument(0).String()
-		v, err := m.load(id, baseDir)
+		v, err := m.loadMode(id, baseDir, importConditions)
 		if err != nil {
 			panic(moduleNotFound(m.rt, id, err))
 		}
@@ -237,10 +244,14 @@ func (c moduleCache) Keys() []string {
 // load resolves id the way Node's loader does: core modules first, then a path
 // relative to baseDir, then node_modules walking up to the root.
 func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
+	return m.loadMode(id, baseDir, false)
+}
+
+func (m *moduleSystem) loadMode(id, baseDir string, importConditions bool) (goja.Value, error) {
 	if v, ok := m.coreModule(id); ok {
 		return v, nil
 	}
-	resolved, err := m.resolve(id, baseDir)
+	resolved, err := m.resolveMode(id, baseDir, importConditions)
 	if err != nil {
 		return nil, err
 	}
@@ -249,6 +260,10 @@ func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
 
 // resolve finds the file a non-core id names, without running it.
 func (m *moduleSystem) resolve(id, baseDir string) (string, error) {
+	return m.resolveMode(id, baseDir, false)
+}
+
+func (m *moduleSystem) resolveMode(id, baseDir string, importConditions bool) (string, error) {
 	if isPathSpecifier(id) {
 		p := id
 		if !filepath.IsAbs(p) {
@@ -274,13 +289,13 @@ func (m *moduleSystem) resolve(id, baseDir string) (string, error) {
 	dirs = append(dirs, m.global...)
 	for _, dir := range dirs {
 		pkgDir := filepath.Join(dir, pkgName)
-		if resolved, ok := resolvePackageDir(pkgDir, sub); ok {
+		if resolved, ok := resolvePackageDirMode(pkgDir, sub, importConditions); ok {
 			return resolved, nil
 		}
 		// Nothing resolved: explain why, so a closed "exports" map does not
 		// surface as a plain "not found". The nearest package directory wins
 		// even then - Node does not keep looking further up.
-		if err := diagnosePackage(pkgDir, pkgName, sub); err != nil {
+		if err := diagnosePackageMode(pkgDir, pkgName, sub, importConditions); err != nil {
 			return "", err
 		}
 	}
@@ -295,6 +310,10 @@ func (m *moduleSystem) resolve(id, baseDir string) (string, error) {
 // rewrites ES modules to CommonJS, so the old "only offers ES modules" advice
 // would be wrong.
 func diagnosePackage(pkgDir, pkgName, sub string) error {
+	return diagnosePackageMode(pkgDir, pkgName, sub, false)
+}
+
+func diagnosePackageMode(pkgDir, pkgName, sub string, importMode bool) error {
 	fi, err := os.Stat(pkgDir)
 	if err != nil || !fi.IsDir() {
 		return nil
@@ -302,7 +321,7 @@ func diagnosePackage(pkgDir, pkgName, sub string) error {
 	// A package that lists "exports" answers only for the paths it names;
 	// loading the file anyway hides the package's boundary.
 	if pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json")); ok && pkg.Exports != nil {
-		target, exported := resolveExports(pkg.Exports, sub)
+		target, exported := resolveExportsMode(pkg.Exports, sub, importMode)
 		if !exported {
 			return &notExportedError{pkg: pkgName, sub: sub}
 		}
@@ -390,14 +409,14 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 	// spells the slash as an underscore and the module name keeps Node's form.
 	if file, ok := slashedModules[name]; ok {
 		if src, ok := embeddedModule(file); ok {
-			if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {
+			if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src), false); err == nil {
 				m.coreSeen[name] = v
 				return v, true
 			}
 		}
 	}
 	if src, ok := embeddedModule(name); ok {
-		if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src)); err == nil {
+		if v, err := m.runModule("node:internal/"+name, "internal/"+name+".js", "internal", []byte(src), false); err == nil {
 			m.coreSeen[name] = v
 			return v, true
 		}
@@ -424,14 +443,14 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := m.runModule(absPath, absPath, filepath.Dir(absPath), code)
+	v, err := m.runModule(absPath, absPath, filepath.Dir(absPath), code, esm)
 	if err != nil && !esm && undeclaredESM(absPath, src, err) {
 		res := transformESM(absPath, src)
 		if res.err != nil {
 			return nil, res.err
 		}
 		esm = true
-		v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), res.code)
+		v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), res.code, true)
 	}
 	if err != nil {
 		return nil, err
@@ -479,12 +498,25 @@ var cjsFallbackTransform = transformCJSFallback
 
 // compileModule wraps a module body in its function and compiles it.
 func compileModule(key, filename string, src []byte) (*goja.Program, error) {
+	return compileModuleAs(key, filename, src, false)
+}
+
+// compileModuleAs is compileModule with the module format known. An ES module
+// does not get CommonJS's __filename and __dirname parameters: node does not
+// define them there, and code that declares its own (SvelteKit's chunks do,
+// from import.meta.url) would clash with a parameter of the same name.
+func compileModuleAs(key, filename string, src []byte, esm bool) (*goja.Program, error) {
 	embedded := strings.HasPrefix(key, "node:internal/")
 	if p, ok := embeddedPrograms.Load(key); ok && embedded {
 		return p.(*goja.Program), nil
 	}
 	wrap := func(body string) string {
-		return rewriteDynamicImport("(function (exports, require, module, __filename, __dirname) {" + body + "\n})")
+		if esm {
+			return rewriteDynamicImport("(function (exports, require, module, __kuhlDir) {" +
+				" var __kuhlImport = __kuhlImportFor(__kuhlDir);" + body + "\n})")
+		}
+		return rewriteDynamicImport("(function (exports, require, module, __filename, __dirname) {" +
+			" var __kuhlImport = __kuhlImportFor(__dirname);" + body + "\n})")
 	}
 	body := stripShebang(string(src))
 	prog, err := goja.Compile(filename, wrap(body), false)
@@ -509,7 +541,7 @@ func compileModule(key, filename string, src []byte) (*goja.Program, error) {
 // runModule executes one module body. Both a file and an embedded module go
 // through here, so the __filename/__dirname and the require they see are the
 // same no matter where the source came from.
-func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Value, error) {
+func (m *moduleSystem) runModule(key, filename, dir string, src []byte, esm bool) (goja.Value, error) {
 	mod := m.rt.NewObject()
 	exports := m.rt.NewObject()
 	_ = mod.Set("exports", exports)
@@ -531,7 +563,7 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Va
 		return v, nil
 	}
 
-	prog, perr := compileModule(key, filename, src)
+	prog, perr := compileModuleAs(key, filename, src, esm)
 	if perr != nil {
 		delete(m.cache, key)
 		return nil, perr
@@ -546,8 +578,14 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte) (goja.Va
 		delete(m.cache, key)
 		return nil, errModuleNotFound
 	}
-	if _, cerr := fn(exports, exports, m.requireFor(dir), mod,
-		m.rt.ToValue(filename), m.rt.ToValue(dir)); cerr != nil {
+	var cerr error
+	if esm {
+		_, cerr = fn(exports, exports, m.requireForMode(dir, true), mod, m.rt.ToValue(dir))
+	} else {
+		_, cerr = fn(exports, exports, m.requireFor(dir), mod,
+			m.rt.ToValue(filename), m.rt.ToValue(dir))
+	}
+	if cerr != nil {
 		delete(m.cache, key)
 		return nil, cerr
 	}

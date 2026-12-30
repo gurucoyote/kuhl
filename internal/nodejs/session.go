@@ -136,7 +136,7 @@ func (s *Session) RunBlock(name, src string) (goja.Value, error) {
 		filename = filepath.Join(s.opts.Dir, name)
 	}
 
-	wrapped := "(function () {" + stripShebang(src) + "\n})"
+	wrapped := "(function () { var __kuhlImport = __kuhlImportFor(__dirname);" + stripShebang(src) + "\n})"
 	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
 	if err != nil {
 		return nil, err

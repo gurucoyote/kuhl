@@ -50,8 +50,15 @@ func splitSpecifier(id string) (pkg, sub string) {
 
 // resolveExports applies the "exports" field to a subpath ("." for the package
 // itself). Conditions are evaluated for CommonJS: "require" wins over "node",
-// "import" is never taken, because nothing here can execute an ES module.
+// "import" is never taken there, because require() in Node (even for ES
+// modules) does not take it. An ES module's import does - see
+// resolveExportsMode - and packages such as SvelteKit's adapters list only
+// "import".
 func resolveExports(exp any, sub string) (string, bool) {
+	return resolveExportsMode(exp, sub, false)
+}
+
+func resolveExportsMode(exp any, sub string, importMode bool) (string, bool) {
 	switch v := exp.(type) {
 	case string:
 		if sub != "." {
@@ -59,7 +66,7 @@ func resolveExports(exp any, sub string) (string, bool) {
 		}
 		return v, true
 	case []any:
-		return firstTarget(v)
+		return firstTargetMode(v, importMode)
 	case map[string]any:
 		subpaths, conditions := splitExportMap(v)
 		if subpaths != nil {
@@ -67,30 +74,34 @@ func resolveExports(exp any, sub string) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			return resolveTarget(target)
+			return resolveTargetMode(target, importMode)
 		}
-		return resolveTarget(conditions)
+		return resolveTargetMode(conditions, importMode)
 	}
 	return "", false
 }
 
 // resolveTarget resolves one value found in the exports field, after the
 // subpath has already been matched.
-func resolveTarget(v any) (string, bool) {
+func resolveTarget(v any) (string, bool) { return resolveTargetMode(v, false) }
+
+func resolveTargetMode(v any, importMode bool) (string, bool) {
 	switch t := v.(type) {
 	case string:
 		return t, true
 	case []any:
-		return firstTarget(t)
+		return firstTargetMode(t, importMode)
 	case map[string]any:
-		return pickCondition(t)
+		return pickConditionMode(t, importMode)
 	}
 	return "", false
 }
 
-func firstTarget(list []any) (string, bool) {
+func firstTarget(list []any) (string, bool) { return firstTargetMode(list, false) }
+
+func firstTargetMode(list []any, importMode bool) (string, bool) {
 	for _, item := range list {
-		if target, ok := resolveTarget(item); ok {
+		if target, ok := resolveTargetMode(item, importMode); ok {
 			return target, true
 		}
 	}
@@ -159,14 +170,21 @@ func withStar(target any, star string) any {
 // does kuhl. "default" is fine - a "type": "module" file reached that way is
 // rewritten to CommonJS before it runs.
 var conditionOrder = []string{"require", "node", "default"}
+var importConditionOrder = []string{"import", "node", "default"}
 
-func pickCondition(m map[string]any) (string, bool) {
-	for _, name := range conditionOrder {
+func pickCondition(m map[string]any) (string, bool) { return pickConditionMode(m, false) }
+
+func pickConditionMode(m map[string]any, importMode bool) (string, bool) {
+	order := conditionOrder
+	if importMode {
+		order = importConditionOrder
+	}
+	for _, name := range order {
 		v, ok := m[name]
 		if !ok {
 			continue
 		}
-		if target, ok := resolveTarget(v); ok {
+		if target, ok := resolveTargetMode(v, importMode); ok {
 			return target, true
 		}
 	}
@@ -191,9 +209,13 @@ func targetInside(root, target string) bool {
 // resolvePackageDir maps a subpath inside one package directory to a file,
 // honouring "exports" first and falling back to the file/directory rules.
 func resolvePackageDir(root string, sub string) (string, bool) {
+	return resolvePackageDirMode(root, sub, false)
+}
+
+func resolvePackageDirMode(root string, sub string, importMode bool) (string, bool) {
 	pkg, ok := readPackageJSON(filepath.Join(root, "package.json"))
 	if ok && pkg.Exports != nil {
-		if target, ok := resolveExports(pkg.Exports, sub); ok && targetInside(root, target) {
+		if target, ok := resolveExportsMode(pkg.Exports, sub, importMode); ok && targetInside(root, target) {
 			p := filepath.Join(root, target)
 			if found, ok := resolveAsFileOrDirectory(p); ok {
 				return found, true
