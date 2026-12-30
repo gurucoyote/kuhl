@@ -123,6 +123,10 @@ type moduleSystem struct {
 	// import() can tell one from a CommonJS exports object. Per runtime: a
 	// process-wide set would keep every Session that loaded ESM alive.
 	esmNamespaces map[*goja.Object]bool
+	// esmRecords and esmStack belong to esmgraph.go: the ES modules read but
+	// not run, or running asynchronously, and the evaluation in progress.
+	esmRecords map[string]*esmRecord
+	esmStack   []*esmRecord
 }
 
 func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSystem {
@@ -134,6 +138,7 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 		main:     goja.Undefined(),
 
 		esmNamespaces: make(map[*goja.Object]bool),
+		esmRecords:    make(map[string]*esmRecord),
 	}
 	ms.cacheObj = rt.NewDynamicObject(moduleCache{ms})
 	installDynamicImportStub(rt, ms)
@@ -429,28 +434,32 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 	return v, true
 }
 
-func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
+func (m *moduleSystem) loadFile(absPath string) (v goja.Value, err error) {
 	if mod, ok := m.cache[absPath]; ok {
 		return mod.Get("exports"), nil
 	}
+	defer func() {
+		if err != nil {
+			m.dropESM(func(r *esmRecord) bool { return !r.async })
+		}
+	}()
 	src, err := os.ReadFile(absPath)
 	if err != nil {
 		return nil, err
 	}
 	// An ES module is rewritten to CommonJS before it runs; require() of a
 	// modern package then behaves like Node's require(esm).
-	code, esm, err := toCommonJS(absPath, src)
+	code, esm, err := m.toCommonJS(absPath, src)
 	if err != nil {
 		return nil, err
 	}
-	v, err := m.runModule(absPath, absPath, filepath.Dir(absPath), code, esm)
+	v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), code, esm)
 	if err != nil && !esm && undeclaredESM(absPath, src, err) {
-		res := transformESM(absPath, src)
-		if res.err != nil {
-			return nil, res.err
+		if code, err = m.linkESM(absPath, src); err != nil {
+			return nil, err
 		}
 		esm = true
-		v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), res.code, true)
+		v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), code, true)
 	}
 	if err != nil {
 		return nil, err

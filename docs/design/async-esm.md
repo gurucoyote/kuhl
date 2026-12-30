@@ -1,7 +1,40 @@
 # Async ESM: Top-Level-await und Modulgraph (Entwurf)
 
-Status: entschieden am 30.12.2026, Umsetzung offen (kuhl-d9g).
-Messprojekt: `examples/async-esm/`.
+Status: entschieden und umgesetzt am 30.12.2026 (kuhl-d9g), Code in
+`internal/nodejs/esmgraph.go`. Messprojekt: `examples/async-esm/`.
+
+## Umgesetzt: was anders ist als im Entwurf
+
+Der Entwurf unten bleibt als Begründung stehen. Wo er abweicht, gilt dies:
+
+- Transform: weder eigener Scanner noch Parser-Abhängigkeit. esbuild mit
+  `Format: ESModule` gibt jede Import- und Export-Anweisung als eigene Anweisung
+  am Zeilenanfang aus und sammelt die Exporte in einer `export { ... }`-Liste;
+  Template-Strings werden dabei gesenkt, also reicht kein String über eine Zeile.
+  Der zweite Lauf ersetzt importierte Namen über `Define` durch einen Zugriff auf
+  den Namensraum (`b` wird `__kuhlNs.m0.a`). esbuild beachtet dabei die
+  Geltungsbereiche; „lokale Bindungen“ wie im Entwurf wären Kopien und nicht
+  live.
+- Zyklen: ein statischer Zyklus mit TLA ist kein Deadlock. Node 22.20.0 wertet
+  ihn aus, weil ein Modul nicht auf eines wartet, das im selben Zyklus über ihm
+  steht. Hängen bleibt nur ein `await import()` auf ein Modul, das auf den
+  Aufrufer wartet; Node und kuhl enden dann mit Exitcode 13 und einer Warnung.
+- Nur Graphen mit TLA nehmen den neuen Weg. Ob einer dabei ist, steht vor dem
+  ersten Modulbody fest; die gelesenen Module laufen danach ohne zweites
+  Umschreiben.
+- Session.RunBlock brauchte keine Änderung: ein Block, der `import()`
+  zurückgibt, wurde schon abgewartet.
+
+Grenzen:
+
+- Importiert ein TLA-Graph einen Namen, den ein Modul nicht exportiert, kommt der
+  SyntaxError wie in Node vor dem ersten Body. Ausnahme: Das Modul reicht mit
+  `export * from` ein CommonJS-Modul weiter; dann erst nach dessen Laden. Fehlende
+  Namen aus CommonJS- und Kernmodulen sind `undefined`, wie bisher.
+- Eine `.js`-Datei ohne `"type"`, die `module.exports` in einem String nennt,
+  kein `import` oder `export` am Zeilenanfang hat und trotzdem TLA benutzt, gilt
+  beim statischen Import als CommonJS; dann hilft der Name `.mjs`.
+- thule-turnier als Realprobe steht noch aus.
 
 ## Anlass
 

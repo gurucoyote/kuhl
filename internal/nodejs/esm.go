@@ -5,8 +5,8 @@ package nodejs
 // module path. That is what Node 22+ does natively, so require() of a modern
 // package keeps working.
 //
-// What this is not: a module graph with live bindings. Cycles and top-level
-// await are refused with a message instead of being half-supported.
+// A module graph with top-level await cannot run that way; esmgraph.go has the
+// asynchronous path for import() and the entry script.
 
 import (
 	"encoding/json"
@@ -26,6 +26,7 @@ import (
 type esmError struct {
 	text string
 	code string
+	rec  *esmRecord // with ERR_REQUIRE_ASYNC_MODULE: the module, for import()
 }
 
 func (e *esmError) Error() string { return e.text }
@@ -104,7 +105,7 @@ func hasESMSyntax(absPath string, src []byte) bool {
 // reports whether it was an ES module. A .js file whose format nobody declared
 // comes back unchanged: only when goja cannot parse it is undeclaredESM asked,
 // so ordinary files never pay for a second parser.
-func toCommonJS(absPath string, src []byte) (code []byte, esm bool, err error) {
+func (m *moduleSystem) toCommonJS(absPath string, src []byte) (code []byte, esm bool, err error) {
 	esm, known := declaredFormat(absPath)
 	ts := isTypeScript(absPath)
 	if ts && !known {
@@ -112,8 +113,8 @@ func toCommonJS(absPath string, src []byte) (code []byte, esm bool, err error) {
 	}
 	switch {
 	case esm:
-		res := transformESM(absPath, src)
-		return res.code, true, res.err
+		code, err := m.linkESM(absPath, src)
+		return code, true, err
 	case ts:
 		code, err := transformCJSFallback(absPath, src)
 		if err != nil {
@@ -141,41 +142,49 @@ func undeclaredESM(absPath string, src []byte, err error) bool {
 // (page.evaluate) then fails there: "__spreadValues is not defined".
 var nativeSyntax = map[string]bool{"object-rest-spread": true}
 
-// transformESM rewrites one ES module to CommonJS.
-func transformESM(absPath string, src []byte) esmTransformResult {
-	// import.meta is a module-level value node always fills in; esbuild would
-	// otherwise replace it with an empty object. url is what packages read
-	// (new URL('../package.json', import.meta.url)); filename and dirname are
-	// node's own additions.
+// importMetaDefine fills in import.meta, a module-level value node always has;
+// esbuild would otherwise replace it with an empty object. url is what packages
+// read (new URL('../package.json', import.meta.url)); filename and dirname are
+// node's own additions.
+func importMetaDefine(absPath string) map[string]string {
 	meta, _ := json.Marshal(map[string]string{
 		"url":      fileURL(absPath),
 		"filename": absPath,
 		"dirname":  filepath.Dir(absPath),
 	})
+	return map[string]string{"import.meta": string(meta)}
+}
+
+// transformError is esbuild's first error with the file and line, or nil.
+func transformError(absPath string, errs []api.Message) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	text := errs[0].Text
+	if loc := errs[0].Location; loc != nil {
+		text = text + " (" + absPath + ":" + itoaLocal(loc.Line) + ")"
+	}
+	return &esmError{text: text, code: "ERR_ESM_TRANSFORM"}
+}
+
+// transformESM rewrites one ES module to CommonJS.
+func transformESM(absPath string, src []byte) esmTransformResult {
 	res := api.Transform(string(src), api.TransformOptions{
 		Loader:     loaderFor(absPath),
 		Format:     api.FormatCommonJS,
 		Target:     api.ES2017,
 		Supported:  nativeSyntax,
-		Define:     map[string]string{"import.meta": string(meta)},
+		Define:     importMetaDefine(absPath),
 		Sourcefile: absPath,
 		// As below: a trace names the lines of the file, not of the rewrite.
 		Sourcemap:      api.SourceMapInline,
 		SourcesContent: api.SourcesContentExclude,
 	})
-	if len(res.Errors) > 0 {
-		msg := res.Errors[0]
-		text := msg.Text
-		if msg.Location != nil {
-			text = text + " (" + absPath + ":" + itoaLocal(msg.Location.Line) + ")"
+	if err := transformError(absPath, res.Errors); err != nil {
+		if strings.Contains(strings.ToLower(res.Errors[0].Text), "top-level await") {
+			err = &esmError{text: asyncESMText, code: "ERR_REQUIRE_ASYNC_MODULE"}
 		}
-		if strings.Contains(strings.ToLower(text), "top-level await") {
-			return esmTransformResult{err: &esmError{
-				text: "require() cannot be used on an ESM graph with top-level await. Use import() instead.",
-				code: "ERR_REQUIRE_ASYNC_MODULE",
-			}}
-		}
-		return esmTransformResult{err: &esmError{text: text, code: "ERR_ESM_TRANSFORM"}}
+		return esmTransformResult{err: err}
 	}
 	if len(res.Warnings) > 0 {
 		// Warnings are not fatal; they go to stderr so a rewrite is never silent.

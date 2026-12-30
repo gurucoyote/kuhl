@@ -701,8 +701,12 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   ein fehlendes Modul kommt als `ERR_MODULE_NOT_FOUND`). Dateien mit
   `import` als Anweisung laufen auf demselben Weg, auch als Startskript und auch
   ohne `"type": "module"`: dann entscheidet wie bei Node die Syntax. `.ts`,
-  `.mts` und `.cts` laden direkt, Typen werden gelöscht, nicht geprüft. Was
-  fehlt: Top-level await und `import.meta`; native addons;
+  `.mts` und `.cts` laden direkt, Typen werden gelöscht, nicht geprüft.
+  Top-Level-await läuft im Startskript, in statischen Importen und über
+  `import()`; `require()` eines solchen Graphen sagt wie Node
+  `ERR_REQUIRE_ASYNC_MODULE`, ein await, das nie fertig wird, endet mit Exit 13
+  (`docs/design/async-esm.md`, Probe in `examples/async-esm`).
+- native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht: `WebSocket` gibt es als
   Client (Binärdaten als Blob oder ArrayBuffer nach `binaryType`; Events sind
@@ -794,11 +798,6 @@ Vorher gab es immer nur die rohen Bytes zurück.
 
 ### Groß
 
-- Top-Level-await und `import.meta`. Heute läuft ein ES-Modul nach Umschreiben
-  auf CommonJS. Weg: ein Modulgraph mit Link- und
-  Evaluate-Phase, Top-Level-await über die Promise-Maschine, die `fetch` schon
-  benutzt (Keep-Timer hält den Loop). Das ist der größte Gewinn, weil immer
-  mehr Pakete nur noch so laden, und der größte Aufwand: Wochen, nicht Tage.
 - Echte Threads: `worker_threads` hat die Namen, `new Worker` und
   `postMessageToThread` sagen ab; `cluster` fehlt ganz; `MessageChannel` gibt
   es ohne Threads. Weg: ein Worker als zweite goja-Runtime in einer Goroutine

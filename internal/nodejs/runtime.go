@@ -137,6 +137,10 @@ func Run(opts Options) (code int) {
 		switch f := host.failed().(type) {
 		case nil:
 			code = proc.exitCode
+			if proc.main != nil && proc.main.State() == goja.PromiseStatePending && code == 0 {
+				fmt.Fprintln(opts.Stderr, "Warning: Detected unsettled top-level await in", opts.Filename)
+				code = 13
+			}
 		case exitSignal:
 			code = f.code
 		case handlerFailure:
@@ -233,18 +237,24 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	var err error
 	isFile := !strings.HasPrefix(filename, "[")
 	if isFile {
-		src, esm, err = toCommonJS(filename, src)
+		src, esm, err = modules.toCommonJS(filename, src)
 	}
 	var prog *goja.Program
 	if err == nil {
 		prog, err = compile(src, esm)
 	}
 	if err != nil && isFile && !esm && undeclaredESM(filename, src, err) {
-		res := transformESM(filename, src)
-		if err = res.err; err == nil {
+		if src, err = modules.linkESM(filename, src); err == nil {
 			esm = true
-			prog, err = compile(res.code, true)
+			prog, err = compile(src, true)
 		}
+	}
+	if e, ok := err.(*esmError); ok && e.rec != nil {
+		// Top-level await: the loop runs the module. A rejection nobody
+		// handles ends the run with code 1, as for any other promise.
+		delete(modules.cache, filename)
+		host.guard(func() { proc.main = modules.importESM(e.rec) })
+		return 0, proc
 	}
 	if err != nil {
 		report(opts.Stderr, vm, err)

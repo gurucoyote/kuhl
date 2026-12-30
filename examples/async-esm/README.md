@@ -29,8 +29,7 @@ Im Verzeichnis `examples/async-esm`:
     node main.mjs | diff -u expected-main.txt -
     node require-esm.cjs | diff -u expected-require.txt -
 
-Gegen kuhl, sobald der async-ESM-Pfad steht (heute erwartet `main.mjs`
-noch die TLA-Fehlermeldung des Loaders):
+Gegen kuhl:
 
     ../../bin/kuhl main.mjs | diff -u expected-main.txt -
     ../../bin/kuhl require-esm.cjs | diff -u expected-require.txt -
@@ -53,8 +52,6 @@ Erwartete Ausgabe von `require-esm.cjs`:
 
     require ERR_REQUIRE_ASYNC_MODULE
 
-Vor der Umsetzung von kuhl-d9g liefert `node` diese Ausgaben, während
-`kuhl main.mjs` mit `ERR_REQUIRE_ASYNC_MODULE` beziehungsweise der
-esbuild-Meldung zu Top-Level-await abbricht. Nach der Umsetzung müssen beide
-Befehle dieselbe Ausgabe liefern wie `node`; der `require`-Fall bleibt in
-beiden Laufzeiten ein Fehler mit demselben Code.
+Bis kuhl 0.8.0 brach `kuhl main.mjs` mit `ERR_REQUIRE_ASYNC_MODULE` ab; seit
+kuhl-d9g liefern beide Laufzeiten dieselbe Ausgabe. Der `require`-Fall bleibt in
+beiden ein Fehler mit demselben Code. `TestTopLevelAwaitProbe` prüft das.

@@ -28,9 +28,8 @@ const dynamicImportName = "__kuhlImport"
 // import() resolves through the loader: a core module or a package that loads
 // already loads the same way for both, and the result is shaped like a module
 // namespace ({ default: exports, ...named }, keys sorted as node lists them);
-// ms tells an ES module's namespace from CommonJS exports. What it is not is
-// an ES module graph - import() of a file with its own bindings still goes
-// through the require path, and a top-level await in it is refused.
+// ms tells an ES module's namespace from CommonJS exports. A module graph with
+// top-level await goes through importESM instead (esmgraph.go).
 //
 // Every module gets its own __kuhlImport bound to its directory (see the
 // wrapper in compileModule), so a relative specifier resolves against the
@@ -115,16 +114,7 @@ func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
 			return
 		}
 		settled = true
-		// node answers a failed import() with ERR_MODULE_NOT_FOUND where
-		// require() says MODULE_NOT_FOUND; the message stays the one the
-		// loader wrote.
-		if reason != nil && !goja.IsUndefined(reason) && !goja.IsNull(reason) {
-			if obj, ok := reason.(*goja.Object); ok {
-				if c := obj.Get("code"); c != nil && !goja.IsUndefined(c) && c.String() == "MODULE_NOT_FOUND" {
-					_ = obj.Set("code", "ERR_MODULE_NOT_FOUND")
-				}
-			}
-		}
+		importCode(reason)
 		if err := reject(reason); err != nil {
 			panic(err)
 		}
@@ -154,6 +144,9 @@ func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
 		}
 		loaded, loadErr = ms.loadMode(importTarget(spec), dir, true)
 	}()
+	if e, ok := loadErr.(*esmError); ok && e.rec != nil {
+		return vm.ToValue(ms.importESM(e.rec))
+	}
 	if loadErr != nil {
 		// A failed require answers with an error, not a panic: a promise that
 		// is neither resolved nor rejected would hang forever.
@@ -167,6 +160,33 @@ func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
 	if loaded == nil {
 		return vm.ToValue(p)
 	}
+	if err := resolve(ms.importNamespace(loaded)); err != nil {
+		panic(err)
+	}
+	return vm.ToValue(p)
+}
+
+// importCode corrects the code of a failed import: node answers import() with
+// ERR_MODULE_NOT_FOUND where require() says MODULE_NOT_FOUND; the message stays
+// the one the loader wrote.
+func importCode(reason goja.Value) {
+	if obj, ok := reason.(*goja.Object); ok {
+		if c := obj.Get("code"); c != nil && !goja.IsUndefined(c) && c.String() == "MODULE_NOT_FOUND" {
+			_ = obj.Set("code", "ERR_MODULE_NOT_FOUND")
+		}
+	}
+}
+
+// importError is moduleNotFound for an import.
+func importError(vm *goja.Runtime, spec string, cause error) *goja.Object {
+	obj := moduleNotFound(vm, spec, cause)
+	importCode(obj)
+	return obj
+}
+
+// importNamespace is what an import sees of a module that loaded synchronously.
+func (ms *moduleSystem) importNamespace(loaded goja.Value) *goja.Object {
+	vm := ms.rt
 	ns := vm.NewObject()
 	obj, _ := loaded.(*goja.Object)
 	if obj != nil && ms.esmNamespaces[obj] {
@@ -199,10 +219,7 @@ func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
 			_ = ns.Set(key, named[key])
 		}
 	}
-	if err := resolve(ns); err != nil {
-		panic(err)
-	}
-	return vm.ToValue(p)
+	return ns
 }
 
 type dynamicImportError struct {

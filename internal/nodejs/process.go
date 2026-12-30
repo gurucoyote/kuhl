@@ -47,6 +47,8 @@ type processState struct {
 	// exitCode is process.exitCode. It lives in Go because the event loop
 	// outlives execute: a timer may set it long after the script body is done.
 	exitCode int
+	// main is the evaluation of an entry script with top-level await, else nil.
+	main *goja.Promise
 	// sig holds the signal and exit handlers (process_signals.go).
 	sig *signalSet
 }
