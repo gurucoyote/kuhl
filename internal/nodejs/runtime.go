@@ -221,16 +221,7 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	// The main script runs in a module scope, like every required file: a
 	// top-level var must not become a global the next module can read.
 	compile := func(src []byte, esm bool) (*goja.Program, error) {
-		var wrapped string
-		if esm {
-			wrapped = "(function (exports, require, module, __kuhlMeta) {" + esmPrologue +
-				stripShebang(string(src)) + "\n})"
-		} else {
-			wrapped = "(function (exports, require, module, __filename, __dirname) {" +
-				" var __kuhlImport = __kuhlImportFor(__dirname);" +
-				stripShebang(string(src)) + "\n})"
-		}
-		return goja.Compile(filename, rewriteDynamicImport(wrapped), false)
+		return compileModuleAs(filename, filename, src, esm)
 	}
 	src, esm := []byte(opts.Source), false
 	var err error
