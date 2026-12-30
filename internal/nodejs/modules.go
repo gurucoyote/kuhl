@@ -199,10 +199,6 @@ func (m *moduleSystem) requireForMode(baseDir string, importConditions bool) goj
 		for _, base := range bases {
 			var resolved string
 			if resolved, err = m.resolve(id, absPath(base)); err == nil {
-				// node resolves symlinks unless --preserve-symlinks is set.
-				if real, rerr := filepath.EvalSymlinks(resolved); rerr == nil {
-					resolved = real
-				}
 				return m.rt.ToValue(resolved)
 			}
 		}

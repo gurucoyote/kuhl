@@ -44,5 +44,5 @@ for (const spec of ['file:///a%2Fb.mjs', 'http://127.0.0.1/x.mjs', './none.mjs']
 for (const p of ['/a b/#?%x/é', '/a/b/', "/[x]{y}^`~!$&'()*+,;=:@"]) console.log(new URL(pathToFileURL(p)).pathname.replace(/^\/[A-Za-z]:/, ''));
 for (const u of ['http://a/', 'file:///a%2Fb', 'nix']) await show(u, () => fileURLToPath(u));
 console.log(fs.readFileSync(new URL('sub.txt', base), 'utf8'), fileURLToPath(new URL('sub.txt', base)) === path.join(root, 'sub.txt'));
-console.log(createRequire(new URL('use.mjs', base)).resolve('./count.cjs') === path.join(fs.realpathSync(root), 'count.cjs'));
+console.log(fs.realpathSync(createRequire(new URL('use.mjs', base)).resolve('./count.cjs')) === path.join(fs.realpathSync(root), 'count.cjs'));
 fs.rmSync(root, { recursive: true });
