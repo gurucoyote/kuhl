@@ -10,9 +10,8 @@ package nodejs
 //     Module(bytes) / Instance(module, imports) constructors.
 //   - Module/Instance/Memory prototypes so instanceof holds, and the
 //     CompileError/LinkError/RuntimeError classes.
-//   - Exported functions, an exported linear memory and exported globals.
-//     Tables and global imports, and the WebAssembly.Global constructor, are
-//     not modelled.
+//   - Exported functions, an exported linear memory, exported globals and
+//     WebAssembly.Global. Tables and imported globals are not modelled.
 //   - WASI is not wired; a module importing wasi_snapshot_preview1 fails with a
 //     LinkError naming the missing import.
 //   - compileStreaming/instantiateStreaming live in js/web-api.js: they await
@@ -213,31 +212,81 @@ func (e *wasmEnv) wasmRejected(v goja.Value) goja.Value {
 	return e.rt.ToValue(p)
 }
 
+// wasmGlobal is the value behind a WebAssembly.Global: a variable of an
+// instance, or one of its own when a script constructed it.
+type wasmGlobal struct {
+	valueType api.ValueType
+	get       func() uint64
+	set       func(uint64) // nil when immutable
+}
+
 func (e *wasmEnv) wrapWasmGlobal(g api.Global) *goja.Object {
-	o := e.rt.NewObject()
+	handle := &wasmGlobal{valueType: g.Type(), get: g.Get}
+	if mutable, ok := g.(api.MutableGlobal); ok {
+		handle.set = mutable.Set
+	}
+	return e.newWasmGlobal(handle)
+}
+
+func (e *wasmEnv) newWasmGlobal(g *wasmGlobal) *goja.Object {
+	o := e.rt.ToValue(g).(*goja.Object)
 	_ = o.SetPrototype(e.globalProto)
-	_ = o.DefineDataPropertySymbol(goja.SymToStringTag, e.rt.ToValue("WebAssembly.Global"), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_TRUE)
-	mutable, _ := g.(api.MutableGlobal)
-	e.accessorWithSetter(o, "value",
-		func() goja.Value { return e.fromWasmValue(g.Get(), g.Type()) },
-		func(v goja.Value) {
-			if mutable == nil {
-				panic(e.rt.NewTypeError("WebAssembly.Global.value: the global is immutable"))
-			}
-			mutable.Set(e.toWasmValue(v, g.Type()))
-		})
 	return o
+}
+
+func (e *wasmEnv) constructWasmGlobal(call goja.ConstructorCall) *goja.Object {
+	desc, ok := call.Argument(0).(*goja.Object)
+	if !ok {
+		panic(e.rt.NewTypeError("WebAssembly.Global(): Argument 0 must be a global descriptor"))
+	}
+	types := map[string]api.ValueType{"i32": api.ValueTypeI32, "i64": api.ValueTypeI64, "f32": api.ValueTypeF32, "f64": api.ValueTypeF64}
+	valueType, ok := types[propString(desc, "value")]
+	if !ok {
+		panic(e.rt.NewTypeError("WebAssembly.Global(): Descriptor property 'value' must be a WebAssembly type"))
+	}
+	var raw uint64
+	if v := call.Argument(1); !goja.IsUndefined(v) {
+		raw = e.toWasmValue(v, valueType)
+	}
+	g := &wasmGlobal{valueType: valueType, get: func() uint64 { return raw }}
+	if truthy(desc.Get("mutable")) {
+		g.set = func(v uint64) { raw = v }
+	}
+	return e.newWasmGlobal(g)
+}
+
+// installWasmGlobal puts value and valueOf on the prototype, where a subclass
+// and a property listing expect them.
+func (e *wasmEnv) installWasmGlobal(o *goja.Object) {
+	of := func(this goja.Value) *wasmGlobal {
+		if obj, ok := this.(*goja.Object); ok {
+			if g, ok := obj.Export().(*wasmGlobal); ok {
+				return g
+			}
+		}
+		panic(e.rt.NewTypeError("WebAssembly.Global.value: Receiver is not a WebAssembly.Global"))
+	}
+	read := func(call goja.FunctionCall) goja.Value {
+		g := of(call.This)
+		return e.fromWasmValue(g.get(), g.valueType)
+	}
+	write := func(call goja.FunctionCall) goja.Value {
+		g := of(call.This)
+		if g.set == nil {
+			panic(e.rt.NewTypeError("set WebAssembly.Global.value: Can't set the value of an immutable global."))
+		}
+		g.set(e.toWasmValue(call.Argument(0), g.valueType))
+		return goja.Undefined()
+	}
+	_ = e.globalProto.DefineAccessorProperty("value", e.rt.ToValue(read), e.rt.ToValue(write), goja.FLAG_TRUE, goja.FLAG_TRUE)
+	_ = e.globalProto.Set("valueOf", read)
+	_ = e.globalProto.DefineDataPropertySymbol(goja.SymToStringTag, e.rt.ToValue("WebAssembly.Global"), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	o.Set("Global", e.classCtor("Global", e.globalProto, e.constructWasmGlobal))
 }
 
 func (e *wasmEnv) accessor(o *goja.Object, name string, get func() goja.Value) {
 	getter := e.rt.ToValue(func(goja.FunctionCall) goja.Value { return get() })
 	_ = o.DefineAccessorProperty(name, getter, nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
-}
-
-func (e *wasmEnv) accessorWithSetter(o *goja.Object, name string, get func() goja.Value, set func(goja.Value)) {
-	getter := e.rt.ToValue(func(goja.FunctionCall) goja.Value { return get() })
-	setter := e.rt.ToValue(func(call goja.FunctionCall) goja.Value { set(call.Argument(0)); return goja.Undefined() })
-	_ = o.DefineAccessorProperty(name, getter, setter, goja.FLAG_TRUE, goja.FLAG_TRUE)
 }
 
 func (e *wasmEnv) install() {
@@ -339,6 +388,8 @@ func (e *wasmEnv) installClassIdentity(o *goja.Object) {
 
 	memoryCtor := func(call goja.ConstructorCall) *goja.Object { return e.newWasmMemory(call) }
 	o.Set("Memory", e.classCtor("Memory", e.memoryProto, memoryCtor))
+
+	e.installWasmGlobal(o)
 
 	for _, name := range []string{"CompileError", "LinkError", "RuntimeError"} {
 		proto := e.rt.NewObject()
