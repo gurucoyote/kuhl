@@ -139,7 +139,7 @@ async function attempt(browser, test, sabotage) {
 }
 
 async function report(page, test, error, seen) {
-  const file = path.join(__dirname, 'results', test.name + '.txt');
+  const file = path.join(env.RESULTS_DIR || path.join(process.cwd(), 'results'), test.name + '.txt');
   const tree = await structure(page).catch((e) => `(${e.message.split('\n')[0]})`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, [`FAIL ${test.title}`, `Error: ${error}`, '', 'Seen in the browser:', ...(seen.length ? seen : ['nothing']), '', 'Structure of the page:', tree, ''].join('\n'));

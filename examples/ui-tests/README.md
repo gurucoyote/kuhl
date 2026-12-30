@@ -55,8 +55,9 @@ names the step. `sabotage` runs before the test and gets the same argument.
 3. The counter-check is red, and for the stated reason. A test that stays green
    while the app is broken is rejected.
 
-A red run writes `results/<test>.txt`: the error, console errors and failed
-requests, and the structure of the page.
+A red run writes `results/<test>.txt` in the current directory (`RESULTS_DIR`
+moves it): the error, console errors and failed requests, and the structure of
+the page.
 
 ## Page contents
 
