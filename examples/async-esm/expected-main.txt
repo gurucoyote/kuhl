@@ -1,0 +1,6 @@
+start
+ready ready
+config ready
+counter 0
+counter after 1
+dynamic dynamic ready

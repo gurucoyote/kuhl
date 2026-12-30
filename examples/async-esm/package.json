@@ -1,0 +1,9 @@
+{
+  "name": "kuhl-async-esm-probe",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node main.mjs"
+  }
+}
