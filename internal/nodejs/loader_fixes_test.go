@@ -44,10 +44,11 @@ func TestImportMetaValues(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "meta.mjs", `
 import { pathToFileURL } from "node:url";
+import path from "node:path";
 console.log(import.meta.url.endsWith("/meta.mjs"));
-console.log(import.meta.filename.endsWith("/meta.mjs"));
+console.log(path.basename(import.meta.filename) === "meta.mjs");
 console.log(import.meta.dirname.length > 0);
-console.log(new URL("./x.txt", import.meta.url).href === pathToFileURL(import.meta.dirname + "/x.txt").href);
+console.log(new URL("./x.txt", import.meta.url).href === pathToFileURL(path.join(import.meta.dirname, "x.txt")).href);
 console.log(new URL("../up.txt", import.meta.url).href.endsWith("/up.txt"));
 `)
 	r := run(t, dir, "meta.mjs")
