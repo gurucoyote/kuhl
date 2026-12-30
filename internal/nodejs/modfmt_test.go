@@ -2,6 +2,7 @@ package nodejs_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,5 +18,15 @@ func TestModuleFormatBySyntax(t *testing.T) {
 		"broken: refused\n"
 	if res.code != 0 || res.stdout != want {
 		t.Fatalf("exit %d, stderr %q, stdout:\n%s", res.code, res.stderr, res.stdout)
+	}
+}
+
+// TestESMTraceNamesTheSourceLine: the rewrite to CommonJS puts helpers in front
+// of the module, the trace still has to name the line in the file.
+func TestESMTraceNamesTheSourceLine(t *testing.T) {
+	dir := filepath.Join(testdata, "modfmt")
+	res := run(t, dir, "-e", "require('./undeclared.js').fail()")
+	if want := filepath.Join(dir, "undeclared.js") + ":5:"; !strings.Contains(res.stderr, want) {
+		t.Fatalf("trace does not name %s:\n%s", want, res.stderr)
 	}
 }

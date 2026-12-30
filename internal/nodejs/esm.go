@@ -146,7 +146,9 @@ func transformESM(absPath string, src []byte) esmTransformResult {
 		Target:     api.ES2017,
 		Supported:  nativeSyntax,
 		Sourcefile: absPath,
-		Sourcemap:  api.SourceMapNone,
+		// As below: a trace names the lines of the file, not of the rewrite.
+		Sourcemap:      api.SourceMapInline,
+		SourcesContent: api.SourcesContentExclude,
 	})
 	if len(res.Errors) > 0 {
 		msg := res.Errors[0]
