@@ -420,16 +420,23 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 	}
 	// An ES module is rewritten to CommonJS before it runs; require() of a
 	// modern package then behaves like Node's require(esm).
-	if isESMFile(absPath) {
+	code, esm, err := toCommonJS(absPath, src)
+	if err != nil {
+		return nil, err
+	}
+	v, err := m.runModule(absPath, absPath, filepath.Dir(absPath), code)
+	if err != nil && !esm && undeclaredESM(absPath, src, err) {
 		res := transformESM(absPath, src)
 		if res.err != nil {
 			return nil, res.err
 		}
-		src = res.code
-		v, err := m.runModule(absPath, absPath, filepath.Dir(absPath), src)
-		if err != nil {
-			return nil, err
-		}
+		esm = true
+		v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), res.code)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if esm {
 		// Node hands out a namespace: __esModule first (only with a default
 		// export), then the exports, all enumerable. esbuild's __esModule is
 		// not configurable, so the object is rebuilt with accessors that still
@@ -457,9 +464,8 @@ func (m *moduleSystem) loadFile(absPath string) (goja.Value, error) {
 			}
 			return ns, nil
 		}
-		return v, nil
 	}
-	return m.runModule(absPath, absPath, filepath.Dir(absPath), src)
+	return v, nil
 }
 
 // embeddedPrograms caches the compiled embedded modules (key "node:internal/...")

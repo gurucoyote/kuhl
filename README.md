@@ -694,12 +694,15 @@ sprechen - WebSocket plus JSON - was chen und roderik in Go machen.
   Worker` und `postMessageToThread` sagen ab
 - `node:sqlite` kennt kein createFunction, loadExtension, Session, serialize;
   alles andere an DatabaseSync und StatementSync ist da
-- das `import`-Statement als Anweisung; `import()` als Ausdruck antwortet wie
+- echte ES-Module; `import()` antwortet wie
   Node mit einem Promise auf den Namensraum (intern ueber `require`, ein
   ES-Modul wird vor dem Laufen auf CommonJS umgeschrieben, wie Node es seit 22
   selbst tut; `default` ist der Default-Export, `export let` bleibt lebendig,
-  ein fehlendes Modul kommt als `ERR_MODULE_NOT_FOUND`). Was fehlt: `import`
-  als Anweisung, Top-level await und `import.meta`; native addons;
+  ein fehlendes Modul kommt als `ERR_MODULE_NOT_FOUND`). Dateien mit
+  `import` als Anweisung laufen auf demselben Weg, auch als Startskript und auch
+  ohne `"type": "module"`: dann entscheidet wie bei Node die Syntax. `.ts`,
+  `.mts` und `.cts` laden direkt, Typen werden gelöscht, nicht geprüft. Was
+  fehlt: Top-level await und `import.meta`; native addons;
   npm-CLI (dafür kpm, siehe oben), Lifecycle-Skripte
 - Web-APIs über das hinaus, was Playwright braucht: `WebSocket` gibt es als
   Client (Binärdaten als Blob oder ArrayBuffer nach `binaryType`; Events sind
@@ -791,9 +794,8 @@ Vorher gab es immer nur die rohen Bytes zurück.
 
 ### Groß
 
-- Das `import`-Statement als Anweisung, mit Top-Level-await und `import.meta`.
-  Heute geht nur `import()` als Ausdruck über `require`, ein ES-Modul läuft
-  nach Umschreiben auf CommonJS. Weg: ein Modulgraph mit Link- und
+- Top-Level-await und `import.meta`. Heute läuft ein ES-Modul nach Umschreiben
+  auf CommonJS. Weg: ein Modulgraph mit Link- und
   Evaluate-Phase, Top-Level-await über die Promise-Maschine, die `fetch` schon
   benutzt (Keep-Timer hält den Loop). Das ist der größte Gewinn, weil immer
   mehr Pakete nur noch so laden, und der größte Aufwand: Wochen, nicht Tage.

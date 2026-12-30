@@ -210,9 +210,27 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 
 	// The main script runs in a module scope, like every required file: a
 	// top-level var must not become a global the next module can read.
-	wrapped := "(function (exports, require, module, __filename, __dirname) {" +
-		stripShebang(opts.Source) + "\n})"
-	prog, err := goja.Compile(filename, rewriteDynamicImport(wrapped), false)
+	compile := func(src []byte) (*goja.Program, error) {
+		wrapped := "(function (exports, require, module, __filename, __dirname) {" +
+			stripShebang(string(src)) + "\n})"
+		return goja.Compile(filename, rewriteDynamicImport(wrapped), false)
+	}
+	src, esm := []byte(opts.Source), false
+	var err error
+	isFile := !strings.HasPrefix(filename, "[")
+	if isFile {
+		src, esm, err = toCommonJS(filename, src)
+	}
+	var prog *goja.Program
+	if err == nil {
+		prog, err = compile(src)
+	}
+	if err != nil && isFile && !esm && undeclaredESM(filename, src, err) {
+		res := transformESM(filename, src)
+		if err = res.err; err == nil {
+			prog, err = compile(res.code)
+		}
+	}
 	if err != nil {
 		report(opts.Stderr, vm, err)
 		return 1, nil

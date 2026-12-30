@@ -9,11 +9,13 @@ package nodejs
 // await are refused with a message instead of being half-supported.
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/dop251/goja"
 	"github.com/evanw/esbuild/pkg/api"
 )
 
@@ -31,27 +33,104 @@ type esmTransformResult struct {
 	err  error
 }
 
-// isESMFile reports whether a file must be treated as an ES module: .mjs
-// always, .cjs never, .js when the nearest package.json says "type": "module".
-func isESMFile(absPath string) bool {
+// declaredFormat reports whether a file is an ES module by what Node reads
+// first: the extension, then "type" in the nearest package.json. known is false
+// when neither says so; Node then decides by the syntax, and so do we.
+func declaredFormat(absPath string) (esm, known bool) {
 	switch strings.ToLower(filepath.Ext(absPath)) {
-	case ".mjs":
-		return true
-	case ".cjs":
-		return false
+	case ".mjs", ".mts":
+		return true, true
+	case ".cjs", ".cts":
+		return false, true
 	}
 	dir := filepath.Dir(absPath)
 	for {
 		pkg, ok := readPackageJSON(filepath.Join(dir, "package.json"))
 		if ok {
-			return pkg.Type == "module"
+			return pkg.Type == "module", pkg.Type == "module" || pkg.Type == "commonjs"
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return false
+			return false, false
 		}
 		dir = parent
 	}
+}
+
+func isTypeScript(absPath string) bool {
+	switch strings.ToLower(filepath.Ext(absPath)) {
+	case ".ts", ".mts", ".cts":
+		return true
+	}
+	return false
+}
+
+// loaderFor is the esbuild loader for a file name.
+func loaderFor(absPath string) api.Loader {
+	if isTypeScript(absPath) {
+		return api.LoaderTS
+	}
+	return api.LoaderJS
+}
+
+// hasESMSyntax asks esbuild's parser whether src uses import or export
+// statements, import.meta or top-level await.
+func hasESMSyntax(absPath string, src []byte) bool {
+	res := api.Build(api.BuildOptions{
+		Stdin:    &api.StdinOptions{Contents: string(src), Sourcefile: "module", Loader: loaderFor(absPath)},
+		Bundle:   true, // only a bundle reports the format of its inputs
+		Format:   api.FormatESModule,
+		Metafile: true,
+		LogLevel: api.LogLevelSilent,
+		Plugins: []api.Plugin{{Name: "external", Setup: func(b api.PluginBuild) {
+			b.OnResolve(api.OnResolveOptions{Filter: ".*"}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{External: true}, nil
+			})
+		}}},
+	})
+	var meta struct {
+		Inputs map[string]struct{ Format string }
+	}
+	if json.Unmarshal([]byte(res.Metafile), &meta) != nil {
+		return false
+	}
+	return meta.Inputs["module"].Format == "esm"
+}
+
+// toCommonJS turns a module source into the CommonJS text goja can run and
+// reports whether it was an ES module. A .js file whose format nobody declared
+// comes back unchanged: only when goja cannot parse it is undeclaredESM asked,
+// so ordinary files never pay for a second parser.
+func toCommonJS(absPath string, src []byte) (code []byte, esm bool, err error) {
+	esm, known := declaredFormat(absPath)
+	ts := isTypeScript(absPath)
+	if ts && !known {
+		esm = hasESMSyntax(absPath, src)
+	}
+	switch {
+	case esm:
+		res := transformESM(absPath, src)
+		return res.code, true, res.err
+	case ts:
+		code, err := transformCJSFallback(absPath, src)
+		if err != nil {
+			return nil, false, &esmError{text: err.Error() + " (" + absPath + ")", code: "ERR_INVALID_TYPESCRIPT_SYNTAX"}
+		}
+		return code, false, nil
+	}
+	return src, false, nil
+}
+
+// undeclaredESM reports whether a file that failed with err is an ES module no
+// extension and no package.json declared.
+func undeclaredESM(absPath string, src []byte, err error) bool {
+	if _, ok := err.(*goja.CompilerSyntaxError); !ok {
+		return false
+	}
+	if _, known := declaredFormat(absPath); known {
+		return false
+	}
+	return hasESMSyntax(absPath, src)
 }
 
 // nativeSyntax is what goja runs although it is newer than ES2017. Lowered, it
@@ -62,7 +141,7 @@ var nativeSyntax = map[string]bool{"object-rest-spread": true}
 // transformESM rewrites one ES module to CommonJS.
 func transformESM(absPath string, src []byte) esmTransformResult {
 	res := api.Transform(string(src), api.TransformOptions{
-		Loader:     api.LoaderJS,
+		Loader:     loaderFor(absPath),
 		Format:     api.FormatCommonJS,
 		Target:     api.ES2017,
 		Supported:  nativeSyntax,
@@ -98,7 +177,7 @@ func transformESM(absPath string, src []byte) esmTransformResult {
 // map (without the source text) maps stack traces back to the file's lines.
 func transformCJSFallback(filename string, src []byte) ([]byte, error) {
 	res := api.Transform(string(src), api.TransformOptions{
-		Loader:         api.LoaderJS,
+		Loader:         loaderFor(filename),
 		Format:         api.FormatDefault,
 		Target:         api.ES2017,
 		Supported:      nativeSyntax,
