@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // signalFor turns a name into a signal. Only the ones a run needs are here:
@@ -46,7 +48,7 @@ func inOwnGroup(cmd *exec.Cmd) bool {
 // signalOf reports the signal that ended a process, for the exit event.
 func signalOf(ps *os.ProcessState) (string, bool) {
 	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return ws.Signal().String(), true
+		return unix.SignalName(ws.Signal()), true
 	}
 	return "", false
 }

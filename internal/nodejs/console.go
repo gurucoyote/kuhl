@@ -65,6 +65,7 @@ func installGlobals(rt *goja.Runtime, timeout time.Duration) *wasmEnv {
 	installDNS(rt)
 	installFetch(rt)
 	installDgram(rt)
+	installChildProcess(rt)
 	installSQLite(rt)
 	installHTTP2Bridge(rt)
 	installWebGlobals(rt)
