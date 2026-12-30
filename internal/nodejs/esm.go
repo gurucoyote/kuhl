@@ -249,7 +249,7 @@ func fixESMHelpers(src string) string {
 // fileURL is the file:// URL node uses for import.meta.url and pathToFileURL.
 func fileURL(absPath string) string {
 	p := filepath.ToSlash(absPath)
-	if runtime.GOOS == "windows" && strings.HasPrefix(p, "/") == false {
+	if runtime.GOOS == "windows" && !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
 	return (&url.URL{Scheme: "file", Path: p}).String()

@@ -222,18 +222,6 @@ func (ms *moduleSystem) importNamespace(loaded goja.Value) *goja.Object {
 	return ns
 }
 
-type dynamicImportError struct {
-	spec string
-}
-
-func (e *dynamicImportError) Error() string {
-	return "dynamic import is not available in kuhl (import(" + quoteJS(e.spec) + ")); require() works for the same package"
-}
-
-func quoteJS(s string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
-}
-
 // rewriteDynamicImport turns import( into __kuhlImport( where it is code.
 //
 // It is a scanner, not a parser. It knows the three ways to write text, the two

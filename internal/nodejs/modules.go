@@ -246,12 +246,8 @@ func (c moduleCache) Keys() []string {
 	return keys
 }
 
-// load resolves id the way Node's loader does: core modules first, then a path
-// relative to baseDir, then node_modules walking up to the root.
-func (m *moduleSystem) load(id, baseDir string) (goja.Value, error) {
-	return m.loadMode(id, baseDir, false)
-}
-
+// loadMode resolves id the way Node's loader does: core modules first, then a
+// path relative to baseDir, then node_modules walking up to the root.
 func (m *moduleSystem) loadMode(id, baseDir string, importConditions bool) (goja.Value, error) {
 	if v, ok := m.coreModule(id); ok {
 		return v, nil
@@ -307,17 +303,9 @@ func (m *moduleSystem) resolveMode(id, baseDir string, importConditions bool) (s
 	return "", errModuleNotFound
 }
 
-// diagnosePackage explains why a package directory did not resolve to a file.
-// It returns nil when there is nothing to explain (no such directory, or the
-// package simply has no entry for that subpath in a way worth naming).
-//
-// An ES-module-only package is no longer an error by itself: the loader
-// rewrites ES modules to CommonJS, so the old "only offers ES modules" advice
-// would be wrong.
-func diagnosePackage(pkgDir, pkgName, sub string) error {
-	return diagnosePackageMode(pkgDir, pkgName, sub, false)
-}
-
+// diagnosePackageMode explains why a package directory did not resolve to a
+// file. It returns nil when there is nothing to explain (no such directory, or
+// the package simply has no entry for that subpath in a way worth naming).
 func diagnosePackageMode(pkgDir, pkgName, sub string, importMode bool) error {
 	fi, err := os.Stat(pkgDir)
 	if err != nil || !fi.IsDir() {

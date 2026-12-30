@@ -48,16 +48,11 @@ func splitSpecifier(id string) (pkg, sub string) {
 	return pkg, "./" + strings.Join(parts, "/")
 }
 
-// resolveExports applies the "exports" field to a subpath ("." for the package
-// itself). Conditions are evaluated for CommonJS: "require" wins over "node",
-// "import" is never taken there, because require() in Node (even for ES
-// modules) does not take it. An ES module's import does - see
-// resolveExportsMode - and packages such as SvelteKit's adapters list only
-// "import".
-func resolveExports(exp any, sub string) (string, bool) {
-	return resolveExportsMode(exp, sub, false)
-}
-
+// resolveExportsMode applies the "exports" field to a subpath ("." for the
+// package itself). For CommonJS "require" wins over "node" and "import" is never
+// taken, because require() in Node (even for ES modules) does not take it. An ES
+// module's import does (importMode), and packages such as SvelteKit's adapters
+// list only "import".
 func resolveExportsMode(exp any, sub string, importMode bool) (string, bool) {
 	switch v := exp.(type) {
 	case string:
@@ -81,10 +76,8 @@ func resolveExportsMode(exp any, sub string, importMode bool) (string, bool) {
 	return "", false
 }
 
-// resolveTarget resolves one value found in the exports field, after the
+// resolveTargetMode resolves one value found in the exports field, after the
 // subpath has already been matched.
-func resolveTarget(v any) (string, bool) { return resolveTargetMode(v, false) }
-
 func resolveTargetMode(v any, importMode bool) (string, bool) {
 	switch t := v.(type) {
 	case string:
@@ -96,8 +89,6 @@ func resolveTargetMode(v any, importMode bool) (string, bool) {
 	}
 	return "", false
 }
-
-func firstTarget(list []any) (string, bool) { return firstTargetMode(list, false) }
 
 func firstTargetMode(list []any, importMode bool) (string, bool) {
 	for _, item := range list {
@@ -164,15 +155,13 @@ func withStar(target any, star string) any {
 	return target
 }
 
-// pickCondition picks the branch to load. "import" is not a condition require()
+// conditionOrder is the order pickConditionMode tries. "import" is not a condition require()
 // may take, even though the loader can now run an ES module: Node answers a
 // package that only lists "import" with ERR_PACKAGE_PATH_NOT_EXPORTED, and so
 // does kuhl. "default" is fine - a "type": "module" file reached that way is
 // rewritten to CommonJS before it runs.
 var conditionOrder = []string{"require", "node", "default"}
 var importConditionOrder = []string{"import", "node", "default"}
-
-func pickCondition(m map[string]any) (string, bool) { return pickConditionMode(m, false) }
 
 func pickConditionMode(m map[string]any, importMode bool) (string, bool) {
 	order := conditionOrder
@@ -206,12 +195,8 @@ func targetInside(root, target string) bool {
 	return !filepath.IsAbs(rel)
 }
 
-// resolvePackageDir maps a subpath inside one package directory to a file,
+// resolvePackageDirMode maps a subpath inside one package directory to a file,
 // honouring "exports" first and falling back to the file/directory rules.
-func resolvePackageDir(root string, sub string) (string, bool) {
-	return resolvePackageDirMode(root, sub, false)
-}
-
 func resolvePackageDirMode(root string, sub string, importMode bool) (string, bool) {
 	pkg, ok := readPackageJSON(filepath.Join(root, "package.json"))
 	if ok && pkg.Exports != nil {
