@@ -732,6 +732,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "stream_from.js"},
 		{testdata, "v8_process_report.js"},
 		{testdata, "fs_paths.js"},
+		{testdata, "web_classes.js"},
 		{testdata, "wasm_global.js"},
 		{testdata, "urlsearchparams_subclass.js"},
 		{testdata, "esm_require.js"},

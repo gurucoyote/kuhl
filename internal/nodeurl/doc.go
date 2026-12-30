@@ -10,6 +10,7 @@
 //     so "../package.json" against a file URL keeps the base directory;
 //     an empty reference drops the base's fragment, and one
 //     with a host gets the port and host checks of a full URL; a port above 65535 is invalid
+//   - nodeURL is no fmt.Stringer, so toString.call(url) is "[object URL]"
 //   - testdata requires the copied assert.js beside it; TestGetters expects
 //     node's origin (with port), not upstream's
 //

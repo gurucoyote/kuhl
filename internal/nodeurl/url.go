@@ -382,7 +382,7 @@ func (m *urlModule) createURLPrototype() *goja.Object {
 
 	// href
 	m.defineURLAccessorProp(p, "href", func(u *nodeURL) interface{} {
-		return u.String()
+		return u.href()
 	}, func(u *nodeURL, arg goja.Value) {
 		u.url = m.parseURL(arg.String(), true)
 	})

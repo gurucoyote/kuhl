@@ -81,7 +81,9 @@ func (nu *nodeURL) rawQueryUpdateNeeded() bool {
 	return len(nu.searchParams) > 0 && nu.url.RawQuery == ""
 }
 
-func (nu *nodeURL) String() string {
+// kuhl: named href, not String: goja prints a fmt.Stringer as itself, and
+// Object.prototype.toString.call(url) then answered the address.
+func (nu *nodeURL) href() string {
 	return nu.url.String()
 }
 

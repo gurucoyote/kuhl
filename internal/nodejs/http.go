@@ -86,7 +86,7 @@ func installHTTP(rt *goja.Runtime, module *goja.Object, scheme string) {
 	// A Go function with the ConstructorCall signature is a real constructor in
 	// goja: only that shape can be extended by a class.
 	agent := func(call goja.ConstructorCall) *goja.Object {
-		self := rt.NewObject()
+		self := call.This // has the prototype of a subclass
 		_ = self.Set("maxSockets", 8)
 		_ = self.Set("maxFreeSockets", 8)
 		_ = self.Set("keepAlive", false)
@@ -96,10 +96,14 @@ func installHTTP(rt *goja.Runtime, module *goja.Object, scheme string) {
 			panic(rt.NewTypeError("http.Agent.createConnection is not available in kuhl: no socket layer"))
 		})
 		_ = self.Set("destroy", func(goja.FunctionCall) goja.Value { return goja.Undefined() })
-		return self
+		return nil
 	}
 	exports.Set("Agent", rt.ToValue(agent))
-	exports.Set("globalAgent", rt.ToValue(agent(goja.ConstructorCall{})))
+	globalAgent, err := rt.New(exports.Get("Agent"))
+	if err != nil {
+		panic(err)
+	}
+	exports.Set("globalAgent", globalAgent)
 }
 
 // requestOptions is what the two Node argument shapes boil down to:

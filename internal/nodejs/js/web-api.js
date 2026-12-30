@@ -1465,4 +1465,12 @@
       });
     };
   }
+
+  // Object.prototype.toString names these classes, for a subclass too: that is
+  // how fetch libraries recognise a URLSearchParams or an AbortSignal.
+  ["URL", "URLSearchParams", "TextEncoder", "TextDecoder", "Event", "EventTarget",
+    "AbortController", "AbortSignal", "Blob", "File"].forEach(function (name) {
+    if (typeof G[name] !== "function") return;
+    Object.defineProperty(G[name].prototype, Symbol.toStringTag, { value: name, configurable: true });
+  });
 })();

@@ -399,6 +399,8 @@ module.exports = {
   deprecate: deprecate,
   parseArgs: parseArgs,
   types: types,
+  TextDecoder: globalThis.TextDecoder,
+  TextEncoder: globalThis.TextEncoder,
   debuglog: function () { return function () {}; },
   debug: function () { return function () {}; }
 };
