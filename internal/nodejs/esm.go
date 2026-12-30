@@ -43,7 +43,7 @@ func declaredFormat(absPath string) (esm, known bool) {
 	switch strings.ToLower(filepath.Ext(absPath)) {
 	case ".mjs", ".mts":
 		return true, true
-	case ".cjs", ".cts":
+	case ".cjs", ".cts", ".json":
 		return false, true
 	}
 	dir := filepath.Dir(absPath)

@@ -123,3 +123,14 @@ console.log(proto === Object.prototype);
 		t.Fatalf("code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
+
+// "type": "module" speaks about .js files; a .json beside them stays JSON.
+func TestJSONImportInModulePackage(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "package.json", `{"type":"module"}`)
+	writeFile(t, dir, "data.json", `{"a":1}`)
+	writeFile(t, dir, "main.js", `import d from "./data.json" with { type: "json" }; console.log(d.a);`)
+	if r := run(t, dir, "main.js"); r.code != 0 || r.stdout != "1\n" {
+		t.Fatalf("code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+}
