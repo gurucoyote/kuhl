@@ -703,17 +703,16 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 			return ex.Value().ToObject(rt)
 		}
 		if _, ok := cause.(*goja.CompilerSyntaxError); ok {
-			return newJSError(rt, cause.Error(), map[string]any{"code": "ERR_MODULE_SYNTAX"})
+			return newSyntaxError(rt, cause.Error(), "ERR_MODULE_SYNTAX")
 		}
 	}
 	if e, ok := cause.(*jsonError); ok {
-		if ctor, ok := goja.AssertConstructor(rt.Get("SyntaxError")); ok {
-			if o, err := ctor(nil, rt.ToValue(e.Error())); err == nil {
-				return o
-			}
-		}
+		return newSyntaxError(rt, e.Error(), "")
 	}
 	if e, ok := cause.(*esmError); ok {
+		if e.code == "ERR_ESM_TRANSFORM" {
+			return newSyntaxError(rt, e.text, e.code)
+		}
 		return newJSError(rt, e.text, map[string]any{"code": e.code})
 	}
 	if e, ok := cause.(*invalidTargetError); ok {
@@ -753,6 +752,20 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 		"code":         "MODULE_NOT_FOUND",
 		"requireStack": []string{},
 	})
+}
+
+// newSyntaxError is what node throws for a file that does not parse. Node sets
+// no code; where kuhl always gave one it stays.
+func newSyntaxError(rt *goja.Runtime, text, code string) *goja.Object {
+	ctor, _ := goja.AssertConstructor(rt.Get("SyntaxError"))
+	o, err := ctor(nil, rt.ToValue(text))
+	if err != nil {
+		panic(err)
+	}
+	if code != "" {
+		_ = o.Set("code", code)
+	}
+	return o
 }
 
 // builtinModuleNames lists the node core modules kuhl answers bare, sorted,
