@@ -1,6 +1,7 @@
 // How a package answers require() and import(): the order its manifest gives
 // the conditions, patterns, closed subpaths, "imports" and its own name.
 const fs = require('fs'), path = require('path'), os = require('os');
+const { pathToFileURL } = require('url');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kuhl-pkg-'));
 const put = (name, body) => {
   const file = path.join(root, name);
@@ -67,7 +68,7 @@ const text = (v) => (typeof v === 'object' ? 'object' : v);
   // require() of a core module through "imports" fails in node 22 itself.
   console.log(typeof (await inside.imp('#fs')).readFileSync);
   await ask('main', main, '#dep');
-  console.log((await main.imp(path.join(root, self, 'static.mjs'))).default);
+  console.log((await main.imp(pathToFileURL(path.join(root, self, 'static.mjs')).href)).default);
   console.log(path.relative(root, inside.where('#dep')).split(path.sep).join('/'));
   fs.rmSync(root, { recursive: true });
 })();
