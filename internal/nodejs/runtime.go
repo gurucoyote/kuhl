@@ -223,8 +223,7 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 	compile := func(src []byte, esm bool) (*goja.Program, error) {
 		var wrapped string
 		if esm {
-			wrapped = "(function (exports, require, module, __kuhlDir) {" +
-				" var __kuhlImport = __kuhlImportFor(__kuhlDir);" +
+			wrapped = "(function (exports, require, module, __kuhlMeta) {" + esmPrologue +
 				stripShebang(string(src)) + "\n})"
 		} else {
 			wrapped = "(function (exports, require, module, __filename, __dirname) {" +
@@ -268,7 +267,7 @@ func execute(vm *goja.Runtime, host *liveHost, opts Options) (code int, proc *pr
 			if fn, ok := goja.AssertFunction(v); ok {
 				if esm {
 					_, runErr = fn(goja.Undefined(), exportsObj, modules.requireForMode(dir, true), moduleObj,
-						vm.ToValue(dir))
+						modules.importMeta(filename))
 				} else {
 					_, runErr = fn(goja.Undefined(), exportsObj, requireVal, moduleObj,
 						vm.ToValue(filename), vm.ToValue(dir))

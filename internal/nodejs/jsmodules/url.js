@@ -113,22 +113,16 @@ function resolve(from, to) {
   }
 }
 
+// The conversions live in Go (moduleurl.go), where the module loader and fs use
+// them too.
+var fileURLs = globalThis.__kuhlFileURL;
+
 function fileURLToPath(value) {
-  var u = value instanceof URL_ ? value : new URL_(String(value));
-  if (u.protocol !== "file:") {
-    throw new TypeError('The URL must be of scheme file, got "' + u.protocol + '"');
-  }
-  var p = decodeURIComponent(u.pathname);
-  if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
-  return p;
+  return fileURLs.toPath(value instanceof URL_ ? value.href : String(value));
 }
 
 function pathToFileURL(path) {
-  var p = String(path).replace(/\\/g, "/");
-  if (p.charAt(0) !== "/") p = "/" + p;
-  return new URL_("file://" + p.split("/").map(function (part) {
-    return encodeURIComponent(part);
-  }).join("/"));
+  return new URL_(fileURLs.fromPath(String(path)));
 }
 
 module.exports = {

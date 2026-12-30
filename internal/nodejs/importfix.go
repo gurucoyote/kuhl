@@ -2,9 +2,6 @@ package nodejs
 
 import (
 	"maps"
-	"net/url"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -36,6 +33,7 @@ const dynamicImportName = "__kuhlImport"
 // calling file, not against the entry script, as in node. The global name
 // stays for code evaluated outside a module.
 func installDynamicImportStub(vm *goja.Runtime, ms *moduleSystem) {
+	installFileURLs(vm)
 	_ = vm.Set(dynamicImportName, ms.importFunc(""))
 	_ = vm.Set("__kuhlImportFor", func(call goja.FunctionCall) goja.Value {
 		return ms.importFunc(call.Argument(0).String())
@@ -81,30 +79,6 @@ func (ms *moduleSystem) importFunc(baseDir string) goja.Value {
 	})
 }
 
-// importTarget turns the specifier into what the loader can resolve: a file
-// URL becomes its path, and the query string node allows on a path
-// (import('./x.js?ts=1')) is not part of the file name.
-func importTarget(spec string) string {
-	if strings.HasPrefix(spec, "file://") {
-		if u, err := url.Parse(spec); err == nil {
-			p := u.Path
-			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-				p = p[1:]
-			}
-			if un, err := url.PathUnescape(p); err == nil {
-				p = un
-			}
-			return filepath.FromSlash(p)
-		}
-	}
-	if isPathSpecifier(spec) {
-		if i := strings.IndexAny(spec, "?#"); i >= 0 {
-			return spec[:i]
-		}
-	}
-	return spec
-}
-
 func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
 	vm := ms.rt
 	p, resolve, reject := vm.NewPromise()
@@ -142,7 +116,7 @@ func (ms *moduleSystem) importSpec(spec, baseDir string) goja.Value {
 		if dir == "" {
 			dir = cwd()
 		}
-		loaded, loadErr = ms.loadMode(importTarget(spec), dir, true)
+		loaded, loadErr = ms.loadMode(spec, dir, true)
 	}()
 	if e, ok := loadErr.(*esmError); ok && e.rec != nil {
 		return vm.ToValue(ms.importESM(e.rec))
@@ -189,7 +163,11 @@ func (ms *moduleSystem) importNamespace(loaded goja.Value) *goja.Object {
 	vm := ms.rt
 	ns := vm.NewObject()
 	obj, _ := loaded.(*goja.Object)
+	if seen := ms.importNamespaces[obj]; seen != nil {
+		return seen
+	}
 	if obj != nil && ms.esmNamespaces[obj] {
+		ms.importNamespaces[obj] = ns // every import gets the same object
 		// An ES module: its namespace is the answer, default export
 		// included, and the require(esm) marker stays behind. Accessors
 		// keep `export let` live, as in node.

@@ -732,6 +732,8 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "v8_process_report.js"},
 		{testdata, "urlsearchparams_subclass.js"},
 		{testdata, "esm_require.js"},
+		{testdata, "loader_packages.js"},
+		{testdata, "loader_urls.mjs"},
 		{filepath.Join(testdata, "tla"), "graph.mjs"},
 		{filepath.Join(testdata, "tla"), "cycle1.mjs"},
 		{filepath.Join(testdata, "tla"), "errors.mjs"},

@@ -26,6 +26,7 @@ import (
 // that runs asynchronously. A synchronous module leaves the table when
 // loadFile takes its code; from then on m.cache answers for it.
 type esmRecord struct {
+	key   string // in m.cache and m.esmRecords, see moduleKey
 	path  string
 	src   []byte
 	code  []byte // the CommonJS rewrite, for a synchronous module
@@ -49,7 +50,7 @@ type esmRecord struct {
 // esmDep is one static import or re-export.
 type esmDep struct {
 	spec  string
-	path  string // empty for a core module
+	key   string // of the module; empty for a core module
 	err   error
 	rec   *esmRecord // nil when the file is no ES module or ran already
 	names []string   // imported names, checked against the exports
@@ -65,16 +66,16 @@ const asyncESMText = "require() cannot be used on an ESM graph with top-level aw
 // linkESM returns the CommonJS text of an ES module. When top-level await is
 // anywhere in its static graph the answer is ERR_REQUIRE_ASYNC_MODULE, before
 // any body ran; the error carries the record for import() and the entry script.
-func (m *moduleSystem) linkESM(absPath string, src []byte) ([]byte, error) {
-	rec := m.esmRecords[absPath]
+func (m *moduleSystem) linkESM(key string, src []byte) ([]byte, error) {
+	rec := m.esmRecords[key]
 	if rec == nil {
-		rec = m.scanESM(absPath, src)
+		rec = m.scanESM(key, src)
 		m.markAsync()
 	}
 	if rec.async {
 		return nil, &esmError{text: asyncESMText, code: "ERR_REQUIRE_ASYNC_MODULE", rec: rec}
 	}
-	delete(m.esmRecords, absPath)
+	delete(m.esmRecords, key)
 	return rec.code, rec.err
 }
 
@@ -83,9 +84,10 @@ func (m *moduleSystem) linkESM(absPath string, src []byte) ([]byte, error) {
 // can look the same; that costs one needless look at a file.
 var cjsImport = regexp.MustCompile(`(?m)^(?:var [^ =]+ = (?:__toESM\()?|(__reExport)\([^,]+, )?require\(("(?:[^"\\\n]|\\.)*")\)`)
 
-func (m *moduleSystem) scanESM(absPath string, src []byte) *esmRecord {
-	rec := &esmRecord{path: absPath, src: src}
-	m.esmRecords[absPath] = rec
+func (m *moduleSystem) scanESM(key string, src []byte) *esmRecord {
+	absPath, _ := splitKey(key)
+	rec := &esmRecord{key: key, path: absPath, src: src}
+	m.esmRecords[key] = rec
 	res := transformESM(absPath, src)
 	if e, ok := res.err.(*esmError); ok && e.code == "ERR_REQUIRE_ASYNC_MODULE" {
 		rec.async = true
@@ -104,12 +106,25 @@ func (m *moduleSystem) scanESM(absPath string, src []byte) *esmRecord {
 
 func (m *moduleSystem) addDep(rec *esmRecord, dep *esmDep) {
 	rec.deps = append(rec.deps, dep)
-	if _, ok := builtinName(dep.spec); ok {
+	dir := filepath.Dir(rec.path)
+	id, err := mapImport(dep.spec, dir, true)
+	if err != nil {
+		dep.err = err
 		return
 	}
-	if dep.path, dep.err = m.resolveMode(importTarget(dep.spec), filepath.Dir(rec.path), true); dep.err == nil {
-		dep.rec = m.scanFile(dep.path)
+	if _, ok := builtinName(id); ok {
+		return
 	}
+	id, suffix, err := importTarget(id)
+	if err == nil {
+		id, err = m.resolveMode(id, dir, true)
+	}
+	if err != nil {
+		dep.err = err
+		return
+	}
+	dep.key = moduleKey(id, suffix)
+	dep.rec = m.scanFile(dep.key)
 }
 
 // moduleWords is what a file nobody declared as ES module must contain to be
@@ -118,13 +133,14 @@ var moduleWords = regexp.MustCompile(`(?m)^\s*(?:import|export)\b|^[^\s/*].*\b(?
 
 // scanFile is scanESM for an imported file; nil when it is no ES module or has
 // been loaded already.
-func (m *moduleSystem) scanFile(absPath string) *esmRecord {
-	if rec := m.esmRecords[absPath]; rec != nil {
+func (m *moduleSystem) scanFile(key string) *esmRecord {
+	if rec := m.esmRecords[key]; rec != nil {
 		return rec
 	}
-	if m.cache[absPath] != nil {
+	if m.cache[key] != nil {
 		return nil
 	}
+	absPath, _ := splitKey(key)
 	esm, known := declaredFormat(absPath)
 	if known && !esm {
 		return nil
@@ -136,7 +152,7 @@ func (m *moduleSystem) scanFile(absPath string) *esmRecord {
 	if !known && (looksCommonJS(src) || !moduleWords.Match(src) || !hasESMSyntax(absPath, src)) {
 		return nil
 	}
-	return m.scanESM(absPath, src)
+	return m.scanESM(key, src)
 }
 
 // looksCommonJS saves parsing a large CommonJS bundle twice.
@@ -192,7 +208,7 @@ func (m *moduleSystem) splitESM(rec *esmRecord) {
 			Target:         api.ESNext,
 			LegalComments:  api.LegalCommentsNone,
 			Supported:      map[string]bool{"template-literal": templates},
-			Define:         importMetaDefine(rec.path),
+			Define:         importMetaDefine,
 			Sourcefile:     rec.path,
 			Sourcemap:      api.SourceMapInline,
 			SourcesContent: api.SourcesContentExclude,
@@ -282,8 +298,8 @@ func (m *moduleSystem) splitESM(rec *esmRecord) {
 	}
 	rec.prog, rec.err = goja.Compile(rec.path, rewriteDynamicImport(
 		// The last five have no value: node does not define them in an ES module.
-		`(function (__kuhlExport, __kuhlDeps, __kuhlNs, __kuhlDir, require, module, exports, __filename, __dirname) { "use strict";`+
-			" var __kuhlImport = __kuhlImportFor(__kuhlDir); "+
+		`(function (__kuhlExport, __kuhlDeps, __kuhlNs, __kuhlMeta, require, module, exports, __filename, __dirname) { "use strict";`+
+			esmPrologue+" "+
 			code+"\n})"), false)
 	rec.src = nil
 	rec.ns = m.rt.NewDynamicObject(esmNamespace{m, rec})
@@ -466,7 +482,7 @@ func (m *moduleSystem) checkESM(rec *esmRecord, seen map[*esmRecord]bool) {
 			panic(importError(m.rt, d.spec, d.err))
 		}
 		if d.rec == nil {
-			if mod := m.cache[d.path]; mod != nil {
+			if mod := m.cache[d.key]; mod != nil {
 				m.checkLoaded(d, mod.Get("exports"))
 			}
 			continue
@@ -574,7 +590,7 @@ func (m *moduleSystem) evaluateESM(rec *esmRecord) {
 			return goja.Undefined()
 		}),
 		m.rt.ToValue(func(goja.FunctionCall) goja.Value { return m.evaluateDeps(rec, nsObj) }),
-		nsObj, m.rt.ToValue(filepath.Dir(rec.path)))
+		nsObj, m.importMeta(rec.key))
 	rec.promise = call(run).Export().(*goja.Promise)
 	// Whoever waits gets the error through its own promise; a module nobody
 	// waits for any more must not count as an unhandled rejection.
@@ -610,10 +626,10 @@ func (m *moduleSystem) evaluateDeps(rec *esmRecord, nsObj *goja.Object) goja.Val
 		} else {
 			var v goja.Value
 			var err error
-			if d.path == "" {
-				v, err = m.loadMode(d.spec, "", true)
+			if d.key == "" {
+				v, err = m.loadMode(d.spec, filepath.Dir(rec.path), true)
 			} else {
-				v, err = m.loadFile(d.path)
+				v, err = m.loadFile(d.key)
 			}
 			if err != nil {
 				panic(importError(m.rt, d.spec, err))

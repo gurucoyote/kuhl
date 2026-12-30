@@ -11,11 +11,9 @@ package nodejs
 import (
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -105,7 +103,8 @@ func hasESMSyntax(absPath string, src []byte) bool {
 // reports whether it was an ES module. A .js file whose format nobody declared
 // comes back unchanged: only when goja cannot parse it is undeclaredESM asked,
 // so ordinary files never pay for a second parser.
-func (m *moduleSystem) toCommonJS(absPath string, src []byte) (code []byte, esm bool, err error) {
+func (m *moduleSystem) toCommonJS(key string, src []byte) (code []byte, esm bool, err error) {
+	absPath, _ := splitKey(key)
 	esm, known := declaredFormat(absPath)
 	ts := isTypeScript(absPath)
 	if ts && !known {
@@ -113,7 +112,7 @@ func (m *moduleSystem) toCommonJS(absPath string, src []byte) (code []byte, esm 
 	}
 	switch {
 	case esm:
-		code, err := m.linkESM(absPath, src)
+		code, err := m.linkESM(key, src)
 		return code, true, err
 	case ts:
 		code, err := transformCJSFallback(absPath, src)
@@ -142,18 +141,12 @@ func undeclaredESM(absPath string, src []byte, err error) bool {
 // (page.evaluate) then fails there: "__spreadValues is not defined".
 var nativeSyntax = map[string]bool{"object-rest-spread": true}
 
-// importMetaDefine fills in import.meta, a module-level value node always has;
-// esbuild would otherwise replace it with an empty object. url is what packages
-// read (new URL('../package.json', import.meta.url)); filename and dirname are
-// node's own additions.
-func importMetaDefine(absPath string) map[string]string {
-	meta, _ := json.Marshal(map[string]string{
-		"url":      fileURL(absPath),
-		"filename": absPath,
-		"dirname":  filepath.Dir(absPath),
-	})
-	return map[string]string{"import.meta": string(meta)}
-}
+// importMetaDefine renames import.meta, which goja cannot parse, to the
+// parameter the module wrapper fills in (importMeta).
+var importMetaDefine = map[string]string{"import.meta": "__kuhlMeta"}
+
+// esmPrologue is what the wrappers of an ES module begin with.
+const esmPrologue = " var __kuhlImport = __kuhlImportFor(__kuhlMeta.dirname);"
 
 // transformError is esbuild's first error with the file and line, or nil.
 func transformError(absPath string, errs []api.Message) error {
@@ -174,7 +167,7 @@ func transformESM(absPath string, src []byte) esmTransformResult {
 		Format:     api.FormatCommonJS,
 		Target:     api.ES2017,
 		Supported:  nativeSyntax,
-		Define:     importMetaDefine(absPath),
+		Define:     importMetaDefine,
 		Sourcefile: absPath,
 		// As below: a trace names the lines of the file, not of the rewrite.
 		Sourcemap:      api.SourceMapInline,
@@ -244,15 +237,6 @@ func fixESMHelpers(src string) string {
 	}
 	return strings.Replace(src, esmInteropNeedle,
 		"(isNodeMode && !__kuhlIsESMNamespace(mod)) || !mod || !mod.__esModule", 1)
-}
-
-// fileURL is the file:// URL node uses for import.meta.url and pathToFileURL.
-func fileURL(absPath string) string {
-	p := filepath.ToSlash(absPath)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(p, "/") {
-		p = "/" + p
-	}
-	return (&url.URL{Scheme: "file", Path: p}).String()
 }
 
 func itoaLocal(n int) string {

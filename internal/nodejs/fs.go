@@ -680,7 +680,8 @@ func fsPath(v goja.Value) string {
 	if obj, ok := v.(*goja.Object); ok {
 		if p := obj.Get("protocol"); p != nil && !goja.IsUndefined(p) && p.String() == "file:" {
 			if h := obj.Get("href"); h != nil && !goja.IsUndefined(h) && !goja.IsNull(h) {
-				return importTarget(h.String())
+				p, _ := filePath(h.String())
+				return p
 			}
 		}
 	}

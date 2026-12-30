@@ -120,11 +120,14 @@ type moduleSystem struct {
 	coreSeen map[string]goja.Value
 	global   []string
 	main     goja.Value // the entry module, require.main
+	mainFile string
 	cacheObj *goja.Object
 	// esmNamespaces holds the namespace objects built for ES modules, so
 	// import() can tell one from a CommonJS exports object. Per runtime: a
 	// process-wide set would keep every Session that loaded ESM alive.
 	esmNamespaces map[*goja.Object]bool
+	// importNamespaces holds what import() answers for each of them.
+	importNamespaces map[*goja.Object]*goja.Object
 	// esmRecords and esmStack belong to esmgraph.go: the ES modules read but
 	// not run, or running asynchronously, and the evaluation in progress.
 	esmRecords map[string]*esmRecord
@@ -139,8 +142,9 @@ func newModuleSystem(rt *goja.Runtime, core *require.RequireModule) *moduleSyste
 		coreSeen: make(map[string]goja.Value),
 		main:     goja.Undefined(),
 
-		esmNamespaces: make(map[*goja.Object]bool),
-		esmRecords:    make(map[string]*esmRecord),
+		esmNamespaces:    make(map[*goja.Object]bool),
+		importNamespaces: make(map[*goja.Object]*goja.Object),
+		esmRecords:       make(map[string]*esmRecord),
 	}
 	ms.cacheObj = rt.NewDynamicObject(moduleCache{ms})
 	installDynamicImportStub(rt, ms)
@@ -175,6 +179,11 @@ func (m *moduleSystem) requireForMode(baseDir string, importConditions bool) goj
 	// resolve(request[, {paths}]): the file require would load, not executed.
 	_ = req.Set("resolve", func(call goja.FunctionCall) goja.Value {
 		id := call.Argument(0).String()
+		request := id
+		id, err := mapImport(id, baseDir, false)
+		if err != nil {
+			panic(moduleNotFound(m.rt, request, err))
+		}
 		if _, ok := builtinName(id); ok {
 			return m.rt.ToValue(id)
 		}
@@ -185,14 +194,14 @@ func (m *moduleSystem) requireForMode(baseDir string, importConditions bool) goj
 				_ = m.rt.ExportTo(p, &bases)
 			}
 		}
-		var err error = errModuleNotFound
+		err = errModuleNotFound
 		for _, base := range bases {
 			var resolved string
 			if resolved, err = m.resolve(id, absPath(base)); err == nil {
 				return m.rt.ToValue(resolved)
 			}
 		}
-		panic(moduleNotFound(m.rt, id, err))
+		panic(moduleNotFound(m.rt, request, err))
 	})
 	_ = req.Set("cache", m.cacheObj)
 	_ = req.DefineAccessorProperty("main", m.rt.ToValue(func(goja.FunctionCall) goja.Value {
@@ -206,7 +215,7 @@ func (m *moduleSystem) requireForMode(baseDir string, importConditions bool) goj
 func (m *moduleSystem) setMain(mod *goja.Object, filename string) {
 	_ = mod.Set("id", ".")
 	_ = mod.Set("filename", filename)
-	m.main = mod
+	m.main, m.mainFile = mod, filename
 	m.cache[filename] = mod
 }
 
@@ -215,8 +224,14 @@ func (m *moduleSystem) setMain(mod *goja.Object, filename string) {
 // modules (keys starting with "node:") are not listed, as in Node.
 type moduleCache struct{ m *moduleSystem }
 
+// hiddenKey reports the cache entries require.cache does not show: core modules
+// and the instances import() made for a query.
+func hiddenKey(key string) bool {
+	return strings.HasPrefix(key, "node:") || strings.Contains(key, keySeparator)
+}
+
 func (c moduleCache) Get(key string) goja.Value {
-	if mod, ok := c.m.cache[key]; ok && !strings.HasPrefix(key, "node:") {
+	if mod, ok := c.m.cache[key]; ok && !hiddenKey(key) {
 		return mod
 	}
 	return nil
@@ -240,7 +255,7 @@ func (c moduleCache) Delete(key string) bool {
 func (c moduleCache) Keys() []string {
 	keys := make([]string, 0, len(c.m.cache))
 	for k := range c.m.cache {
-		if !strings.HasPrefix(k, "node:") {
+		if !hiddenKey(k) {
 			keys = append(keys, k)
 		}
 	}
@@ -251,14 +266,24 @@ func (c moduleCache) Keys() []string {
 // loadMode resolves id the way Node's loader does: core modules first, then a
 // path relative to baseDir, then node_modules walking up to the root.
 func (m *moduleSystem) loadMode(id, baseDir string, importConditions bool) (goja.Value, error) {
+	id, err := mapImport(id, baseDir, importConditions)
+	if err != nil {
+		return nil, err
+	}
 	if v, ok := m.coreModule(id); ok {
 		return v, nil
+	}
+	suffix := ""
+	if importConditions {
+		if id, suffix, err = importTarget(id); err != nil {
+			return nil, err
+		}
 	}
 	resolved, err := m.resolveMode(id, baseDir, importConditions)
 	if err != nil {
 		return nil, err
 	}
-	return m.loadFile(resolved)
+	return m.loadFile(moduleKey(resolved, suffix))
 }
 
 // resolve finds the file a non-core id names, without running it.
@@ -279,6 +304,11 @@ func (m *moduleSystem) resolveMode(id, baseDir string, importConditions bool) (s
 		return resolved, nil
 	}
 
+	pkgName, sub := splitSpecifier(id)
+	// A package may name itself, through its own "exports".
+	if root, pkg, ok := packageScope(baseDir); ok && pkg.Name == pkgName && pkg.hasExports() {
+		return resolveInPackage(root, pkgName, sub, importConditions)
+	}
 	dirs := []string{}
 	for d := baseDir; ; {
 		dirs = append(dirs, filepath.Join(d, "node_modules"))
@@ -288,43 +318,15 @@ func (m *moduleSystem) resolveMode(id, baseDir string, importConditions bool) (s
 		}
 		d = parent
 	}
-	pkgName, sub := splitSpecifier(id)
-	dirs = append(dirs, m.global...)
-	for _, dir := range dirs {
-		pkgDir := filepath.Join(dir, pkgName)
-		if resolved, ok := resolvePackageDirMode(pkgDir, sub, importConditions); ok {
-			return resolved, nil
-		}
-		// Nothing resolved: explain why, so a closed "exports" map does not
-		// surface as a plain "not found". The nearest package directory wins
-		// even then - Node does not keep looking further up.
-		if err := diagnosePackageMode(pkgDir, pkgName, sub, importConditions); err != nil {
-			return "", err
+	for _, dir := range append(dirs, m.global...) {
+		// A closed "exports" map is an answer, not a plain "not found": the
+		// nearest package directory wins even then, as in node.
+		resolved, err := resolveInPackage(filepath.Join(dir, pkgName), pkgName, sub, importConditions)
+		if err != errModuleNotFound {
+			return resolved, err
 		}
 	}
 	return "", errModuleNotFound
-}
-
-// diagnosePackageMode explains why a package directory did not resolve to a
-// file. It returns nil when there is nothing to explain (no such directory, or
-// the package simply has no entry for that subpath in a way worth naming).
-func diagnosePackageMode(pkgDir, pkgName, sub string, importMode bool) error {
-	fi, err := os.Stat(pkgDir)
-	if err != nil || !fi.IsDir() {
-		return nil
-	}
-	// A package that lists "exports" answers only for the paths it names;
-	// loading the file anyway hides the package's boundary.
-	if pkg, ok := readPackageJSON(filepath.Join(pkgDir, "package.json")); ok && pkg.Exports != nil {
-		target, exported := resolveExportsMode(pkg.Exports, sub, importMode)
-		if !exported {
-			return &notExportedError{pkg: pkgName, sub: sub}
-		}
-		if !targetInside(pkgDir, target) {
-			return &invalidTargetError{pkg: pkgName, sub: sub, target: target}
-		}
-	}
-	return nil
 }
 
 // notExportedError marks a subpath a package did not list in "exports".
@@ -386,7 +388,12 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 		obj := m.rt.NewObject()
 		_ = obj.Set("createRequire", func(call goja.FunctionCall) goja.Value {
 			from := call.Argument(0).String()
-			from = strings.TrimPrefix(from, "file://")
+			if strings.HasPrefix(from, "file:") {
+				var err error
+				if from, err = filePath(from); err != nil {
+					panic(moduleNotFound(m.rt, from, err))
+				}
+			}
 			dir := filepath.Dir(from)
 			if from == "" {
 				dir = cwd()
@@ -424,8 +431,11 @@ func (m *moduleSystem) coreModule(id string) (goja.Value, bool) {
 	return v, true
 }
 
-func (m *moduleSystem) loadFile(absPath string) (v goja.Value, err error) {
-	if mod, ok := m.cache[absPath]; ok {
+// loadFile runs the module with that key (see moduleKey), or answers from the
+// cache.
+func (m *moduleSystem) loadFile(key string) (v goja.Value, err error) {
+	absPath, suffix := splitKey(key)
+	if mod, ok := m.cache[key]; ok {
 		return mod.Get("exports"), nil
 	}
 	defer func() {
@@ -439,17 +449,21 @@ func (m *moduleSystem) loadFile(absPath string) (v goja.Value, err error) {
 	}
 	// An ES module is rewritten to CommonJS before it runs; require() of a
 	// modern package then behaves like Node's require(esm).
-	code, esm, err := m.toCommonJS(absPath, src)
+	code, esm, err := m.toCommonJS(key, src)
 	if err != nil {
 		return nil, err
 	}
-	v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), code, esm)
+	if suffix != "" && !esm && !hasESMSyntax(absPath, src) {
+		// CommonJS knows no query: every import shares the one module.
+		return m.loadFile(absPath)
+	}
+	v, err = m.runModule(key, absPath, filepath.Dir(absPath), code, esm)
 	if err != nil && !esm && undeclaredESM(absPath, src, err) {
-		if code, err = m.linkESM(absPath, src); err != nil {
+		if code, err = m.linkESM(key, src); err != nil {
 			return nil, err
 		}
 		esm = true
-		v, err = m.runModule(absPath, absPath, filepath.Dir(absPath), code, true)
+		v, err = m.runModule(key, absPath, filepath.Dir(absPath), code, true)
 	}
 	if err != nil {
 		return nil, err
@@ -477,7 +491,7 @@ func (m *moduleSystem) loadFile(absPath string) (v goja.Value, err error) {
 			// (default is the module's default export, no __esModule marker),
 			// while for CJS it wraps exports in { default: ... }.
 			m.esmNamespaces[ns] = true
-			if mod, ok := m.cache[absPath]; ok {
+			if mod, ok := m.cache[key]; ok {
 				_ = mod.Set("exports", ns)
 			}
 			return ns, nil
@@ -511,8 +525,7 @@ func compileModuleAs(key, filename string, src []byte, esm bool) (*goja.Program,
 	}
 	wrap := func(body string) string {
 		if esm {
-			return rewriteDynamicImport("(function (exports, require, module, __kuhlDir) {" +
-				" var __kuhlImport = __kuhlImportFor(__kuhlDir);" + body + "\n})")
+			return rewriteDynamicImport("(function (exports, require, module, __kuhlMeta) {" + esmPrologue + body + "\n})")
 		}
 		return rewriteDynamicImport("(function (exports, require, module, __filename, __dirname) {" +
 			" var __kuhlImport = __kuhlImportFor(__dirname);" + body + "\n})")
@@ -579,7 +592,7 @@ func (m *moduleSystem) runModule(key, filename, dir string, src []byte, esm bool
 	}
 	var cerr error
 	if esm {
-		_, cerr = fn(exports, exports, m.requireForMode(dir, true), mod, m.rt.ToValue(dir))
+		_, cerr = fn(exports, exports, m.requireForMode(dir, true), mod, m.importMeta(key))
 	} else {
 		_, cerr = fn(exports, exports, m.requireFor(dir), mod,
 			m.rt.ToValue(filename), m.rt.ToValue(dir))
@@ -704,6 +717,9 @@ func moduleNotFound(rt *goja.Runtime, id string, cause error) *goja.Object {
 			return newSyntaxError(rt, e.text, e.code)
 		}
 		return newJSError(rt, e.text, map[string]any{"code": e.code})
+	}
+	if e, ok := cause.(*codedTypeError); ok {
+		return newTypeErrorCode(rt, e.text, e.code)
 	}
 	if e, ok := cause.(*invalidTargetError); ok {
 		text := "Cannot require '" + id + "': package '" + e.pkg + "' has an invalid \"exports\" target '" +
