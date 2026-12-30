@@ -980,42 +980,71 @@ function finished(stream, cb) {
   };
 }
 
-Readable.from = function from(iterable) {
-  var items = [];
-  if (Array.isArray(iterable)) {
-    items = iterable.slice();
-  } else if (typeof iterable === 'string' || (typeof Buffer !== 'undefined' && Buffer.isBuffer(iterable))) {
-    // Node pushes a string or Buffer as one chunk instead of iterating it:
-    // iterating a Buffer yields numbers, which broke node-fetch's Body
-    // (Readable.from(Buffer.from(...))).
-    items = [iterable];
-  } else if (iterable && typeof iterable[Symbol.iterator] === 'function') {
-    var it = iterable[Symbol.iterator]();
-    for (var step = it.next(); !step.done; step = it.next()) items.push(step.value);
-  } else {
-    throw new TypeError('The "iterable" argument must be an instance of Iterable');
+// Readable.from pulls one item at a time, so an endless generator works, and
+// destroying the stream ends the iterator. A string or a Buffer is one chunk.
+Readable.from = function from(iterable, options) {
+  var whole = typeof iterable === 'string' || Buffer.isBuffer(iterable);
+  var source = whole ? [iterable] : iterable;
+  var open = source === null || source === undefined ? null : source[Symbol.asyncIterator] || source[Symbol.iterator];
+  if (typeof open !== 'function') {
+    var err = new TypeError('The "iterable" argument must be an instance of Iterable. Received ' +
+      (iterable === null || iterable === undefined ? iterable : 'type ' + typeof iterable + ' (' + String(iterable) + ')'));
+    err.code = 'ERR_INVALID_ARG_TYPE';
+    throw err;
   }
-  // Node's from() is objectMode for any iterable, strings included.
-  var at = 0;
-  return new Readable({
-    objectMode: true,
-    read: function () {
-      var self = this;
-      if (at < items.length) {
-        var index = at++;
-        process.nextTick(function () {
-          if (self._readableState.ended) return;
-          self.push(items[index]);
-          if (index + 1 >= items.length && !self._readableState.ended) self.push(null);
-        });
-        return;
+  var iterator = open.call(source);
+  var isAsync = !!source[Symbol.asyncIterator];
+  var reading = false;
+  var over = false;
+
+  async function next(self) {
+    try {
+      for (;;) {
+        var step = isAsync ? await iterator.next() : iterator.next();
+        if (step.done) {
+          over = true;
+          self.push(null);
+          return;
+        }
+        var value = step.value;
+        if (value && typeof value.then === 'function') value = await value;
+        if (value === null) {
+          var err = new TypeError('May not write null values to stream');
+          err.code = 'ERR_STREAM_NULL_VALUES';
+          throw err;
+        }
+        if (self.destroyed) return;
+        if (!self.push(value)) {
+          reading = false;
+          return;
+        }
       }
-      // An empty iterable used to leave the stream open: read() did nothing and
-      // no end ever came, so for await waited forever. The guard matters
-      // because read-ahead calls _read once more after the last item.
-      if (!self._readableState.ended) self.push(null);
+    } catch (e) {
+      self.destroy(e);
     }
-  });
+  }
+
+  async function close(error) {
+    if (over) return;
+    over = true;
+    if (error && typeof iterator.throw === 'function') {
+      var step = await iterator.throw(error);
+      await step.value;
+      if (step.done) return;
+    }
+    if (typeof iterator.return === 'function') await (await iterator.return()).value;
+  }
+
+  return new Readable(Object.assign({ objectMode: true, highWaterMark: 1 }, options, {
+    read: function () {
+      if (reading || over) return;
+      reading = true;
+      next(this);
+    },
+    destroy: function (error, cb) {
+      close(error).then(function () { cb(error); }, function (e) { cb(e || error); });
+    }
+  }));
 };
 
 // Properties packages read to decide how to drive a stream.

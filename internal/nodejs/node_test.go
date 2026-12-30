@@ -729,6 +729,7 @@ func TestSameAsRealNode(t *testing.T) {
 		{testdata, "worker_threads.js"},
 		{testdata, "stream_async_iterator.js"},
 		{testdata, "stream_from_buffer.js"},
+		{testdata, "stream_from.js"},
 		{testdata, "v8_process_report.js"},
 		{testdata, "urlsearchparams_subclass.js"},
 		{testdata, "esm_require.js"},
