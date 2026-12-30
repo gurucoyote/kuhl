@@ -444,6 +444,10 @@ func (m *moduleSystem) loadFile(key string) (v goja.Value, err error) {
 			m.dropESM(func(r *esmRecord) bool { return !r.async })
 		}
 	}()
+	if strings.HasSuffix(absPath, ".node") {
+		return nil, &esmError{text: absPath + ": kuhl cannot load native addons (no N-API). Use the package's WebAssembly or JavaScript build, " +
+			"for rollup @rollup/wasm-node.", code: "ERR_DLOPEN_FAILED"}
+	}
 	src, err := os.ReadFile(absPath)
 	if err != nil {
 		return nil, err

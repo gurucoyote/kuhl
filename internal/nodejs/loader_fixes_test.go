@@ -134,3 +134,14 @@ func TestJSONImportInModulePackage(t *testing.T) {
 		t.Fatalf("code %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
 }
+
+// TestNativeAddonIsNamed: kuhl has no N-API; the error says so, with node's
+// code, instead of a SyntaxError about the machine code (rollup 4).
+func TestNativeAddonIsNamed(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "addon.node", "\x7fELF\x02\x01")
+	main := writeFile(t, dir, "main.js", `try { require("./addon.node"); } catch (e) { console.log(e.code, /native addons/.test(e.message)); }`)
+	if r := run(t, dir, main); r.stdout != "ERR_DLOPEN_FAILED true\n" {
+		t.Fatalf("exit %d, got %q (stderr %q)", r.code, r.stdout, r.stderr)
+	}
+}
