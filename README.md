@@ -882,7 +882,10 @@ Zwei Prüfungen überspringen sich selbst, mit Grund im Testlauf:
 - `node -p` druckt Objekte als JSON; Node druckt `util.inspect`, also `{ a: 1 }`.
 - `console.log` druckt Objekte als JSON mit zwei Leerzeichen Einrückung und
   doppelten Anführungszeichen; Node nutzt einfache und eigene Regeln.
-- Stacktraces im goja-Format (`at f (datei:zeile:spalte)`), kein Source-Mapping.
+- `.stack` eines Fehlers, den ein Skript erzeugt, hat das Format von V8, samt
+  `stackTraceLimit` und `prepareStackTrace`. Fehler, die goja selbst wirft
+  (`null.x`), behalten in `.stack` gojas Format (Tabulator, Zusatzzahl hinter der
+  Spalte); die Ausgabe eines Abbruchs ist bereinigt.
   Die Zeilennummer stimmt, weil das Modul ohne Zeilenversatz geklammert wird.
 - `process.version` behauptet `v22.11.0`. Das ist Absicht: Pakete wählen danach
   ihren Codepfad. Die Wahrheit steht in `process.versions.kuhl`.

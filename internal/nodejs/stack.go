@@ -29,40 +29,85 @@ func installStackError(rt *goja.Runtime) {
 		}
 		obj := target.ToObject(rt)
 
-		frames := callStackFrames(rt)
 		// A ctor argument asks for frames below that constructor, as V8 does
 		// (Error.captureStackTrace(err, MyError) starts at MyError's caller).
 		// goja has no constructor identity per frame, so it is ignored - saying
 		// that in the comment is better than pretending.
 		_ = call.Argument(1)
 
-		limit := int64(10)
-		if v := errObj.Get("stackTraceLimit"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
-			limit = v.ToInteger()
-		}
-		if limit >= 0 && int64(len(frames)) > limit {
-			frames = frames[:limit]
-		}
+		_ = obj.Set("stack", stackValue(rt, errObj, obj, callStackFrames(rt)))
+		return goja.Undefined()
+	})
+	errObj = installErrorConstructors(rt, errObj)
+}
 
+// stackValue is what .stack holds: the text, or what prepareStackTrace makes of
+// the frames, cut to Error.stackTraceLimit.
+func stackValue(rt *goja.Runtime, errObj, obj *goja.Object, frames []goja.StackFrame) goja.Value {
+	limit := int64(10)
+	if v := errObj.Get("stackTraceLimit"); v != nil && !goja.IsUndefined(v) && !goja.IsNull(v) {
+		limit = v.ToInteger()
+	}
+	if limit >= 0 && int64(len(frames)) > limit {
+		frames = frames[:limit]
+	}
+	if prep, ok := goja.AssertFunction(errObj.Get("prepareStackTrace")); ok {
 		values := make([]goja.Value, 0, len(frames))
 		for _, f := range frames {
 			values = append(values, frameValue(rt, f))
 		}
-		if prep, ok := goja.AssertFunction(errObj.Get("prepareStackTrace")); ok {
-			subject := target
-			if goja.IsUndefined(subject) || goja.IsNull(subject) {
-				subject = rt.ToValue(rt.NewObject())
-			}
-			out, err := prep(goja.Undefined(), subject, rt.ToValue(values))
+		out, err := prep(goja.Undefined(), obj, rt.ToValue(values))
+		if err != nil {
+			panic(err)
+		}
+		return out
+	}
+	return rt.ToValue(formatStack(rt, obj, frames))
+}
+
+// installErrorConstructors gives an error made by a script the stack text Node
+// gives it. goja writes "\tat f (file:3:14(27))"; Playwright, and every other
+// parser of V8 traces, looks for "    at f (file:3:14)" and finds no frame. The
+// text is built inside goja, so the constructors are wrapped. Errors the engine
+// throws itself (null.x) keep goja's form; cleanStack covers their report.
+func installErrorConstructors(rt *goja.Runtime, errObj *goja.Object) *goja.Object {
+	var base *goja.Object
+	for _, name := range []string{"Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError"} {
+		native, _ := rt.Get(name).(*goja.Object)
+		if native == nil {
+			continue
+		}
+		proto := native.Get("prototype").(*goja.Object)
+		ctor := rt.ToValue(func(call goja.ConstructorCall) *goja.Object {
+			obj, err := rt.New(native, call.Arguments...)
 			if err != nil {
 				panic(err)
 			}
-			_ = obj.Set("stack", out)
-			return goja.Undefined()
+			if call.NewTarget != nil { // a subclass, or Reflect.construct
+				if p, ok := call.NewTarget.Get("prototype").(*goja.Object); ok {
+					_ = obj.SetPrototype(p)
+				}
+			}
+			_ = obj.DefineDataProperty("stack", stackValue(rt, errObj, obj, callStackFrames(rt)),
+				goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+			return obj
+		}).(*goja.Object)
+		_ = ctor.DefineDataProperty("name", rt.ToValue(name), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+		_ = ctor.DefineDataProperty("length", native.Get("length"), goja.FLAG_FALSE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+		_ = ctor.DefineDataProperty("prototype", proto, goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
+		_ = proto.DefineDataProperty("constructor", ctor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+		if name == "Error" {
+			base = ctor
+			for _, key := range errObj.Keys() {
+				_ = ctor.Set(key, errObj.Get(key))
+			}
+			errObj = ctor
+		} else {
+			_ = ctor.SetPrototype(base)
 		}
-		_ = obj.Set("stack", formatStack(rt, obj, frames))
-		return goja.Undefined()
-	})
+		_ = rt.GlobalObject().DefineDataProperty(name, ctor, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_FALSE)
+	}
+	return base
 }
 
 // callStackFrames drops the frames that belong to kuhl itself. CaptureCallStack
