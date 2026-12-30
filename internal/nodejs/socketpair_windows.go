@@ -272,9 +272,10 @@ func signalGroup(pid int, name string) error {
 	return fmt.Errorf("kuhl: process groups are not supported on Windows")
 }
 
+// signalProcess ends the process, whatever signal the script named. Node does
+// the same on Windows: there are no Unix signals, the argument is ignored and
+// the process is killed abruptly (a default child.kill() used to leave the
+// child alive here, and with it the whole run).
 func signalProcess(p *os.Process, name string) error {
-	if name == "SIGKILL" || name == "KILL" {
-		return p.Kill()
-	}
-	return p.Signal(os.Interrupt)
+	return p.Kill()
 }

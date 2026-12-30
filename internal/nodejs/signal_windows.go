@@ -39,7 +39,8 @@ func sendSignal(pid int, sig os.Signal) error {
 	if err != nil {
 		return err
 	}
-	return p.Signal(sig)
+	// As on node for Windows: every named signal ends the process abruptly.
+	return p.Kill()
 }
 
 // inOwnGroup reports whether the child was started in a group of its own. There
