@@ -1,0 +1,8 @@
+{
+  "name": "kuhl-sveltekit-blockers-probe",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node wasm-global.js"
+  }
+}
