@@ -177,21 +177,53 @@ func (p *Page) browserName(ctx context.Context) (string, error) {
 	return v.Product, nil
 }
 
+// loadWait is how long a page may take to fire load before it is read as it is.
+var loadWait = 25 * time.Second
+
 // Goto loads a page and waits for its load. A redirect chain is not settled
 // when Page.navigate returns, so the wait is part of the call.
 func (p *Page) Goto(ctx context.Context, target string) error {
-	if _, err := p.conn.Call(ctx, p.session, "Page.navigate", map[string]any{"url": target}); err != nil {
+	// A load event of the page before must not count for this one.
+	for stale := true; stale; {
+		select {
+		case <-p.conn.Events():
+		default:
+			stale = false
+		}
+	}
+	raw, err := p.conn.Call(ctx, p.session, "Page.navigate", map[string]any{"url": target})
+	if err != nil {
 		return fmt.Errorf("could not load %s: %w", target, err)
 	}
-	wait, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	if _, err := p.conn.WaitEvent(wait, "Page.loadEventFired", p.session); err != nil {
-		return fmt.Errorf("%s did not finish loading: %w", target, err)
+	var nav struct {
+		LoaderID  string `json:"loaderId"`
+		ErrorText string `json:"errorText"`
+	}
+	if err := json.Unmarshal(raw, &nav); err != nil {
+		return err
+	}
+	if nav.ErrorText != "" {
+		return fmt.Errorf("could not load %s: %s", target, nav.ErrorText)
+	}
+	// Without a loader the browser only moved to a fragment of the same page,
+	// and there is no load to wait for.
+	if nav.LoaderID != "" {
+		wait, cancel := context.WithTimeout(ctx, loadWait)
+		_, err := p.conn.WaitEvent(wait, "Page.loadEventFired", p.session)
+		timedOut := wait.Err() != nil && ctx.Err() == nil
+		cancel()
+		// A page that never fires load (a script or a picture that holds it)
+		// can still be read.
+		if err != nil && !timedOut {
+			return fmt.Errorf("%s did not finish loading: %w", target, err)
+		}
 	}
 	// Script-built pages are still mutating right after load; a short quiet
 	// window makes the first read the settled page instead of half of it.
-	p.settle(wait)
-	p.readTitleAndURL(wait)
+	read, cancel := context.WithTimeout(ctx, loadWait)
+	defer cancel()
+	p.settle(read)
+	p.readTitleAndURL(read)
 	return nil
 }
 
